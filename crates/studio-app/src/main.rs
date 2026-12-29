@@ -26,6 +26,7 @@ mod speech;
 mod theme;
 mod timeline;
 mod viewport;
+mod window;
 
 use eframe::egui;
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup};
@@ -35,7 +36,7 @@ use std::sync::Arc;
 fn main() -> eframe::Result {
     let dir = std::env::args_os().nth(1).map(PathBuf::from);
     let mut options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 860.0]).with_min_inner_size([480.0, 360.0]).with_app_id("taffy").with_icon(brand::icon()),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 860.0]).with_min_inner_size([480.0, 360.0]).with_app_id("taffy").with_icon(brand::icon()).with_decorations(!window::OWN_FRAME),
         ..Default::default()
     };
     let mut gpu = WgpuConfiguration::default();

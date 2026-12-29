@@ -14,6 +14,7 @@ use crate::timeline::{self, Action, Timeline};
 use crate::viewport::{Gpu, PenEvent, Source, Viewport};
 use crate::presets;
 use crate::theme;
+use crate::window;
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -916,6 +917,7 @@ impl App {
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        window::resize(ctx, input);
         if let Some(open) = &mut self.open
             && open.graph.has_keys()
             && ctx.memory(|m| m.focused().is_none())
@@ -929,7 +931,15 @@ impl eframe::App for App {
             ui.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.waiting = Some(Leave::Close);
         }
-        egui::Panel::top("menu").frame(theme::bar().fill(theme::PANEL)).show(ui, |ui| self.menu(ui));
+        let frame = theme::bar().fill(theme::PANEL);
+        egui::Panel::top("menu").exact_size(window::HEIGHT).frame(frame).show(ui, |ui| {
+            let bar = ui.max_rect() + frame.inner_margin;
+            window::title_bar(ui, bar);
+            let mut rest = ui.max_rect();
+            rest.max.x -= window::BUTTONS;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rest), |ui| self.menu(ui));
+            window::buttons(ui, bar);
+        });
         let asking = self.message.is_some() || self.waiting.is_some();
         self.dialogs(ui.ctx());
         if !asking && ui.input_mut(|i| i.consume_shortcut(&SAVE)) {
@@ -958,6 +968,7 @@ impl eframe::App for App {
         }
         let Some(open) = &mut self.open else {
             egui::CentralPanel::default().frame(egui::Frame::NONE.fill(theme::DEEP)).show(ui, |ui| self.welcome(ui));
+            window::resize_cursor(ui.ctx());
             return;
         };
 
@@ -998,6 +1009,7 @@ impl eframe::App for App {
         if let Some(wait) = open.player.next_change(ui.input(|i| i.time)) {
             ui.request_repaint_after(wait);
         }
+        window::resize_cursor(ui.ctx());
     }
 }
 

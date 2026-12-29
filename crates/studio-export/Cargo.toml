@@ -1,0 +1,15 @@
+[package]
+name = "studio-export"
+description = "Writes scenes as pictures and videos."
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+jpeg-encoder = "0.7.1"
+studio-compiler = { path = "../studio-compiler" }
+studio-model = { path = "../studio-model" }
+studio-render = { path = "../studio-render" }
+studio-sound = { path = "../studio-sound" }

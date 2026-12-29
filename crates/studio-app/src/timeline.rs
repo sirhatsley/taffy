@@ -1,0 +1,1999 @@
+mod marks;
+mod sound;
+
+use crate::controls::{KEYED, paint_icon, diamond, ease_menu, paint_key};
+use crate::graph::{label, layer_name};
+use crate::onion;
+use crate::player::Player;
+use crate::search::{Answer, Entry, Search, new_node};
+use crate::sounds::Sounds;
+use crate::theme;
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, CursorIcon, Event, FontId, Key, Modifiers, Painter, PointerButton, Pos2, Rect, Sense, Shape, Stroke,
+    StrokeKind, Ui, Vec2, pos2, vec2,
+};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::ops::Range;
+use studio_compiler::{Icon, NodeType, Registry, Role, ValueType};
+use studio_model::commands::{self as cmd, Holds, Place};
+use studio_model::{Block, Ease, Effect, Id, Node, Preset, Scene, Transaction};
+
+pub use marks::{Shows, rate_name};
+
+const NAMES: f32 = 190.0;
+const RULER: f32 = 24.0;
+const ROW: f32 = 24.0;
+const WIDTHS: std::ops::RangeInclusive<f32> = 1.0..=60.0;
+/// How close to a keyframe counts as on it, in points.
+const REACH: f32 = 6.0;
+
+/// Something the user asked for on the timeline.
+pub enum Action {
+    Change(Result<Transaction, String>),
+    /// Select a layer or group.
+    Select(Id),
+    /// Add a type of node to every drawing on a layer, or remove it.
+    Part { layer: Id, kind: String, add: bool },
+    /// Ask for sound files, and put them on a layer. Without one they get a layer.
+    ImportSound { layer: Option<Id>, frame: i32 },
+    /// Selects a node inside a drawing.
+    Inside { layer: Id, node: Id },
+    /// Adds an empty layer above a row, or at the front.
+    NewLayer { above: Option<Id> },
+    Say(String),
+}
+
+/// What the timeline shows.
+#[derive(Clone, Copy)]
+pub struct Look<'a> {
+    pub scene: &'a Scene,
+    pub registry: &'a Registry,
+    /// The layer that tools work on, or a group.
+    pub selected: Option<&'a Id>,
+    /// Layers and groups that are left out of the picture.
+    pub bypassed: &'a HashSet<Id>,
+    pub page: [u32; 2],
+    /// The sound files that have been read, and the frames per second.
+    pub sounds: &'a Sounds,
+    pub rate: [u32; 2],
+}
+
+/// What the mouse is doing. Frames are where it started.
+enum Mode {
+    Nothing,
+    Resize { block: Id },
+    Trim { block: Id },
+    /// Changing on which frame of its block a cel starts.
+    Cel { block: Id, start: i32 },
+    /// Moving the selected blocks. With `held` the button is down. Otherwise a
+    /// click ends it.
+    Blocks { from: i32, copy: bool, held: bool },
+    Keys { from: i32, copy: bool, held: bool },
+    /// Moving the selected sounds.
+    Sounds { from: i32 },
+    SoundEnd { id: Id },
+    SoundStart { id: Id },
+    Row { id: Id },
+    /// The start is in points from the first frame of the first row.
+    Box { from: Vec2 },
+}
+
+/// Something on the tracks, under the pointer.
+#[derive(Clone, Debug, PartialEq)]
+enum Hit {
+    /// All keys of a node on one frame of its block.
+    Key { node: Id, local: i32, frame: i32 },
+    End(Id),
+    Start(Id),
+    Cel { block: Id, start: i32 },
+    Block(Id),
+    Sound(Id),
+    SoundEnd(Id),
+    SoundStart(Id),
+}
+
+/// What the Delete key is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Chosen {
+    Nothing,
+    Blocks,
+    Keys,
+    Sounds,
+    Row,
+}
+
+/// The timeline panel. It shows layers and what is on them, as described in
+/// `TIMELINE.md`.
+pub struct Timeline {
+    /// The width of a frame in points.
+    width: f32,
+    scroll: Vec2,
+    /// Groups whose rows are hidden.
+    closed: HashSet<Id>,
+    /// The frame when the panel was last drawn, to notice when it changes.
+    frame: i32,
+    /// Make the whole scene fit the next time the panel is drawn.
+    fit: bool,
+    mode: Mode,
+    /// What the drag has led to so far. It stays at the last change that fits.
+    change: Option<Transaction>,
+    /// Ignore the mouse until its buttons are released.
+    ignore: bool,
+    blocks: HashSet<Id>,
+    /// Nodes, and frames of their blocks.
+    keys: HashSet<(Id, i32)>,
+    chosen: Chosen,
+    sounds: sound::Selected,
+    /// Copied blocks and the layers they were on.
+    copied: Vec<(Block, Id)>,
+    adding: Option<Adding>,
+    renaming: Option<(Id, String, bool)>,
+    /// The frame and row where the menu was opened.
+    menu: (i32, Option<Id>),
+    pub shows: Shows,
+    pub onion: onion::Settings,
+    /// Frames that the onion skin always shows.
+    pub fixed: Vec<i32>,
+    /// The frame where the menu of the markers or the frame rate is for.
+    marked: i32,
+    /// A change of the frame rate that is being dragged: from where, and to.
+    moved_rate: Option<(i32, i32)>,
+    hovered: bool,
+}
+
+/// The list of things to add, or of nodes to place again.
+struct Adding {
+    search: Search,
+    /// Where to put it, unless that is the current frame.
+    frame: Option<i32>,
+    existing: bool,
+}
+
+/// Commands that have both a shortcut and a place in a menu.
+#[derive(Clone, Copy, PartialEq)]
+enum Command {
+    Add,
+    Place,
+    Delete,
+    Duplicate,
+    Copy,
+    Cut,
+    Paste,
+    Rename,
+    All,
+}
+
+#[derive(Debug, PartialEq)]
+struct Row<'a> {
+    id: &'a Id,
+    name: &'a str,
+    depth: usize,
+    /// For a group, whether it is open.
+    group: Option<bool>,
+}
+
+/// The visible rows, from front to back.
+fn rows<'a>(scene: &'a Scene, closed: &HashSet<Id>) -> Vec<Row<'a>> {
+    let mut out = vec![];
+    // A damaged scene could contain a group inside itself.
+    let mut seen = HashSet::new();
+    let mut stack: Vec<(&Id, usize)> = vec![];
+    if let Some(root) = scene.groups.get(&Id::root()) {
+        stack.extend(root.rows.iter().rev().map(|id| (id, 0)));
+    }
+    while let Some((id, depth)) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        if let Some(group) = scene.groups.get(id) {
+            let open = !closed.contains(id);
+            out.push(Row { id, name: &group.name, depth, group: Some(open) });
+            if open {
+                stack.extend(group.rows.iter().rev().map(|id| (id, depth + 1)));
+            }
+        } else if let Some(layer) = scene.layers.get(id) {
+            out.push(Row { id, name: &layer.name, depth, group: None });
+        }
+    }
+    out
+}
+
+/// Every layer, from front to back.
+pub fn layers(scene: &Scene) -> Vec<&Id> {
+    rows(scene, &HashSet::new()).into_iter().filter(|r| r.group.is_none()).map(|r| r.id).collect()
+}
+
+/// The scene frames within `range` where a block starts showing a cel, and
+/// whether each is a repeat.
+fn cel_starts(block: &Block, range: Range<i32>) -> Vec<(i32, &Id, bool)> {
+    let length = i64::from(block.content_length);
+    let (from, to) = (i64::from(range.start.max(block.start)), i64::from(range.end.min(block.end())));
+    if length < 1 || from >= to {
+        return vec![];
+    }
+    let start = i64::from(block.start);
+    let rounds = if block.looping { (from - start) / length..(to - 1 - start) / length + 1 } else { 0..1 };
+    let cels = block.cels.iter().filter(|(at, _)| (0..length).contains(&i64::from(*at)));
+    rounds
+        .flat_map(|round| cels.clone().map(move |(at, cel)| (start + round * length + i64::from(*at), cel, round > 0)))
+        .filter(|(frame, ..)| (from..to).contains(frame))
+        .map(|(frame, cel, repeat)| (frame as i32, cel, repeat))
+        .collect()
+}
+
+/// How many frames apart to put numbers on the ruler.
+fn number_spacing(width: f32) -> i32 {
+    [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 5000].into_iter().find(|n| *n as f32 * width >= 36.0).unwrap_or(10000)
+}
+
+/// What a block is called: the name of its group, or the type of its node.
+fn block_name(look: Look, block: &Block) -> String {
+    if let Some(group) = look.scene.groups.get(&block.places) {
+        return group.name.clone();
+    }
+    look.scene.nodes.get(&block.places).map_or("missing".into(), |n| label(look.registry, n))
+}
+
+fn row_name<'a>(scene: &'a Scene, id: &Id) -> Option<&'a str> {
+    scene.layers.get(id).map(|l| &*l.name).or(scene.groups.get(id).map(|g| &*g.name))
+}
+
+/// The name itself, or with the first number that makes it new.
+fn free_name(scene: &Scene, base: &str) -> String {
+    let used = |name: &String| scene.layers.values().any(|l| l.name == *name) || scene.groups.values().any(|g| g.name == *name);
+    std::iter::once(base.to_string()).chain((2..).map(|n| format!("{base} {n}"))).find(|n| !used(n)).unwrap_or_default()
+}
+
+/// The frames of the scene where a block shows keyframes, with their frame in
+/// the block, and whether each is a repeat.
+fn key_frames(scene: &Scene, block: &Block) -> Vec<(i32, i32, bool)> {
+    let Some(node) = scene.nodes.get(&block.places) else { return vec![] };
+    // An effect that is always active goes on after its only block, and so do its
+    // keyframes.
+    let alone = || scene.blocks.values().filter(|b| b.places == block.places).count() == 1;
+    let on = !block.looping && scene.is_always_active(&block.places) && alone();
+    let mut all: Vec<i32> = node.keys.values().flatten().map(|k| k.frame).filter(|f| on || (0..block.content_length).contains(f)).collect();
+    all.sort_unstable();
+    all.dedup();
+    let rounds = if block.looping { block.visible_length.saturating_sub(1) / block.content_length.max(1) } else { 0 };
+    let at = |round: i32, local: i32| (block.start.saturating_add(round.saturating_mul(block.content_length)).saturating_add(local), local, round > 0);
+    // Enough repeats for any screen.
+    (0..=rounds.min(1000)).flat_map(|r| all.iter().map(move |l| at(r, *l))).filter(|(frame, ..)| on || *frame < block.end()).collect()
+}
+
+/// The type of the keyframes of a node on a frame of its block. With several
+/// types, it is the one that stands out the most.
+fn ease_at(scene: &Scene, node: &Id, frame: i32) -> Option<Ease> {
+    scene.nodes.get(node)?.keys.values().flatten().filter(|k| k.frame == frame).map(|k| k.ease).max()
+}
+
+/// Which drawing shows from which frame of the scene on, where a node decides
+/// that, and whether it exists.
+fn timed<'a>(scene: &'a Scene, block: &Block) -> Option<Vec<(i32, &'a str, bool)>> {
+    let (_, by) = scene.timed_by(&block.places)?;
+    let all: Vec<(i32, &str)> = by.timings().iter().filter_map(studio_model::timing).collect();
+    let until = |i: usize| all.get(i + 1).map_or(i32::MAX, |n| n.0);
+    let here = all.iter().enumerate().filter(|(i, (from, _))| *from < block.end() && until(*i) > block.start);
+    Some(here.map(|(_, (from, name))| ((*from).max(block.start), *name, scene.cel_named(&block.places, name).is_some())).collect())
+}
+
+fn layer_of<'a>(scene: &'a Scene, block: &Id) -> Option<&'a Id> {
+    scene.layers.iter().find(|(_, l)| l.blocks.contains(block)).map(|(id, _)| id)
+}
+
+/// Adds a keyframe to an effect: for the settings that are animated already, or
+/// else for all of them. `only` picks one setting.
+pub fn insert_keys(scene: &Scene, registry: &Registry, effect: Option<Effect>, only: Option<&str>) -> Result<Transaction, String> {
+    let effect = effect.ok_or("Select an effect that is on this frame to add a keyframe")?;
+    let all = registry.numbers(&effect);
+    let animated = |name: &str| effect.node.keys.contains_key(name);
+    let any = !effect.node.keys.is_empty();
+    // Points belong together, so a keyframe for one is for all of them.
+    let points = all.iter().any(|v| v.1.is_none() && animated(&v.0));
+    let wanted = all.iter().filter(|v| only.map_or(!any || animated(&v.0) || (points && v.1.is_none()), |o| o == v.0));
+    let values: Vec<(&str, f32)> = wanted.map(|v| (&*v.0, v.2)).collect();
+    let lists = registry.lists(&effect);
+    // What a tool made is what somebody wants to animate first.
+    let lists: Vec<_> = lists.into_iter().filter(|l| only.map_or(!any || animated(l.0), |o| o == l.0)).collect();
+    if values.is_empty() && lists.is_empty() {
+        return Err("This effect has nothing to animate".into());
+    }
+    let start = if values.is_empty() { Ok(Transaction::new("Add keyframe", vec![])) } else { cmd::add_keys(scene, effect.id, &values, effect.frame) };
+    let all = lists.iter().fold(start, |t, (name, list)| t?.then(scene, |s| cmd::add_list_key(s, effect.id, name, list, effect.frame)));
+    all.map_err(|e| e.to_string())
+}
+
+/// Where a new row goes: in front of the selected one, or into it if it's a group.
+pub fn above(scene: &Scene, selected: Option<&Id>) -> (Id, Option<Place>) {
+    match selected {
+        Some(id) if scene.groups.contains_key(id) => (id.clone(), None),
+        Some(id) => (cmd::parent(scene, id).unwrap_or(Id::root()), Some(Place::Above(id.clone()))),
+        None => (Id::root(), None),
+    }
+}
+
+/// Moves something that was just added to its place.
+pub fn placed(scene: &Scene, added: (Transaction, Id), place: Option<Place>) -> Result<(Transaction, Id), cmd::Refused> {
+    let (t, id) = added;
+    let Some(place) = place else { return Ok((t, id)) };
+    let label = t.label.clone();
+    let t = t.then(scene, |s| cmd::move_row(s, &id, &place))?;
+    Ok((Transaction { label, ..t }, id))
+}
+
+/// The types of nodes that drawings on a layer can have besides strokes and
+/// fills, and whether they do.
+pub fn parts<'a>(registry: &'a Registry, scene: &Scene, layer: &Id) -> Vec<(&'a dyn NodeType, bool)> {
+    let Some(record) = scene.layers.get(layer).filter(|_| cmd::layer_holds(scene, layer) != Some(Holds::Effects)) else { return vec![] };
+    let groups = || record.blocks.iter().filter_map(|b| scene.groups.get(&scene.blocks.get(b)?.places));
+    let has = |kind: &str| groups().flat_map(|g| &g.nodes).any(|n| scene.nodes.get(n).is_some_and(|n| n.kind == kind));
+    let kinds = registry.types().filter(|t| t.in_drawing() && !BASIC.contains(&t.id()));
+    kinds.map(|t| (t, record.parts.iter().any(|p| p == t.id()) || has(t.id()))).collect()
+}
+
+/// The length of the first block of a node from the graph, in frames.
+const PLACED: i32 = 24;
+
+/// What can be placed on the timeline again: the effects of a group that are only
+/// in the graph, and what its layers have.
+fn placeable(look: Look, group: &Id) -> Vec<(Entry, Id)> {
+    let scene = look.scene;
+    let Some(record) = scene.groups.get(group) else { return vec![] };
+    let mut out: Vec<(Entry, Id)> = vec![];
+    // Several nodes of one type are told apart by what they change.
+    let input = |id: &Id| {
+        let from = &scene.wires.values().find(|w| w.is_image() && w.to == *id)?.from;
+        row_name(scene, from).map(String::from).or_else(|| Some(label(look.registry, scene.nodes.get(from)?)))
+    };
+    for id in &record.nodes {
+        let Some(node) = scene.nodes.get(id) else { continue };
+        let effect = look.registry.get(&node.kind, node.kind_version).is_some_and(|t| !matches!(t.role(), Role::Composite | Role::Value));
+        if effect && node.drawing.is_none() {
+            let name = label(look.registry, node);
+            let same = record.nodes.iter().filter(|n| scene.nodes.get(n).is_some_and(|n| n.kind == node.kind)).count();
+            let name = input(id).filter(|_| same > 1).map_or(name.clone(), |from| format!("{name} on {from}"));
+            out.push((Entry::new("Only in the graph", &name), id.clone()));
+        }
+    }
+    for row in &record.rows {
+        let blocks = scene.layers.get(row).into_iter().flat_map(|l| &l.blocks).filter_map(|b| scene.blocks.get(b));
+        for block in blocks {
+            if !out.iter().any(|o| o.1 == block.places) {
+                let name = match scene.nodes.get(&block.places) {
+                    Some(node) => format!("{} ({})", label(look.registry, node), scene.layers[row].name),
+                    None => block_name(look, block),
+                };
+                out.push((Entry::new("On the timeline", &name), block.places.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// What every drawing has.
+pub const BASIC: [&str; 2] = [cmd::STROKE, "core.fill"];
+
+impl Timeline {
+    pub fn new() -> Timeline {
+        Timeline {
+            width: 12.0,
+            scroll: Vec2::ZERO,
+            closed: HashSet::new(),
+            frame: 0,
+            fit: true,
+            mode: Mode::Nothing,
+            change: None,
+            ignore: false,
+            blocks: HashSet::new(),
+            keys: HashSet::new(),
+            chosen: Chosen::Nothing,
+            sounds: sound::Selected::default(),
+            copied: vec![],
+            adding: None,
+            renaming: None,
+            menu: (0, None),
+            shows: Shows::default(),
+            onion: onion::Settings::default(),
+            fixed: vec![],
+            marked: 0,
+            moved_rate: None,
+            hovered: false,
+        }
+    }
+
+    pub fn fit(&mut self) {
+        self.fit = true;
+    }
+
+    fn select_blocks(&mut self, ids: impl IntoIterator<Item = Id>) {
+        self.blocks = ids.into_iter().collect();
+        self.keys.clear();
+        self.sounds.ids.clear();
+        self.chosen = if self.blocks.is_empty() { Chosen::Nothing } else { Chosen::Blocks };
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, look: Look, player: &mut Player) -> Vec<Action> {
+        let mut actions = vec![];
+        let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        let [markers, rates] = self.marks_height();
+        let split = pos2((rect.left() + NAMES).min(rect.center().x), rect.top() + markers + RULER + rates);
+        let across = |top: f32, height: f32| Rect::from_min_max(pos2(split.x, top), pos2(rect.right(), top + height));
+        let ruler = across(rect.top() + markers, RULER);
+        let names = Rect::from_min_max(pos2(rect.left(), split.y), pos2(split.x, rect.bottom()));
+        let tracks = Rect::from_min_max(split, rect.max);
+        if !tracks.is_positive() {
+            return actions;
+        }
+        let scene = look.scene;
+        self.blocks.retain(|id| scene.blocks.contains_key(id));
+        self.check_sounds(look);
+        self.keys.retain(|(node, frame)| scene.nodes.get(node).is_some_and(|n| n.keys.values().flatten().any(|k| k.frame == *frame)));
+        if self.renaming.as_ref().is_some_and(|r| !scene.layers.contains_key(&r.0) && !scene.groups.contains_key(&r.0)) {
+            self.renaming = None;
+        }
+        let rows = rows(scene, &self.closed);
+        self.navigate(ui, rect, tracks, rows.len(), player);
+        let frames = self.frame_at(tracks.left(), tracks)..self.frame_at(tracks.right(), tracks) + 1;
+        self.hovered = ui.rect_contains_pointer(rect);
+
+        let pointer = ui.input(|i| i.pointer.latest_pos());
+        let mut commands: Vec<Command> = vec![];
+        if self.hovered && self.adding.is_none() && ui.memory(|m| m.focused().is_none()) {
+            self.keyboard(ui, &mut commands);
+        }
+        let response = ui.interact(tracks, ui.scope_id().with("tracks"), Sense::click_and_drag());
+        let hit = pointer.filter(|p| tracks.contains(*p) && response.contains_pointer()).and_then(|p| self.hit(scene, &rows, tracks, p));
+        self.mouse(ui, look, &rows, tracks, names, &response, pointer, hit.as_ref(), player, &mut actions);
+
+        // Shows the scene as the drag will leave it.
+        let preview = self.change.as_ref().map(|t| scene.with(t));
+        let shown = Look { scene: preview.as_ref().unwrap_or(scene), ..look };
+        let shown_rows = if preview.is_some() && !matches!(self.mode, Mode::Row { .. }) { self::rows(shown.scene, &self.closed) } else { rows };
+        self.paint_tracks(&ui.painter_at(tracks), tracks, frames.clone(), shown, &shown_rows, player, ui);
+        if let (Mode::Box { from }, Some(p)) = (&self.mode, pointer) {
+            let area = Rect::from_two_pos(tracks.min - self.scroll + *from, p).intersect(tracks);
+            ui.painter_at(tracks).rect(area, 0.0, Color32::from_white_alpha(14), Stroke::new(1.0, Color32::from_white_alpha(140)), StrokeKind::Inside);
+        }
+        let typed = commands.len();
+        let menu = response.context_menu(|ui| self.track_menu(ui, look, &mut commands, &mut actions));
+        if let (Some(menu), Some(adding)) = (menu, &mut self.adding) {
+            adding.search.beside(menu.response.rect);
+        }
+        let from_menu = typed..commands.len();
+        self.names(ui, names, look, &shown_rows, &mut commands, &mut actions);
+        self.ruler(ui, ruler, frames.clone(), player);
+        if markers > 0.0 {
+            self.markers(ui, across(rect.top(), markers), frames.clone(), scene, player);
+        }
+        if rates > 0.0 {
+            self.rates(ui, across(ruler.bottom(), rates), frames, scene, player, &mut actions);
+        }
+        self.corner(ui, Rect::from_min_max(rect.min, split));
+        // Dragging on the ruler shouldn't make it jump.
+        if !player.playing() {
+            self.frame = player.frame();
+        }
+        let line = Stroke::new(1.0, theme::LINE);
+        ui.painter().vline(split.x, rect.y_range(), line);
+        ui.painter().hline(rect.x_range(), split.y, line);
+
+        for (i, command) in commands.into_iter().enumerate() {
+            self.run(ui, command, look, player, pointer.unwrap_or(tracks.center()), tracks, &mut actions);
+            if let Some(adding) = self.adding.as_mut().filter(|_| from_menu.contains(&i)) {
+                adding.frame = Some(self.menu.0);
+            }
+        }
+        self.add_menu(ui, look, scene.shown_frame(player.frame()), &mut actions);
+        actions
+    }
+
+    fn keyboard(&mut self, ui: &Ui, commands: &mut Vec<Command>) {
+        ui.input_mut(|i| {
+            if !matches!(self.mode, Mode::Nothing) {
+                if i.consume_key(Modifiers::NONE, Key::Escape) {
+                    (self.mode, self.change, self.ignore) = (Mode::Nothing, None, true);
+                }
+                return;
+            }
+            // The system turns Ctrl+C, Ctrl+X and Ctrl+V into these.
+            i.events.retain(|e| {
+                let command = match e {
+                    Event::Copy => Command::Copy,
+                    Event::Cut => Command::Cut,
+                    Event::Paste(_) => Command::Paste,
+                    _ => return true,
+                };
+                commands.push(command);
+                false
+            });
+            let all = [
+                (Modifiers::COMMAND, Key::D, Command::Duplicate),
+                (Modifiers::SHIFT, Key::D, Command::Duplicate),
+                (Modifiers::COMMAND, Key::A, Command::All),
+                (Modifiers::SHIFT, Key::A, Command::Add),
+                (Modifiers::SHIFT, Key::P, Command::Place),
+                (Modifiers::NONE, Key::X, Command::Delete),
+                (Modifiers::NONE, Key::Delete, Command::Delete),
+                (Modifiers::NONE, Key::Backspace, Command::Delete),
+                (Modifiers::NONE, Key::F2, Command::Rename),
+            ];
+            commands.extend(all.into_iter().filter(|(modifiers, key, _)| i.consume_key(*modifiers, *key)).map(|c| c.2));
+        });
+    }
+
+    /// The row at a height, if there is one.
+    fn row_at<'a>(&self, rows: &'a [Row<'a>], area: Rect, y: f32) -> Option<&'a Row<'a>> {
+        let i = ((y - area.top() + self.scroll.y) / ROW).floor();
+        if i < 0.0 { None } else { rows.get(i as usize) }
+    }
+
+    fn hit(&self, scene: &Scene, rows: &[Row], area: Rect, p: Pos2) -> Option<Hit> {
+        let row = self.row_at(rows, area, p.y)?;
+        let place = Rect::from_min_size(pos2(area.left(), area.top() - self.scroll.y + ((p.y - area.top() + self.scroll.y) / ROW).floor() * ROW), vec2(area.width(), ROW));
+        if let Some(hit) = self.sound_hit(scene, row.id, place, area, p) {
+            return Some(hit);
+        }
+        let blocks = || scene.layers.get(row.id).into_iter().flat_map(|l| &l.blocks).filter_map(|id| Some((id, scene.blocks.get(id)?)));
+        let middle = |frame: i32| self.x(frame, area) + self.width / 2.0;
+        let mut near = None;
+        for (_, block) in blocks() {
+            for (frame, local, repeat) in key_frames(scene, block) {
+                let d = (middle(frame) - p.x).abs();
+                if !repeat && d < REACH && near.as_ref().is_none_or(|(n, _)| d < *n) {
+                    near = Some((d, Hit::Key { node: block.places.clone(), local, frame }));
+                }
+            }
+        }
+        if let Some((_, hit)) = near {
+            return Some(hit);
+        }
+        // Narrower when frames are, so that the rest of a short block stays free.
+        let grip = (self.width * 0.4).clamp(3.0, 8.0);
+        let (id, block) = blocks().find(|(_, b)| {
+            // The end can be grabbed from just outside.
+            let after = blocks().any(|(_, o)| o.start == b.end());
+            p.x >= self.x(b.start, area) && p.x < self.x(b.end(), area) + if after { 0.0 } else { 3.0 }
+        })?;
+        let (left, right) = (self.x(block.start, area), self.x(block.end(), area));
+        if p.x > right - grip {
+            return Some(Hit::End(id.clone()));
+        }
+        if p.x < left + grip && right - left > 3.0 * grip {
+            return Some(Hit::Start(id.clone()));
+        }
+        if !block.looping || p.x < self.x(block.start.saturating_add(block.content_length), area) {
+            let start = block.cels.iter().map(|c| c.0).find(|f| *f > 0 && (self.x(block.start.saturating_add(*f), area) - p.x).abs() < grip.min(4.0));
+            if let Some(start) = start {
+                return Some(Hit::Cel { block: id.clone(), start });
+            }
+        }
+        Some(Hit::Block(id.clone()))
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn mouse(
+        &mut self,
+        ui: &Ui,
+        look: Look,
+        rows: &[Row],
+        area: Rect,
+        names: Rect,
+        response: &egui::Response,
+        pointer: Option<Pos2>,
+        hit: Option<&Hit>,
+        player: &mut Player,
+        actions: &mut Vec<Action>,
+    ) {
+        let (down, pressed, cancel, origin, modifiers) = ui.input(|i| {
+            (i.pointer.any_down(), i.pointer.primary_pressed(), i.pointer.secondary_pressed(), i.pointer.press_origin(), i.modifiers)
+        });
+        let Some(pointer) = pointer else { return };
+        if self.ignore {
+            self.ignore = down || ui.input(|i| i.pointer.any_released());
+            return;
+        }
+        let scene = look.scene;
+        if let Mode::Nothing = self.mode {
+            self.start(ui, scene, rows, area, response, pointer, origin, hit, modifiers, player, actions);
+            return;
+        }
+        if cancel {
+            (self.mode, self.change, self.ignore) = (Mode::Nothing, None, true);
+            return;
+        }
+        let result = self.drag(scene, rows, area, names, pointer, modifiers, player.length());
+        match result {
+            Some(Ok(t)) => self.change = Some(t),
+            // It doesn't fit here, so it stays where it last did.
+            Some(Err(_)) => {}
+            None => self.change = None,
+        }
+        let held = !matches!(self.mode, Mode::Blocks { held: false, .. } | Mode::Keys { held: false, .. });
+        ui.set_cursor_icon(match self.mode {
+            Mode::Resize { .. } | Mode::Trim { .. } | Mode::Cel { .. } | Mode::SoundEnd { .. } | Mode::SoundStart { .. } => CursorIcon::ResizeHorizontal,
+            Mode::Box { .. } => CursorIcon::Default,
+            _ => CursorIcon::Grabbing,
+        });
+        if if held { down } else { !pressed } {
+            ui.request_repaint();
+            return;
+        }
+        self.ignore = down;
+        match std::mem::replace(&mut self.mode, Mode::Nothing) {
+            Mode::Box { from } => {
+                let area_picked = Rect::from_two_pos(area.min - self.scroll + from, pointer);
+                self.box_select(scene, rows, area, area_picked, modifiers.shift);
+            }
+            Mode::Keys { from, .. } => {
+                if let Some(t) = self.change.take() {
+                    let by = self.frame_at(pointer.x, area) - from;
+                    self.keys = self.keys.iter().map(|(n, f)| (n.clone(), f.saturating_add(by))).collect();
+                    actions.push(Action::Change(Ok(t)));
+                }
+            }
+            _ => {
+                if let Some(t) = self.change.take().filter(|t| !t.edits.is_empty()) {
+                    // Copies become the selection.
+                    let new = t.edits.iter().filter_map(|e| match e {
+                        studio_model::Edit::Block(id, Some(_)) if !scene.blocks.contains_key(id) => Some(id.clone()),
+                        _ => None,
+                    });
+                    let new: Vec<Id> = new.collect();
+                    if !new.is_empty() {
+                        self.select_blocks(new);
+                    }
+                    // The layer they ended up on.
+                    if let Some(layer) = self.blocks.iter().next().and_then(|b| layer_of(&scene.with(&t), b).cloned()) {
+                        actions.push(Action::Change(Ok(t)));
+                        actions.push(Action::Select(layer));
+                    } else {
+                        actions.push(Action::Change(Ok(t)));
+                    }
+                }
+            }
+        }
+    }
+
+    /// What the drag does to the scene at this point.
+    #[expect(clippy::too_many_arguments)]
+    fn drag(&self, scene: &Scene, rows: &[Row], area: Rect, names: Rect, p: Pos2, modifiers: Modifiers, length: i32) -> Option<Result<Transaction, cmd::Refused>> {
+        // The nearest edge between frames, for the ends of blocks.
+        let edge = ((p.x - area.left() + self.scroll.x) / self.width).round() as i32;
+        let frame = self.frame_at(p.x, area);
+        let neighbors = |id: &Id| {
+            let others = layer_of(scene, id).and_then(|l| scene.layers.get(l)).into_iter().flat_map(|l| &l.blocks).filter(move |b| *b != id);
+            others.filter_map(|b| scene.blocks.get(b)).collect::<Vec<_>>()
+        };
+        match &self.mode {
+            Mode::Nothing | Mode::Box { .. } => None,
+            Mode::Sounds { .. } | Mode::SoundEnd { .. } | Mode::SoundStart { .. } => {
+                let over = self.row_at(rows, area, p.y).map(|r| r.id).filter(|id| scene.layers.contains_key(*id));
+                self.drag_sound(scene, &self.mode, edge, frame, over)
+            }
+            Mode::Resize { block: id } => {
+                let block = scene.blocks.get(id)?;
+                let limit = neighbors(id).iter().map(|b| b.start).filter(|s| *s >= block.end()).min().unwrap_or(i32::MAX);
+                let end = edge.min(length.max(block.end())).min(limit);
+                Some(cmd::resize_block(scene, id, end.saturating_sub(block.start).max(1)))
+            }
+            Mode::Trim { block: id } => {
+                let block = scene.blocks.get(id)?;
+                let limit = neighbors(id).iter().map(|b| b.end()).filter(|e| *e <= block.start).max().unwrap_or(0);
+                Some(cmd::trim_start(scene, id, edge.min(block.end() - 1).max(limit)))
+            }
+            Mode::Cel { block: id, start } => {
+                let block = scene.blocks.get(id)?;
+                Some(cmd::move_cel(scene, id, *start, edge.saturating_sub(block.start)))
+            }
+            Mode::Blocks { from, copy, held } => {
+                let blocks: Vec<(&Id, &Block, &Id)> =
+                    self.blocks.iter().filter_map(|id| Some((id, &**scene.blocks.get(id)?, layer_of(scene, id)?))).collect();
+                let (first, last) = (blocks.iter().map(|b| b.1.start).min()?, blocks.iter().map(|b| b.1.start).max()?);
+                // They stay within the scene.
+                let by = (frame - from).min(length - 1 - last).max(-first);
+                // Blocks from one layer can go to another.
+                let one = blocks.iter().all(|b| b.2 == blocks[0].2);
+                let over = self.row_at(rows, area, p.y).map(|r| r.id).filter(|id| one && scene.layers.contains_key(*id));
+                if *copy || *held && modifiers.command {
+                    let copies: Vec<(Block, Id)> =
+                        blocks.iter().map(|(_, b, l)| (Block { start: b.start + by, ..Block::clone(b) }, over.unwrap_or(l).clone())).collect();
+                    return Some(cmd::paste_blocks(scene, &copies).map(|c| c.0));
+                }
+                let moves: Vec<_> = blocks.iter().map(|(id, b, l)| ((*id).clone(), b.start + by, over.unwrap_or(l).clone())).collect();
+                if moves.iter().zip(&blocks).all(|(m, (_, b, l))| m.1 == b.start && m.2 == **l) {
+                    return Some(Ok(Transaction::new("", vec![])));
+                }
+                Some(cmd::move_blocks(scene, &moves))
+            }
+            Mode::Keys { from, copy, held } => {
+                let by = frame - from;
+                let keys: Vec<(Id, i32)> = self.keys.iter().cloned().collect();
+                (by != 0).then(|| cmd::move_keys(scene, &keys, by, *copy || *held && modifiers.command))
+            }
+            Mode::Row { id } => {
+                let place = self.place_at(rows, names, p.y, id)?;
+                Some(cmd::move_row(scene, id, &place))
+            }
+        }
+    }
+
+    /// Where a row goes when it is dropped at a height.
+    fn place_at(&self, rows: &[Row], names: Rect, y: f32, moved: &Id) -> Option<Place> {
+        let i = ((y - names.top() + self.scroll.y) / ROW).max(0.0);
+        let Some(row) = rows.get(i as usize) else {
+            // Below everything, in the outermost group.
+            return rows.iter().rev().find(|r| r.depth == 0 && r.id != moved).map(|r| Place::Below(r.id.clone()));
+        };
+        let part = i.fract();
+        match row.group {
+            Some(open) if part > 0.25 && (part < 0.75 || open) => Some(Place::Into(row.id.clone())),
+            _ if part < 0.5 => Some(Place::Above(row.id.clone())),
+            _ => Some(Place::Below(row.id.clone())),
+        }
+    }
+
+    /// Starts something, or handles a click.
+    #[expect(clippy::too_many_arguments)]
+    fn start(
+        &mut self,
+        ui: &Ui,
+        scene: &Scene,
+        rows: &[Row],
+        area: Rect,
+        response: &egui::Response,
+        pointer: Pos2,
+        origin: Option<Pos2>,
+        hit: Option<&Hit>,
+        modifiers: Modifiers,
+        player: &mut Player,
+        actions: &mut Vec<Action>,
+    ) {
+        let started = response.drag_started_by(PointerButton::Primary);
+        let from = if started { origin.unwrap_or(pointer) } else { pointer };
+        let now = if started { self.hit(scene, rows, area, from) } else { hit.cloned() };
+        if response.hovered() && matches!(now, Some(Hit::End(_) | Hit::Start(_) | Hit::Cel { .. } | Hit::SoundEnd(_) | Hit::SoundStart(_))) {
+            ui.set_cursor_icon(CursorIcon::ResizeHorizontal);
+        }
+        let menu = response.secondary_clicked();
+        if !started && !response.clicked() && !menu {
+            return;
+        }
+        let row = self.row_at(rows, area, from.y).map(|r| r.id.clone());
+        if menu {
+            self.menu = (self.frame_at(from.x, area).max(0), row.clone());
+        }
+        if started && modifiers.shift {
+            self.mode = Mode::Box { from: from - area.min + self.scroll };
+            return;
+        }
+        if let Some(row) = &row {
+            actions.push(Action::Select(row.clone()));
+        }
+        let more = modifiers.shift;
+        if !matches!(now, Some(Hit::Sound(_) | Hit::SoundEnd(_) | Hit::SoundStart(_))) {
+            self.sounds.ids.clear();
+        }
+        match &now {
+            Some(Hit::Sound(id) | Hit::SoundEnd(id) | Hit::SoundStart(id)) => {
+                let selected = self.sounds.ids.contains(id);
+                self.blocks.clear();
+                self.keys.clear();
+                if more && selected {
+                    self.sounds.ids.remove(id);
+                } else if !selected || !started && !menu {
+                    if !more {
+                        self.sounds.ids.clear();
+                    }
+                    self.sounds.ids.insert(id.clone());
+                }
+                self.chosen = Chosen::Sounds;
+                if started {
+                    self.mode = match &now {
+                        Some(Hit::SoundEnd(id)) => Mode::SoundEnd { id: id.clone() },
+                        Some(Hit::SoundStart(id)) => Mode::SoundStart { id: id.clone() },
+                        _ => Mode::Sounds { from: self.frame_at(from.x, area) },
+                    };
+                }
+            }
+            Some(Hit::Key { node, local, frame }) => {
+                let key = (node.clone(), *local);
+                if more && self.keys.contains(&key) {
+                    self.keys.remove(&key);
+                } else if !self.keys.contains(&key) || !started && !menu {
+                    if !more {
+                        self.keys.clear();
+                    }
+                    self.keys.insert(key);
+                }
+                self.blocks.clear();
+                self.chosen = Chosen::Keys;
+                if started {
+                    self.mode = Mode::Keys { from: *frame, copy: false, held: true };
+                } else if !menu {
+                    // Its values can be changed right away.
+                    player.seek(*frame);
+                }
+            }
+            Some(Hit::Block(id) | Hit::End(id) | Hit::Start(id) | Hit::Cel { block: id, .. }) => {
+                if more && self.blocks.contains(id) {
+                    self.blocks.remove(id);
+                } else if !self.blocks.contains(id) || !started && !menu {
+                    if !more {
+                        self.blocks.clear();
+                    }
+                    self.blocks.insert(id.clone());
+                }
+                self.keys.clear();
+                self.chosen = Chosen::Blocks;
+                if started {
+                    self.mode = match &now {
+                        Some(Hit::End(id)) => Mode::Resize { block: id.clone() },
+                        Some(Hit::Start(id)) => Mode::Trim { block: id.clone() },
+                        Some(Hit::Cel { block, start }) => Mode::Cel { block: block.clone(), start: *start },
+                        _ => Mode::Blocks { from: self.frame_at(from.x, area), copy: false, held: true },
+                    };
+                }
+            }
+            None => {
+                self.select_blocks([]);
+                if menu {
+                    self.adding = Some(Adding { search: Search::beside_menu(from), frame: Some(self.menu.0), existing: false });
+                }
+                if started {
+                    self.mode = Mode::Box { from: from - area.min + self.scroll };
+                }
+            }
+        }
+    }
+
+    /// Selects blocks that are inside from left to right, or else the keyframes.
+    fn box_select(&mut self, scene: &Scene, rows: &[Row], area: Rect, picked: Rect, more: bool) {
+        let (mut blocks, mut keys) = (vec![], vec![]);
+        for (i, row) in rows.iter().enumerate() {
+            let rect = self.row_rect(i, area);
+            if rect.bottom() <= picked.top() || rect.top() >= picked.bottom() {
+                continue;
+            }
+            for id in scene.layers.get(row.id).into_iter().flat_map(|l| &l.blocks) {
+                let Some(block) = scene.blocks.get(id) else { continue };
+                if self.x(block.start, area) >= picked.left() && self.x(block.end(), area) <= picked.right() {
+                    blocks.push(id.clone());
+                }
+                let shown = key_frames(scene, block).into_iter().filter(|k| !k.2);
+                keys.extend(shown.filter(|k| picked.x_range().contains(self.x(k.0, area) + self.width / 2.0)).map(|k| (block.places.clone(), k.1)));
+            }
+        }
+        if !more {
+            self.blocks.clear();
+            self.keys.clear();
+        }
+        if blocks.is_empty() && self.blocks.is_empty() {
+            self.keys.extend(keys);
+            self.chosen = if self.keys.is_empty() { Chosen::Nothing } else { Chosen::Keys };
+        } else {
+            self.keys.clear();
+            self.blocks.extend(blocks);
+            self.chosen = Chosen::Blocks;
+        }
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn run(&mut self, ui: &Ui, command: Command, look: Look, player: &Player, pointer: Pos2, area: Rect, actions: &mut Vec<Action>) {
+        let scene = look.scene;
+        let text = |e: cmd::Refused| e.to_string();
+        let blocks: Vec<Id> = self.blocks.iter().cloned().collect();
+        let keys: Vec<(Id, i32)> = self.keys.iter().cloned().collect();
+        let mut say = |text: &str| actions.push(Action::Say(text.into()));
+        match command {
+            Command::Add => self.adding = Some(Adding { search: Search::new(pointer), frame: None, existing: false }),
+            Command::Place => self.place(pointer),
+            Command::All => {
+                self.select_blocks(scene.layers.values().flat_map(|l| &l.blocks).cloned());
+            }
+            Command::Rename => match look.selected.and_then(|id| Some((id, row_name(scene, id)?))) {
+                Some((id, name)) => self.renaming = Some((id.clone(), name.to_string(), true)),
+                None => say("Select a layer or a group first"),
+            },
+            Command::Delete => match (self.chosen, look.selected) {
+                (Chosen::Keys, _) if !keys.is_empty() => actions.push(Action::Change(cmd::remove_keys(scene, &keys, None).map_err(text))),
+                (Chosen::Blocks, _) if !blocks.is_empty() => actions.push(Action::Change(cmd::remove_blocks(scene, &blocks).map_err(text))),
+                (Chosen::Sounds, _) if !self.sounds.ids.is_empty() => {
+                    let ids: Vec<Id> = self.sounds.ids.iter().cloned().collect();
+                    actions.push(Action::Change(cmd::remove_sounds(scene, &ids).map_err(text)));
+                }
+                (Chosen::Row, Some(id)) => {
+                    // Whatever fed an effect goes on without it.
+                    let change = cmd::remove_items(scene, std::slice::from_ref(id), true);
+                    actions.push(Action::Change(change.map(|t| Transaction { label: "Delete layer".into(), ..t }).map_err(text)));
+                }
+                _ => say("Select a block or a keyframe to delete, or click the name of a layer"),
+            },
+            Command::Copy | Command::Cut => {
+                if blocks.is_empty() {
+                    return say("Select blocks to copy first");
+                }
+                let copied = blocks.iter().filter_map(|id| Some((Block::clone(scene.blocks.get(id)?), layer_of(scene, id)?.clone())));
+                self.copied = copied.collect();
+                // Without any text, the system wouldn't report pasting.
+                ui.copy_text("Taffy blocks".into());
+                if command == Command::Cut {
+                    actions.push(Action::Change(cmd::remove_blocks(scene, &blocks).map_err(text)));
+                }
+            }
+            Command::Paste => {
+                let Some(first) = self.copied.iter().map(|c| c.0.start).min() else { return say("Copy some blocks first") };
+                let one = self.copied.iter().all(|c| c.1 == self.copied[0].1);
+                let onto = look.selected.filter(|id| one && scene.layers.contains_key(*id));
+                let start = |b: &Block| (b.start - first).saturating_add(player.frame());
+                let new: Vec<(Block, Id)> =
+                    self.copied.iter().map(|(b, l)| (Block { start: start(b), ..b.clone() }, onto.unwrap_or(l).clone())).collect();
+                let change = cmd::paste_blocks(scene, &new).map_err(text);
+                actions.push(Action::Change(change.map(|(t, ids)| {
+                    self.select_blocks(ids);
+                    t
+                })));
+            }
+            Command::Duplicate => {
+                let from = self.frame_at(pointer.x, area);
+                match self.chosen {
+                    Chosen::Keys if !keys.is_empty() => self.mode = Mode::Keys { from, copy: true, held: false },
+                    Chosen::Blocks if !blocks.is_empty() => self.mode = Mode::Blocks { from, copy: true, held: false },
+                    Chosen::Row if look.selected.is_some() => {
+                        let id = look.selected.expect("just checked").clone();
+                        let change = cmd::duplicate(scene, &[id]);
+                        if let Ok((_, new)) = &change {
+                            actions.push(Action::Change(change.as_ref().map(|c| c.0.clone()).map_err(|e| e.to_string())));
+                            actions.push(Action::Select(new[0].clone()));
+                        }
+                    }
+                    _ => say("Select blocks or keyframes to duplicate first"),
+                }
+            }
+        }
+    }
+
+    fn track_menu(&mut self, ui: &mut Ui, look: Look, commands: &mut Vec<Command>, actions: &mut Vec<Action>) {
+        let scene = look.scene;
+        let (frame, row) = self.menu.clone();
+        ui.set_min_width(200.0);
+        let mut change = None;
+        let entry = |ui: &mut Ui, enabled: bool, name: &str, keys: &str| {
+            let clicked = ui.add_enabled(enabled, egui::Button::new(name).shortcut_text(keys)).clicked();
+            if clicked {
+                ui.close();
+            }
+            clicked
+        };
+        let blocks: Vec<Id> = self.blocks.iter().cloned().collect();
+        let keys: Vec<(Id, i32)> = self.keys.iter().cloned().collect();
+        self.sound_menu(ui, scene, actions);
+        if !keys.is_empty() {
+            ui.weak(if keys.len() > 1 { "Keyframe types" } else { "Keyframe type" });
+            let types: BTreeSet<Ease> = keys.iter().filter_map(|(node, frame)| ease_at(scene, node, *frame)).collect();
+            if let Some(ease) = ease_menu(ui, types.first().copied().filter(|_| types.len() == 1)) {
+                change = Some(cmd::set_ease(scene, &keys, None, ease).map_err(|e| e.to_string()));
+            }
+            ui.separator();
+        }
+        if let Some(effect) = row.as_ref().and_then(|id| scene.effect_at(id, frame)) {
+            ui.menu_button(format!("Add keyframe on frame {}", frame + 1), |ui| {
+                let values = look.registry.numbers(&effect);
+                for (name, list) in look.registry.lists(&effect) {
+                    let kind = look.registry.get(&effect.node.kind, effect.node.kind_version);
+                    let label = kind.and_then(|k| k.settings().iter().find(|s| s.name == name)).map_or(name, |s| s.label);
+                    if entry(ui, true, label, "") {
+                        change = Some(cmd::add_list_key(scene, effect.id, name, &list, effect.frame).map_err(|e| e.to_string()));
+                    }
+                }
+                for (name, label, _) in &values {
+                    if let Some(label) = label
+                        && entry(ui, true, label, "")
+                    {
+                        change = Some(insert_keys(scene, look.registry, Some(effect), Some(name)));
+                    }
+                }
+                if values.len() > 1 {
+                    ui.separator();
+                    if entry(ui, true, "All of them", "") {
+                        let all: Vec<(&str, f32)> = values.iter().map(|v| (&*v.0, v.2)).collect();
+                        change = Some(cmd::add_keys(scene, effect.id, &all, effect.frame).map_err(|e| e.to_string()));
+                    }
+                }
+            });
+            ui.separator();
+        }
+        if let [id] = &blocks[..]
+            && let Some(block) = scene.blocks.get(id)
+        {
+            let mut looping = block.looping;
+            if ui.checkbox(&mut looping, "Loop").on_hover_text("Repeat the content when the block is made longer").clicked() {
+                change = Some(cmd::set_looping(scene, id, looping).map_err(|e| e.to_string()));
+                ui.close();
+            }
+            if let Some(mut always) = cmd::always_active(scene, &block.places)
+                && ui.checkbox(&mut always, "Always active").on_hover_text("Works on frames without a block too").clicked()
+            {
+                change = Some(cmd::set_always_active(scene, &block.places, always).map_err(|e| e.to_string()));
+                ui.close();
+            }
+            let shared = scene.blocks.values().filter(|b| b.places == block.places).count() > 1;
+            if ui.add_enabled(shared, egui::Button::new("Make unique")).on_hover_text("Stop sharing drawings or settings with copies of this block").clicked() {
+                change = Some(cmd::make_unique(scene, id).map_err(|e| e.to_string()));
+                ui.close();
+            }
+            if !block.cels.is_empty() && scene.timed_by(&block.places).is_none() && entry(ui, true, "Remove this drawing", "") {
+                let layer = layer_of(scene, id).cloned().unwrap_or(Id::root());
+                change = Some(cmd::remove_cel(scene, &layer, frame).map_err(|e| e.to_string()));
+            }
+            ui.separator();
+        }
+        let any = !blocks.is_empty() || !keys.is_empty();
+        let sounds = !self.sounds.ids.is_empty();
+        if entry(ui, true, "New layer", "") {
+            actions.push(Action::NewLayer { above: row.clone() });
+        }
+        if entry(ui, true, "Import sound...", "") {
+            let layer = row.clone().filter(|id| scene.layers.contains_key(id));
+            actions.push(Action::ImportSound { layer, frame });
+        }
+        for (enabled, name, keys, command) in [
+            (true, "Add...", "Shift+A", Command::Add),
+            (true, "Place a node...", "Shift+P", Command::Place),
+            (any, "Duplicate", "Shift+D", Command::Duplicate),
+            (!blocks.is_empty(), "Cut", "Ctrl+X", Command::Cut),
+            (!blocks.is_empty(), "Copy", "Ctrl+C", Command::Copy),
+            (!self.copied.is_empty(), "Paste on the current frame", "Ctrl+V", Command::Paste),
+            (any || sounds, "Delete", "X", Command::Delete),
+        ] {
+            if entry(ui, enabled, name, keys) {
+                commands.push(command);
+            }
+        }
+        ui.separator();
+        ui.menu_button("Show", |ui| self.shows.menu(ui));
+        actions.extend(change.map(Action::Change));
+    }
+
+    /// Lists the nodes that are there, to put a block with one on the timeline.
+    pub fn place(&mut self, at: Pos2) {
+        self.adding = Some(Adding { search: Search::existing(at), frame: None, existing: true });
+    }
+
+    /// The list of things to add to the timeline.
+    fn add_menu(&mut self, ui: &Ui, look: Look, frame: i32, actions: &mut Vec<Action>) {
+        let Some(adding) = &mut self.adding else { return };
+        let frame = adding.frame.map_or(frame, |f| look.scene.shown_frame(f));
+        if adding.existing {
+            return self.place_menu(ui, look, frame, actions);
+        }
+        let search = &mut adding.search;
+        let effects = look.registry.types().filter(|t| matches!(t.role(), Role::PerLayer | Role::Flatten));
+        // What decides the drawings goes into the one that is selected.
+        let drawn = look.selected.filter(|id| look.scene.layers.contains_key(*id)).and_then(|id| look.scene.active_block(id, frame));
+        let drawn = drawn.map(|a| &a.block.places).filter(|p| look.scene.groups.contains_key(*p) && look.scene.drawing_of(p).is_some());
+        let timing = |t: &&dyn NodeType| drawn.is_some() && t.outputs().iter().any(|o| o.kind == ValueType::Timing);
+        let effects = effects.chain(look.registry.types().filter(timing));
+        let effects: Vec<(Entry, Node)> = effects.map(|t| (Entry::of(t), new_node(t, look.page, frame))).collect();
+        let presets: Vec<_> = look.scene.presets.iter().filter(|(id, _)| **id != Preset::drawing_id()).collect();
+        let mut names: Vec<Entry> = vec![Entry::new("Presets", "Drawing")];
+        names.extend(presets.iter().map(|(_, p)| Entry::new("Presets", &p.name)));
+        names.extend(["Layer", "Group"].map(|n| Entry::new("Layers", n)));
+        names.push(Entry::new("Sound", "Sound file..."));
+        let before = names.len();
+        names.extend(effects.iter().map(|e| e.0.clone()));
+        let picked = match search.show(ui, &names) {
+            Answer::Waiting => return,
+            Answer::Picked(i) => i,
+            Answer::Closed { click } => {
+                (self.adding, self.ignore) = (None, click);
+                return;
+            }
+        };
+        self.adding = None;
+        let scene = look.scene;
+        let (parent, place) = above(scene, look.selected);
+        let preset = picked.checked_sub(1).and_then(|i| presets.get(i));
+        let effect = picked.checked_sub(before).and_then(|i| effects.into_iter().nth(i));
+        let added = match effect {
+            Some((_, node)) if let Some(group) = drawn.filter(|_| crate::graph::times(look.registry, &node)) => {
+                match cmd::add_timing(scene, group, node) {
+                    Ok((t, node)) => {
+                        actions.push(Action::Change(Ok(t)));
+                        actions.extend(look.selected.map(|layer| Action::Inside { layer: layer.clone(), node }));
+                    }
+                    Err(e) => actions.push(Action::Change(Err(e.to_string()))),
+                }
+                return;
+            }
+            Some((Entry { name, .. }, node)) => {
+                // On the selected layer, unless that is for drawings.
+                let layer = look.selected.filter(|id| scene.layers.contains_key(*id) && cmd::layer_holds(scene, id) != Some(Holds::Drawings));
+                match layer {
+                    Some(layer) => cmd::add_effect(scene, layer, node, frame).map(|(t, _)| (t, layer.clone())),
+                    None => {
+                        let new = cmd::add_layer(scene, &parent, &free_name(scene, &name.to_lowercase())).and_then(|new| placed(scene, new, place));
+                        new.and_then(|(t, id)| Ok((t.then(scene, |s| Ok(cmd::add_effect(s, &id, node, frame)?.0))?, id)))
+                    }
+                }
+            }
+            None if let Some((id, _)) = preset => {
+                cmd::add_preset(scene, &parent, id, &crate::graph::preset_name(scene, id), frame).and_then(|new| placed(scene, new, place))
+            }
+            None => match &*names[picked].name {
+                "Drawing" => {
+                    // On the selected layer, if there is room.
+                    let free = |id: &&Id| cmd::layer_holds(scene, id) != Some(Holds::Effects) && scene.active_block(id, frame).is_none();
+                    if let Some(layer) = look.selected.filter(|id| scene.layers.contains_key(*id)).filter(free) {
+                        actions.push(Action::Change(cmd::add_drawing(scene, layer, frame).map(|new| new.0).map_err(|e| e.to_string())));
+                        return;
+                    }
+                    cmd::add_drawing_layer(scene, &parent, &layer_name(scene), frame)
+                }
+                "Sound file..." => {
+                    let layer = look.selected.filter(|id| scene.layers.contains_key(*id)).cloned();
+                    actions.push(Action::ImportSound { layer, frame });
+                    return;
+                }
+                "Layer" => cmd::add_layer(scene, &parent, &layer_name(scene)),
+                _ => cmd::add_group(scene, &parent, &free_name(scene, "group")),
+            }
+            .and_then(|new| placed(scene, new, place)),
+        };
+        match added {
+            Ok((t, id)) => {
+                self.closed.remove(&parent);
+                actions.push(Action::Change(Ok(t)));
+                actions.push(Action::Select(id));
+            }
+            Err(e) => actions.push(Action::Change(Err(e.to_string()))),
+        }
+    }
+
+    /// The same for nodes that exist, in the group that is selected or that has
+    /// the selected layer.
+    fn place_menu(&mut self, ui: &Ui, look: Look, frame: i32, actions: &mut Vec<Action>) {
+        let (parent, _) = above(look.scene, look.selected);
+        let all = placeable(look, &parent);
+        let names: Vec<Entry> = all.iter().map(|(entry, _)| entry.clone()).collect();
+        let Some(adding) = &mut self.adding else { return };
+        match adding.search.show(ui, &names) {
+            Answer::Waiting => {}
+            Answer::Closed { click } => (self.adding, self.ignore) = (None, click),
+            Answer::Picked(i) => {
+                self.adding = None;
+                let (entry, item) = &all[i];
+                let name = free_name(look.scene, &entry.name.to_lowercase());
+                match cmd::place(look.scene, item, look.selected, &name, frame, PLACED) {
+                    Ok((t, layer)) => {
+                        self.closed.remove(&parent);
+                        actions.push(Action::Change(Ok(t)));
+                        actions.push(Action::Select(layer));
+                    }
+                    Err(e) => actions.push(Action::Change(Err(e.to_string()))),
+                }
+            }
+        }
+    }
+
+    fn x(&self, frame: i32, tracks: Rect) -> f32 {
+        tracks.left() - self.scroll.x + frame as f32 * self.width
+    }
+    fn frame_at(&self, x: f32, tracks: Rect) -> i32 {
+        ((x - tracks.left() + self.scroll.x) / self.width).floor() as i32
+    }
+
+    fn navigate(&mut self, ui: &Ui, rect: Rect, tracks: Rect, rows: usize, player: &Player) {
+        if std::mem::take(&mut self.fit) {
+            self.width = ((tracks.width() - 12.0) / player.length() as f32).clamp(3.0, 24.0);
+            self.scroll = Vec2::ZERO;
+        }
+        let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p) && ui.rect_contains_pointer(rect));
+        if let Some(pointer) = pointer {
+            let (zoom, scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta()));
+            if zoom != 1.0 {
+                let from_left = (pointer.x - tracks.left()).max(0.0);
+                let frame = (from_left + self.scroll.x) / self.width;
+                self.width = (self.width * zoom).clamp(*WIDTHS.start(), *WIDTHS.end());
+                self.scroll.x = frame * self.width - from_left;
+            }
+            self.scroll -= scroll;
+        }
+        if player.frame() != self.frame {
+            // Turn the page when the playhead leaves the view.
+            let x = player.frame() as f32 * self.width;
+            if x < self.scroll.x || x + self.width > self.scroll.x + tracks.width() {
+                self.scroll.x = x;
+            }
+            self.frame = player.frame();
+        }
+        let content = vec2(player.length() as f32 * self.width + 12.0, rows as f32 * ROW + 4.0);
+        self.scroll = self.scroll.min(content - tracks.size()).max(Vec2::ZERO);
+    }
+
+    fn row_rect(&self, index: usize, area: Rect) -> Rect {
+        let top = area.top() - self.scroll.y + index as f32 * ROW;
+        Rect::from_min_max(pos2(area.left(), top), pos2(area.right(), top + ROW))
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn paint_tracks(
+        &self,
+        painter: &Painter,
+        area: Rect,
+        frames: Range<i32>,
+        look: Look,
+        rows: &[Row],
+        player: &Player,
+        ui: &Ui,
+    ) {
+        let scene = look.scene;
+        let visuals = ui.visuals();
+        let line = visuals.widgets.noninteractive.bg_stroke;
+        painter.rect_filled(area, 0.0, visuals.extreme_bg_color);
+        // Past the end of the scene.
+        let end = self.x(player.length(), area).max(area.left());
+        painter.rect_filled(Rect::from_min_max(pos2(end, area.top()), area.max), 0.0, visuals.panel_fill);
+
+        for (i, row) in rows.iter().enumerate() {
+            let rect = self.row_rect(i, area);
+            if !rect.intersects(area) {
+                continue;
+            }
+            if row.group.is_some() {
+                painter.rect_filled(rect, 0.0, visuals.faint_bg_color);
+            }
+            if look.selected == Some(row.id) {
+                painter.rect_filled(rect, 0.0, SELECTED.gamma_multiply(0.25));
+            }
+            painter.hline(rect.x_range(), rect.bottom(), Stroke::new(line.width, line.color.gamma_multiply(0.5)));
+            if cmd::always_active(scene, row.id) == Some(true) {
+                // It works on the other frames too.
+                let across = self.x(0, area)..=self.x(player.length(), area);
+                painter.rect_filled(Rect::from_x_y_ranges(across, rect.center().y - 2.0..=rect.center().y + 2.0), 1.0, NODE.gamma_multiply(0.45));
+            }
+            let blocks = scene.layers.get(row.id).into_iter().flat_map(|l| &l.blocks).filter_map(|id| Some((id, scene.blocks.get(id)?)));
+            let room = self.block_row(scene, row.id, rect);
+            for (id, block) in blocks.filter(|(_, b)| b.start < frames.end && b.end() > frames.start) {
+                self.paint_block(painter, area, room, frames.clone(), look, id, block);
+            }
+            self.paint_sounds(painter, area, rect, look, row.id);
+        }
+        let x = self.x(player.frame(), area);
+        let now = Rect::from_x_y_ranges(x..=x + self.width, area.y_range());
+        painter.rect_filled(now, 0.0, PLAYHEAD.gamma_multiply(0.14));
+        painter.vline(x + self.width / 2.0, area.y_range(), Stroke::new(1.5, PLAYHEAD.gamma_multiply(0.85)));
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn paint_block(&self, painter: &Painter, area: Rect, row: Rect, frames: Range<i32>, look: Look, id: &Id, block: &Block) {
+        let scene = look.scene;
+        let drawing = scene.drawing_of(&block.places).is_some();
+        let color = if drawing { DRAWING } else { NODE };
+        let rect = Rect::from_x_y_ranges(self.x(block.start, area)..=self.x(block.end(), area), row.y_range());
+        let rect = rect.shrink2(vec2(0.5, 2.5));
+        let radius = CornerRadius::same(4);
+        painter.rect_filled(rect, radius, theme::BACK.lerp_to_gamma(color, 0.5));
+        // Light from above.
+        painter.hline(rect.left() + 3.0..=rect.right() - 3.0, rect.top() + 1.0, Stroke::new(1.0, Color32::from_white_alpha(38)));
+        // Repeats are darker than the original.
+        if block.looping {
+            let first = self.x(block.start.saturating_add(block.content_length), area).min(rect.right());
+            painter.rect_filled(Rect::from_min_max(pos2(first, rect.top()), rect.max), radius, Color32::from_black_alpha(70));
+        }
+        let line = if self.blocks.contains(id) { Stroke::new(2.0, CHOSEN) } else { Stroke::new(1.0, theme::BACK.lerp_to_gamma(color, 0.8)) };
+        painter.rect_stroke(rect, radius, line, StrokeKind::Inside);
+
+        let mut name_from = rect.left();
+        let timed = timed(scene, block);
+        if let Some(timed) = &timed {
+            for (i, (frame, name, drawn)) in timed.iter().enumerate() {
+                let (x, end) = (self.x(*frame, area), timed.get(i + 1).map_or(rect.right(), |n| self.x(n.0, area)));
+                if *frame > block.start {
+                    painter.vline(x, rect.y_range(), Stroke::new(1.0, color));
+                }
+                // One that still has to be drawn stands out.
+                let color = if *drawn { Color32::WHITE.gamma_multiply(0.9) } else { KEYED };
+                let text = painter.layout_no_wrap(name.to_string(), FontId::proportional(11.0), color);
+                if text.size().x + 2.0 <= end - x {
+                    painter.galley(pos2(x + (end - x).min(self.width * 2.0) / 2.0 - text.size().x / 2.0, rect.center().y - text.size().y / 2.0), text, color);
+                }
+            }
+        }
+        if drawing && timed.is_none() {
+            for (frame, cel, repeat) in cel_starts(block, frames) {
+                let x = self.x(frame, area);
+                let strength = if repeat { 0.5 } else { 1.0 };
+                if frame > block.start {
+                    painter.vline(x, rect.y_range(), Stroke::new(1.0, color.gamma_multiply(strength)));
+                }
+                // The number at the end of the cel's name.
+                let name = scene.cels.get(cel).map_or("?", |c| c.name.as_str());
+                let number = name.rsplit('-').next().unwrap_or(name);
+                if self.width >= 11.0 {
+                    let at = pos2(x + self.width / 2.0, rect.center().y);
+                    let text = Color32::WHITE.gamma_multiply(0.9 * strength);
+                    painter.text(at, Align2::CENTER_CENTER, number, FontId::proportional(11.0), text);
+                }
+                if frame == block.start && self.width >= 11.0 {
+                    name_from = x + self.width;
+                }
+            }
+        }
+        // The name, if there is a clear space for it before the next cel.
+        let keys = key_frames(scene, block);
+        let next = block.cels.iter().map(|(at, _)| *at).filter(|at| *at > 0).chain(keys.iter().map(|k| k.0 - block.start).filter(|at| *at > 0)).min();
+        if keys.first().is_some_and(|k| k.0 == block.start) {
+            name_from = self.x(block.start, area) + self.width / 2.0 + 4.0;
+        }
+        let until = next.map_or(rect.right(), |at| self.x(block.start.saturating_add(at), area)).min(rect.right());
+        let from = name_from.max(area.left()) + 5.0;
+        let text = painter.layout_no_wrap(block_name(look, block), FontId::proportional(11.0), Color32::from_white_alpha(200));
+        if timed.is_none() && from + text.size().x + 4.0 <= until {
+            painter.galley(pos2(from, rect.center().y - text.size().y / 2.0), text, Color32::WHITE);
+        }
+        for (frame, local, repeat) in keys {
+            let x = self.x(frame, area) + self.width / 2.0;
+            let chosen = self.keys.contains(&(block.places.clone(), local));
+            let fill = if chosen { CHOSEN } else { Color32::from_white_alpha(if repeat { 90 } else { 230 }) };
+            if area.x_range().contains(x) {
+                let ease = ease_at(scene, &block.places, local).unwrap_or_default();
+                paint_key(painter, pos2(x, rect.center().y), 5.0, ease, fill, Stroke::new(1.0, Color32::from_black_alpha(180)));
+            }
+        }
+    }
+
+    /// The column of names.
+    fn names(&mut self, ui: &mut Ui, area: Rect, look: Look, rows: &[Row], commands: &mut Vec<Command>, actions: &mut Vec<Action>) {
+        let painter = ui.painter_at(area);
+        painter.rect_filled(area, 0.0, ui.visuals().panel_fill);
+        let moving = if let Mode::Row { id } = &self.mode { Some(id.clone()) } else { None };
+        for (i, row) in rows.iter().enumerate() {
+            let rect = self.row_rect(i, area);
+            if !rect.intersects(area) {
+                continue;
+            }
+            let left = rect.left() + 8.0 + row.depth as f32 * 14.0;
+            let chosen = look.selected == Some(row.id);
+            let sense = ui.interact(rect.intersect(area), ui.scope_id().with(row.id.as_str()), Sense::click_and_drag());
+            sense.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, chosen, row.name));
+            let mut color = if row.group.is_some() { ui.visuals().strong_text_color() } else { ui.visuals().text_color() };
+            if chosen {
+                painter.rect_filled(rect, 0.0, SELECTED);
+                painter.rect_filled(Rect::from_min_size(rect.min, vec2(3.0, rect.height())), 0.0, theme::ACCENT);
+                color = Color32::WHITE;
+            } else if sense.hovered() {
+                painter.rect_filled(rect, 0.0, ui.visuals().widgets.hovered.weak_bg_fill);
+            }
+            if look.bypassed.contains(row.id) || moving.as_ref() == Some(row.id) {
+                color = color.gamma_multiply(0.45);
+            }
+            let on_triangle = sense.interact_pointer_pos().is_some_and(|p| row.group.is_some() && p.x < left + 14.0);
+            if sense.clicked() && on_triangle {
+                if !self.closed.remove(row.id) {
+                    self.closed.insert(row.id.clone());
+                }
+            } else if sense.clicked() || sense.secondary_clicked() || sense.drag_started() {
+                self.select_blocks([]);
+                self.chosen = Chosen::Row;
+                actions.push(Action::Select(row.id.clone()));
+            }
+            if sense.double_clicked() && !on_triangle {
+                self.renaming = Some((row.id.clone(), row.name.to_string(), true));
+            }
+            if sense.drag_started_by(PointerButton::Primary) {
+                self.mode = Mode::Row { id: row.id.clone() };
+            }
+            sense.context_menu(|ui| {
+                ui.set_min_width(180.0);
+                if ui.button("New layer").clicked() {
+                    actions.push(Action::NewLayer { above: Some(row.id.clone()) });
+                    ui.close();
+                }
+                for (name, keys, command) in [
+                    ("Add...", "Shift+A", Command::Add),
+                    ("Place a node...", "Shift+P", Command::Place),
+                    ("Rename", "F2", Command::Rename),
+                    ("Duplicate", "Shift+D", Command::Duplicate),
+                    ("Delete", "X", Command::Delete),
+                ] {
+                    if ui.add(egui::Button::new(name).shortcut_text(keys)).clicked() {
+                        commands.push(command);
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                let mut onion = cmd::in_onion_skin(look.scene, row.id);
+                if ui.checkbox(&mut onion, "Include in onion skin").clicked() {
+                    actions.push(Action::Change(cmd::set_onion_skin(look.scene, row.id, onion).map_err(|e| e.to_string())));
+                    ui.close();
+                }
+                for (kind, mut on) in parts(look.registry, look.scene, row.id) {
+                    let hint = format!("Every drawing on this layer has a {} node", kind.label());
+                    if ui.checkbox(&mut on, format!("{} on this layer", kind.label())).on_hover_text(hint).clicked() {
+                        actions.push(Action::Part { layer: row.id.clone(), kind: kind.id().into(), add: on });
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                ui.menu_button("Show", |ui| self.shows.menu(ui));
+            });
+            let taken = self.onion_button(ui, rect, area, look.scene, row.id, actions);
+            if let Some(open) = row.group {
+                painter.add(triangle(pos2(left + 4.0, rect.center().y), open, color));
+            }
+            let (icon, tint) = row_icon(look.scene, row.id);
+            let faint = if look.bypassed.contains(row.id) { 0.4 } else { 1.0 };
+            paint_icon(&painter, pos2(left + 21.0, rect.center().y), 0.6, icon, if chosen { Color32::WHITE } else { tint.gamma_multiply(faint) });
+            let place = Rect::from_min_max(pos2(left + 33.0, rect.top()), pos2(rect.right() - taken.max(6.0), rect.bottom()));
+            if self.rename_box(ui, look.scene, row.id, place, area, actions) {
+                continue;
+            }
+            let font = if row.group.is_some() { theme::bold(12.5) } else { FontId::proportional(12.5) };
+            let text = egui::RichText::new(row.name).font(font).color(color);
+            let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(place).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            inner.set_clip_rect(area);
+            inner.add(egui::Label::new(text).truncate().selectable(false).sense(Sense::empty()));
+        }
+        // Below the rows there is room to add more.
+        let below = Rect::from_min_max(pos2(area.left(), self.row_rect(rows.len(), area).top().max(area.top())), area.max);
+        if below.is_positive() {
+            let empty = ui.interact(below, ui.scope_id().with("below the rows"), Sense::click());
+            empty.context_menu(|ui| {
+                ui.set_min_width(180.0);
+                if ui.button("New layer").clicked() {
+                    actions.push(Action::NewLayer { above: None });
+                    ui.close();
+                }
+                if ui.add(egui::Button::new("Add...").shortcut_text("Shift+A")).clicked() {
+                    commands.push(Command::Add);
+                    ui.close();
+                }
+                ui.separator();
+                ui.menu_button("Show", |ui| self.shows.menu(ui));
+            });
+        }
+        // Where the row that is being dragged would go.
+        if let (Some(id), Some(p)) = (moving, ui.input(|i| i.pointer.latest_pos()))
+            && let Some(place) = self.place_at(rows, area, p.y, &id)
+        {
+            let (Place::Above(to) | Place::Below(to) | Place::Into(to)) = &place;
+            if let Some(i) = rows.iter().position(|r| r.id == to) {
+                let rect = self.row_rect(i, area);
+                let line = Stroke::new(2.0, CHOSEN);
+                // Below an open group's rows, or a closed one.
+                let end = rows[i + 1..].iter().take_while(|r| r.depth > rows[i].depth).count();
+                match place {
+                    Place::Into(_) => drop(painter.rect_stroke(rect.shrink(1.0), 3.0, line, StrokeKind::Inside)),
+                    Place::Above(_) => drop(painter.hline(rect.x_range(), rect.top(), line)),
+                    Place::Below(_) => drop(painter.hline(rect.x_range(), rect.bottom() + end as f32 * ROW, line)),
+                }
+            }
+        }
+    }
+
+    /// Returns whether this row is being renamed.
+    fn rename_box(&mut self, ui: &mut Ui, scene: &Scene, id: &Id, place: Rect, area: Rect, actions: &mut Vec<Action>) -> bool {
+        let Some((_, text, fresh)) = self.renaming.as_mut().filter(|r| r.0 == *id) else { return false };
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(place.shrink2(vec2(0.0, 2.0))).id_salt("rename"));
+        child.set_clip_rect(area);
+        let mut edit = egui::TextEdit::singleline(text).margin(vec2(4.0, 1.0)).show(&mut child);
+        let response = edit.response.response;
+        if std::mem::take(fresh) {
+            response.request_focus();
+            let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));
+            edit.state.cursor.set_char_range(Some(all));
+            edit.state.store(ui.ctx(), response.id);
+        } else if response.lost_focus() || !response.has_focus() {
+            let name = text.trim().to_string();
+            if !ui.input(|i| i.key_pressed(Key::Escape)) && !name.is_empty() && row_name(scene, id) != Some(&name) {
+                actions.push(Action::Change(cmd::rename(scene, id, &name).map_err(|e| e.to_string())));
+            }
+            self.renaming = None;
+        }
+        true
+    }
+
+    fn ruler(&mut self, ui: &mut Ui, area: Rect, frames: Range<i32>, player: &mut Player) {
+        let response = ui.interact(area, ui.scope_id().with("ruler"), Sense::click_and_drag());
+        if let Some(pointer) = response.interact_pointer_pos()
+            && (response.dragged_by(PointerButton::Primary)
+                || response.clicked()
+                || response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down()))
+        {
+            player.seek(self.frame_at(pointer.x, area));
+        }
+        response.context_menu(|ui| self.shows.menu(ui));
+        let painter = ui.painter_at(area);
+        painter.rect_filled(area, 0.0, theme::BAR);
+        let color = ui.visuals().text_color();
+        let spacing = number_spacing(self.width);
+        for frame in frames.start.max(0)..frames.end.min(player.length()) {
+            // People count from 1, and expect a number on the first frame.
+            let numbered = frame == 0 || (frame + 1) % spacing == 0;
+            if !numbered && self.width < 5.0 {
+                continue;
+            }
+            let x = self.x(frame, area);
+            let height = if numbered { 7.0 } else { 3.0 };
+            painter.vline(x, area.bottom() - height..=area.bottom(), Stroke::new(1.0, color.gamma_multiply(0.5)));
+            let clear = frame == 0 || (frame as f32 * self.width) >= 20.0;
+            // Leaves room for the playhead's own number.
+            let hidden = (frame - player.frame()).abs() as f32 * self.width < 24.0;
+            if numbered && clear && !hidden {
+                let at = pos2(x + self.width / 2.0, area.top() + 9.0);
+                painter.text(at, Align2::CENTER_CENTER, frame + 1, FontId::proportional(11.0), color.gamma_multiply(0.8));
+            }
+        }
+        let x = self.x(player.frame(), area);
+        let number = painter.layout_no_wrap((player.frame() + 1).to_string(), theme::bold(11.0), theme::ON_ACCENT);
+        let size = vec2((number.size().x + 8.0).max(self.width), 16.0);
+        let flag = Rect::from_center_size(pos2(x + self.width / 2.0, area.top() + 9.0), size);
+        painter.rect_filled(flag, 4.0, PLAYHEAD);
+        let point = [vec2(-4.0, -0.5), vec2(4.0, -0.5), vec2(0.0, 4.5)].map(|d| pos2(flag.center().x, flag.bottom()) + d);
+        painter.add(Shape::convex_polygon(point.to_vec(), PLAYHEAD, Stroke::NONE));
+        painter.galley(flag.center() - number.size() / 2.0, number, theme::ON_ACCENT);
+        painter.vline(x + self.width / 2.0, flag.bottom()..=area.bottom(), Stroke::new(1.5, PLAYHEAD));
+    }
+}
+
+const PLAYHEAD: Color32 = theme::PLAYHEAD;
+/// Changes of the frame rate.
+const RATE: Color32 = Color32::from_rgb(222, 170, 60);
+pub const SELECTED: Color32 = Color32::from_rgb(76, 54, 66);
+pub const DRAWING: Color32 = theme::DRAWING;
+/// What is selected on the tracks.
+const CHOSEN: Color32 = theme::ACCENT;
+pub const NODE: Color32 = theme::EFFECT;
+
+/// What a row is, at a glance.
+fn row_icon(scene: &Scene, id: &Id) -> (&'static Icon, Color32) {
+    let Some(layer) = scene.layers.get(id) else { return (&theme::icons::FOLDER, theme::GROUP) };
+    match cmd::layer_holds(scene, id) {
+        Some(Holds::Drawings) => (&studio_compiler::icons::BRUSH, theme::DRAWING.lerp_to_gamma(Color32::WHITE, 0.25)),
+        Some(Holds::Effects) => (&theme::icons::EFFECT, theme::EFFECT.lerp_to_gamma(Color32::WHITE, 0.25)),
+        None if !layer.sounds.is_empty() => (&theme::icons::SOUND, theme::SOUND),
+        None => (&theme::icons::EMPTY, theme::WEAK),
+    }
+}
+
+/// Points down when open and right when closed.
+fn triangle(at: Pos2, open: bool, color: Color32) -> Shape {
+    let points = if open { [[-4.0, -2.5], [4.0, -2.5], [0.0, 3.0]] } else { [[-2.5, -4.0], [3.0, 0.0], [-2.5, 4.0]] };
+    Shape::convex_polygon(points.map(|p| at + Vec2::from(p)).to_vec(), color, Stroke::NONE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use studio_model::{Editor, commands as cmd};
+
+    #[test]
+    fn rows_are_front_to_back_and_closed_groups_hide_theirs() {
+        let mut e = Editor::new(Scene::new("Shot", 10));
+        let mut add = |parent: &Id, name: &str, group: bool| {
+            let f = if group { cmd::add_group } else { cmd::add_layer };
+            let (t, id) = f(e.scene(), parent, name).unwrap();
+            e.apply(t).unwrap();
+            id
+        };
+        add(&Id::root(), "back", false);
+        let body = add(&Id::root(), "body", true);
+        add(&body, "leg", false);
+        add(&body, "arm", false);
+        let mut scene = e.scene().clone();
+        let names = |scene: &Scene, closed: &[Id]| -> Vec<(String, usize)> {
+            let closed = closed.iter().cloned().collect();
+            rows(scene, &closed).iter().map(|r| (r.name.to_string(), r.depth)).collect()
+        };
+        let row = |name: &str, depth| (name.to_string(), depth);
+        assert_eq!(names(&scene, &[]), [row("body", 0), row("arm", 1), row("leg", 1), row("back", 0)]);
+        assert_eq!(names(&scene, std::slice::from_ref(&body)), [row("body", 0), row("back", 0)]);
+        // A group inside itself must not hang.
+        let groups = std::sync::Arc::make_mut(&mut scene.groups);
+        std::sync::Arc::make_mut(groups.get_mut(&body).unwrap()).rows.push(body.clone());
+        assert_eq!(names(&scene, &[]).len(), 4);
+    }
+
+    #[test]
+    fn cel_starts_agree_with_what_the_block_shows() {
+        let cels: Vec<Id> = (0..3).map(|_| Id::new("c")).collect();
+        for (looping, content, visible) in [(true, 8, 30), (false, 8, 30), (true, 8, 5), (false, 1, 1), (true, 1, 4), (true, 0, 4)] {
+            let mut block = Block::new(Id::new("g"), 10, content);
+            (block.visible_length, block.looping) = (visible, looping);
+            block.cels = [0, 3, 6].into_iter().zip(cels.clone()).collect();
+            for range in [0..100, 15..23, 20..21, 39..60, 0..10] {
+                let expected: Vec<i32> = range
+                    .clone()
+                    .filter(|f| block.local_frame(*f).is_some_and(|local| {
+                        let held = *f > block.start && !looping && f - block.start >= content;
+                        !held && block.cel_at(local).unwrap().0 == local
+                    }))
+                    .collect();
+                let starts = cel_starts(&block, range.clone());
+                assert_eq!(starts.iter().map(|s| s.0).collect::<Vec<_>>(), expected, "{looping} {content} {visible} {range:?}");
+                for (frame, cel, repeat) in starts {
+                    assert_eq!(block.cel_at(block.local_frame(frame).unwrap()).unwrap().1, cel);
+                    assert_eq!(repeat, frame >= 10 + content);
+                }
+            }
+        }
+        // An absurd length must not take forever.
+        let mut block = Block::new(Id::new("g"), 0, 1);
+        (block.visible_length, block.looping, block.cels) = (i32::MAX, true, vec![(0, Id::new("c"))]);
+        assert_eq!(cel_starts(&block, 5..9).len(), 4);
+    }
+
+    /// A window with only a timeline in it.
+    struct Test {
+        ctx: egui::Context,
+        timeline: Timeline,
+        player: Player,
+        editor: Editor,
+        registry: Registry,
+        selected: Option<Id>,
+        said: Option<String>,
+        sounds: Sounds,
+        time: f64,
+    }
+
+    const NONE: Modifiers = Modifiers::NONE;
+
+    impl Test {
+        /// Drawing layers called a, b and c from front to back, with a drawing
+        /// on frames 4 to 9.
+        fn new() -> Test {
+            let mut editor = Editor::new(Scene::new("Shot", 48));
+            for name in ["c", "b", "a"] {
+                let (t, layer) = cmd::add_drawing_layer(editor.scene(), &Id::root(), name, 4).unwrap();
+                editor.apply(t).unwrap();
+                let block = editor.scene().layers[&layer].blocks[0].clone();
+                let t = cmd::resize_block(editor.scene(), &block, 6).unwrap();
+                editor.apply(t).unwrap();
+            }
+            let (ctx, timeline, player) = (egui::Context::default(), Timeline::new(), Player::new(48, [24, 1]));
+            let mut t = Test { ctx, timeline, player, editor, registry: Registry::builtin(), selected: None, said: None, sounds: Sounds::default(), time: 0.0 };
+            t.frame(vec![Event::PointerMoved(pos2(1000.0, 390.0))], NONE);
+            t.frame(vec![], NONE);
+            t
+        }
+
+        fn frame(&mut self, events: Vec<Event>, modifiers: Modifiers) {
+            self.time += 0.03;
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 400.0)));
+            let events = std::iter::once(Event::ModifiersChanged(modifiers)).chain(events).collect();
+            let input = egui::RawInput { screen_rect, events, time: Some(self.time), ..Default::default() };
+            let mut actions = vec![];
+            let (scene, bypassed) = (self.editor.scene().clone(), HashSet::new());
+            let mut output = self.ctx.clone().run_ui(input, |ui| {
+                egui::CentralPanel::no_frame().show(ui, |ui| {
+                    let look = Look { scene: &scene, registry: &self.registry, selected: self.selected.as_ref(), bypassed: &bypassed, page: [1920, 1080], sounds: &self.sounds, rate: [24, 1] };
+                    actions.extend(self.timeline.ui(ui, look, &mut self.player));
+                });
+            });
+            output.textures_delta.clear();
+            for action in actions {
+                match action {
+                    Action::Change(Ok(t)) => self.editor.apply(t).unwrap(),
+                    Action::Change(Err(e)) | Action::Say(e) => self.said = Some(e),
+                    Action::Select(id) => self.selected = Some(id),
+                    Action::Part { .. } | Action::ImportSound { .. } | Action::NewLayer { .. } | Action::Inside { .. } => {}
+                }
+            }
+        }
+
+        /// The middle of a frame on a row.
+        fn at(&self, frame: i32, row: usize) -> Pos2 {
+            let area = Rect::from_min_max(pos2(NAMES, RULER + self.timeline.marks_height().iter().sum::<f32>()), pos2(1280.0, 400.0));
+            pos2(self.timeline.x(frame, area) + self.timeline.width / 2.0, self.timeline.row_rect(row, area).center().y)
+        }
+        fn name(&self, row: usize) -> Pos2 {
+            pos2(100.0, self.at(0, row).y)
+        }
+
+        fn drag(&mut self, from: Pos2, to: Pos2, modifiers: Modifiers) {
+            let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+            self.frame(vec![Event::PointerMoved(from)], modifiers);
+            self.frame(vec![press(from, true)], modifiers);
+            for i in 1..=8 {
+                self.frame(vec![Event::PointerMoved(from + (to - from) * i as f32 / 8.0)], modifiers);
+            }
+            self.frame(vec![press(to, false)], modifiers);
+            // Not a double click.
+            self.time += 1.0;
+            self.frame(vec![], NONE);
+        }
+        fn click(&mut self, at: Pos2, modifiers: Modifiers) {
+            self.drag(at, at, modifiers);
+        }
+        fn key(&mut self, modifiers: Modifiers, key: Key) {
+            let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+            self.frame(vec![event(true)], modifiers);
+            self.frame(vec![event(false)], NONE);
+            self.frame(vec![], NONE);
+        }
+        fn add(&mut self, name: &str) {
+            self.key(Modifiers::SHIFT, Key::A);
+            self.frame(vec![Event::Text(name.into())], NONE);
+            self.key(NONE, Key::Enter);
+        }
+
+        /// Each row with the frames of its blocks.
+        fn rows(&self) -> String {
+            let scene = self.editor.scene();
+            let blocks = |id: &Id| {
+                let mut all: Vec<(i32, i32)> =
+                    scene.layers.get(id).into_iter().flat_map(|l| &l.blocks).map(|b| (scene.blocks[b].start, scene.blocks[b].end())).collect();
+                all.sort();
+                all.iter().map(|(a, b)| format!(" {a}-{b}")).collect::<String>()
+            };
+            rows(scene, &HashSet::new()).iter().map(|r| format!("{}{}{}", ">".repeat(r.depth), r.name, blocks(r.id))).collect::<Vec<_>>().join(", ")
+        }
+    }
+
+    #[test]
+    fn blocks_can_be_moved_resized_copied_and_deleted() {
+        let mut t = Test::new();
+        assert_eq!(t.rows(), "a 4-10, b 4-10, c 4-10");
+        t.drag(t.at(6, 0), t.at(11, 0), NONE);
+        assert_eq!(t.rows(), "a 9-15, b 4-10, c 4-10");
+        // It stays inside the scene, and goes to other layers.
+        t.drag(t.at(10, 0), t.at(0, 0), NONE);
+        t.drag(t.at(6, 1), t.at(16, 2), NONE);
+        assert_eq!(t.rows(), "a 0-6, b, c 4-10 14-20");
+        // Onto another block, it stops at the last place that was free.
+        t.drag(t.at(16, 2), t.at(8, 2), NONE);
+        assert_eq!(t.rows(), "a 0-6, b, c 4-10 10-16");
+        t.drag(t.at(14, 2), t.at(20, 1), Modifiers::COMMAND);
+        assert_eq!(t.rows(), "a 0-6, b 16-22, c 4-10 10-16");
+        t.editor.undo();
+
+        let end = |t: &Test, frame: i32, row: usize| t.at(frame, row) - vec2(t.timeline.width / 2.0 + 1.0, 0.0);
+        t.drag(end(&t, 6, 0), t.at(12, 0), NONE);
+        assert_eq!(t.rows(), "a 0-12, b, c 4-10 10-16");
+        // The next block is in the way.
+        t.drag(end(&t, 10, 2), t.at(30, 2), NONE);
+        assert_eq!(t.rows(), "a 0-12, b, c 4-10 10-16");
+        let start = t.at(4, 2) - vec2(t.timeline.width / 2.0 - 1.0, 0.0);
+        t.drag(start, t.at(1, 2), NONE);
+        assert_eq!(t.rows(), "a 0-12, b, c 2-10 10-16");
+
+        t.click(t.at(3, 0), NONE);
+        t.click(t.at(12, 2), Modifiers::SHIFT);
+        t.key(NONE, Key::X);
+        assert_eq!(t.rows(), "a, b, c 2-10");
+        t.key(NONE, Key::X);
+        assert!(t.said.take().is_some() && t.rows() == "a, b, c 2-10", "a click on a track never deletes the layer");
+
+        // Duplicates follow the pointer until a click.
+        t.click(t.at(5, 2), NONE);
+        t.key(Modifiers::SHIFT, Key::D);
+        t.frame(vec![Event::PointerMoved(t.at(25, 0))], NONE);
+        t.click(t.at(25, 0), NONE);
+        assert_eq!(t.rows(), "a 22-30, b, c 2-10");
+        t.player.seek(33);
+        t.frame(vec![Event::Copy], Modifiers::COMMAND);
+        t.frame(vec![Event::Paste("anything".into())], Modifiers::COMMAND);
+        t.frame(vec![], NONE);
+        assert_eq!(t.rows(), "a 22-30 33-41, b, c 2-10");
+        // A box selects blocks.
+        t.drag(t.at(19, 1), t.at(47, 0), NONE);
+        t.key(NONE, Key::Delete);
+        assert_eq!(t.rows(), "a, b, c 2-10");
+    }
+
+    #[test]
+    fn effects_go_on_layers_and_their_keyframes_can_be_edited() {
+        let mut t = Test::new();
+        // With a drawing layer selected, an effect gets a layer in front of it.
+        t.click(t.name(1), NONE);
+        t.add("opa");
+        assert_eq!(t.rows(), "a 4-10, opacity 0-48, b 4-10, c 4-10");
+        // An empty layer takes the effect itself.
+        t.add("layer");
+        assert_eq!(t.rows(), "a 4-10, layer 1, opacity 0-48, b 4-10, c 4-10");
+        t.add("trans");
+        assert_eq!(t.rows(), "a 4-10, layer 1 0-48, opacity 0-48, b 4-10, c 4-10");
+        let transform = t.editor.scene().nodes.values().find(|n| n.kind == "core.transform").unwrap();
+        assert_eq!(transform.params[0].1.as_float(), Ok(960.0));
+        t.add("trans");
+        assert!(t.said.take().unwrap().contains("already"));
+
+        let fade = t.editor.scene().nodes.iter().find(|(_, n)| n.kind == "core.opacity").unwrap().0.clone();
+        let layer = t.editor.scene().layers.iter().find(|(_, l)| l.name == "opacity").unwrap().0.clone();
+        for frame in [5, 20] {
+            let change = insert_keys(t.editor.scene(), &t.registry, t.editor.scene().effect_at(&layer, frame), None).unwrap();
+            t.editor.apply(change).unwrap();
+        }
+        let frames = |t: &Test| t.editor.scene().nodes[&fade].keys.get("opacity").map_or(vec![], |k| k.iter().map(|k| k.frame).collect());
+        t.drag(t.at(5, 2), t.at(9, 2), NONE);
+        assert_eq!(frames(&t), [9, 20]);
+        t.click(t.at(20, 2), NONE);
+        assert_eq!(t.player.frame(), 20);
+        t.key(Modifiers::SHIFT, Key::D);
+        t.frame(vec![Event::PointerMoved(t.at(30, 2))], NONE);
+        t.click(t.at(30, 2), NONE);
+        assert_eq!(frames(&t), [9, 20, 30]);
+        t.click(t.at(9, 2), NONE);
+        t.click(t.at(20, 2), Modifiers::SHIFT);
+        t.key(NONE, Key::X);
+        assert_eq!(frames(&t), [30]);
+        t.click(t.at(30, 2), NONE);
+        t.key(NONE, Key::Delete);
+        assert_eq!(frames(&t), []);
+    }
+
+    #[test]
+    fn nodes_can_be_placed_again_on_their_layer() {
+        let mut t = Test::new();
+        let root = Id::root();
+        let (change, node) = cmd::add_graph_node(t.editor.scene(), &root, Node::new("core.blur"), [0.0; 2]).unwrap();
+        t.editor.apply(change).unwrap();
+        let look = |t: &Test, f: &dyn Fn(Look) -> Vec<(Entry, Id)>| {
+            let scene = t.editor.scene().clone();
+            f(Look { scene: &scene, registry: &t.registry, selected: None, bypassed: &HashSet::new(), page: [1920, 1080], sounds: &t.sounds, rate: [24, 1] })
+        };
+        let all = look(&t, &|l| placeable(l, &root));
+        assert_eq!(all.iter().map(|a| (&*a.0.group, &*a.0.name)).collect::<Vec<_>>(), [("Only in the graph", "Fast blur"), ("On the timeline", "a-1"), ("On the timeline", "b-1"), ("On the timeline", "c-1")]);
+        let place = |t: &mut Test, frame: i32, name: &str| {
+            t.player.seek(frame);
+            t.key(Modifiers::SHIFT, Key::P);
+            t.frame(vec![Event::Text(name.into())], NONE);
+            t.key(NONE, Key::Enter);
+        };
+        t.click(t.name(1), NONE);
+        t.frame(vec![Event::PointerMoved(t.at(30, 1))], NONE);
+        place(&mut t, 2, "blur");
+        assert_eq!(t.rows(), "fast blur 2-26, a 4-10, b 4-10, c 4-10");
+        assert!(!t.editor.scene().groups[&root].nodes.contains(&node));
+        place(&mut t, 40, "blur");
+        place(&mut t, 20, "b-1");
+        assert_eq!(t.rows(), "fast blur 2-26 40-48, a 4-10, b 4-10 20-26, c 4-10");
+        place(&mut t, 5, "b-1");
+        assert!(t.said.take().unwrap().contains("already"));
+    }
+
+    #[test]
+    fn a_right_click_on_an_empty_place_lists_things_to_add() {
+        let mut t = Test::new();
+        let right = |t: &mut Test, at: Pos2| {
+            let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: NONE };
+            t.frame(vec![Event::PointerMoved(at)], NONE);
+            t.frame(vec![press(true)], NONE);
+            t.frame(vec![press(false)], NONE);
+            t.frame(vec![], NONE);
+        };
+        let at = t.at(6, 0);
+        right(&mut t, at);
+        assert!(t.timeline.adding.is_none());
+        t.time += 1.0;
+        // Another one moves it there.
+        for frame in [30, 20] {
+            let at = t.at(frame, 1);
+            right(&mut t, at);
+            assert!(t.timeline.adding.is_some());
+            t.time += 1.0;
+        }
+        t.frame(vec![Event::Text("drawing".into())], NONE);
+        t.key(NONE, Key::Enter);
+        assert_eq!(t.rows(), "a 4-10, b 4-10 20-21, c 4-10");
+    }
+
+    #[test]
+    fn sounds_can_be_moved_trimmed_and_deleted_beside_drawings() {
+        let mut t = Test::new();
+        let layer = layers(t.editor.scene())[0].clone();
+        let sound = studio_model::Sound::new("steps", "sounds/steps.wav", 6, 10);
+        t.editor.apply(cmd::add_sound(t.editor.scene(), &layer, sound).unwrap()).unwrap();
+        t.frame(vec![], NONE);
+        let sounds = |t: &Test| -> Vec<(usize, i32, i32, i32)> {
+            let scene = t.editor.scene();
+            let all = layers(scene).into_iter().enumerate().flat_map(|(i, l)| scene.layers[l].sounds.iter().map(move |s| (i, s.start, s.end(), s.from)));
+            all.collect()
+        };
+        let low = |t: &Test, frame: i32, row: usize| t.at(frame, row) + vec2(0.0, 6.0);
+        // The upper part of the row still is the block.
+        t.drag(t.at(6, 0), t.at(7, 0), NONE);
+        assert_eq!(t.rows(), "a 5-11, b 4-10, c 4-10");
+        assert_eq!(sounds(&t), [(0, 6, 16, 0)]);
+        t.drag(low(&t, 9, 0), low(&t, 12, 1), NONE);
+        assert_eq!((sounds(&t), t.rows()), (vec![(1, 9, 19, 0)], "a 5-11, b 4-10, c 4-10".into()));
+        // The start, and back again. It has nothing before its beginning.
+        let half = vec2(t.timeline.width / 2.0 - 1.0, 0.0);
+        t.drag(low(&t, 9, 1) - half, low(&t, 12, 1) - half, NONE);
+        assert_eq!(sounds(&t), [(1, 12, 19, 3)]);
+        t.drag(low(&t, 12, 1) - half, low(&t, 2, 1) - half, NONE);
+        assert_eq!(sounds(&t), [(1, 9, 19, 0)]);
+        t.drag(low(&t, 18, 1) + half, low(&t, 14, 1) + half, NONE);
+        assert_eq!(sounds(&t), [(1, 9, 15, 0)]);
+        t.click(low(&t, 10, 1), NONE);
+        t.key(NONE, Key::X);
+        assert_eq!((sounds(&t), t.rows()), (vec![], "a 5-11, b 4-10, c 4-10".into()));
+    }
+
+    #[test]
+    fn the_frame_rate_can_be_changed_on_its_own_row() {
+        let mut t = Test::new();
+        let rates = |t: &Test| t.editor.scene().info.rates.clone();
+        let place = |t: &Test, frame: i32| pos2(t.at(frame, 0).x, RULER + marks::RATES / 2.0);
+        // Without the row, a click there is on the tracks.
+        t.click(place(&t, 5), NONE);
+        t.timeline.shows.rates = true;
+        t.frame(vec![], NONE);
+        assert_eq!(t.at(0, 0).y, RULER + marks::RATES + ROW / 2.0);
+        t.click(place(&t, 12), NONE);
+        assert_eq!((t.timeline.marked, rates(&t).len()), (12, 0));
+        t.key(NONE, Key::Escape);
+        for (frame, step) in [(12, 2), (20, 3)] {
+            t.editor.apply(cmd::set_rate(t.editor.scene(), frame, step).unwrap()).unwrap();
+        }
+        t.frame(vec![], NONE);
+        let flag = |t: &Test, frame: i32| place(t, frame) - vec2(t.timeline.width / 2.0 - 4.0, 0.0);
+        t.drag(flag(&t, 12), place(&t, 4), NONE);
+        assert_eq!(rates(&t), [(4, 2), (20, 3)]);
+        // A drag that doesn't start on a flag moves nothing.
+        t.drag(place(&t, 10), place(&t, 30), NONE);
+        assert_eq!(rates(&t), [(4, 2), (20, 3)]);
+    }
+
+    #[test]
+    fn onion_skin_markers_and_layers_are_picked_on_the_timeline() {
+        let mut t = Test::new();
+        t.player.seek(20);
+        t.timeline.onion.on = true;
+        t.frame(vec![], NONE);
+        let place = |t: &Test, frame: i32| pos2(t.at(frame, 0).x, marks::MARKERS / 2.0);
+        assert_eq!(t.timeline.onion.relative, [-2, -1, 1]);
+        for frame in [19, 25, 20] {
+            t.click(place(&t, frame), NONE);
+        }
+        assert_eq!(t.timeline.onion.relative, [-2, 1, 5]);
+        t.click(place(&t, 3), Modifiers::SHIFT);
+        t.click(place(&t, 40), Modifiers::SHIFT);
+        t.click(place(&t, 3), Modifiers::SHIFT);
+        assert_eq!((t.timeline.fixed.clone(), t.player.frame()), (vec![40], 20));
+
+        // The button at the end of a name.
+        let button = |t: &Test, row: usize| pos2(NAMES - 14.0, t.name(row).y);
+        t.click(button(&t, 1), NONE);
+        let on = |t: &Test| layers(t.editor.scene()).iter().map(|l| t.editor.scene().layers[*l].onion_skin).collect::<Vec<_>>();
+        assert_eq!((on(&t), t.selected.clone()), (vec![true, false, true], None));
+        t.click(button(&t, 1), NONE);
+        assert_eq!(on(&t), [true; 3]);
+        t.timeline.shows.layer_onion = false;
+        t.click(button(&t, 1), NONE);
+        assert!(on(&t) == [true; 3] && t.selected.is_some());
+    }
+
+    #[test]
+    fn rows_can_be_moved_renamed_and_deleted() {
+        let mut t = Test::new();
+        t.drag(t.name(0), t.name(2) + vec2(0.0, 8.0), NONE);
+        assert_eq!(t.rows(), "b 4-10, c 4-10, a 4-10");
+        t.click(t.name(0), NONE);
+        t.add("group");
+        assert_eq!(t.rows(), "group, b 4-10, c 4-10, a 4-10");
+        t.drag(t.name(2), t.name(0), NONE);
+        assert_eq!(t.rows(), "group, >c 4-10, b 4-10, a 4-10");
+        t.click(t.name(1), NONE);
+        t.key(NONE, Key::F2);
+        t.frame(vec![Event::Text("leg".into())], NONE);
+        t.key(NONE, Key::Enter);
+        assert_eq!(t.rows(), "group, >leg 4-10, b 4-10, a 4-10");
+        // The name was clicked, so this deletes the layer.
+        t.click(t.name(2), NONE);
+        t.key(NONE, Key::X);
+        assert_eq!(t.rows(), "group, >leg 4-10, a 4-10");
+        t.click(t.name(0), NONE);
+        t.key(NONE, Key::X);
+        assert_eq!(t.rows(), "a 4-10");
+        // Escape leaves everything as it was.
+        let before = t.editor.scene().clone();
+        let (from, to) = (t.at(6, 0), t.at(16, 0));
+        t.frame(vec![Event::PointerMoved(from)], NONE);
+        t.frame(vec![Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: NONE }], NONE);
+        t.frame(vec![Event::PointerMoved(to)], NONE);
+        t.key(NONE, Key::Escape);
+        t.frame(vec![Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: NONE }], NONE);
+        assert_eq!(*t.editor.scene(), before);
+    }
+}

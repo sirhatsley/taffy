@@ -1,0 +1,717 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use studio_compiler::shape::{Kind, Shape};
+use studio_compiler::*;
+use studio_model::commands as cmd;
+use studio_model::*;
+
+fn stroke(red: f32) -> Stroke {
+    let point = |x| StrokePoint { path: PathPoint { position: [x, 0.0], ..Default::default() }, width: 2.0 };
+    let color = Color::Fixed { space: "linear-srgb".into(), rgba: [red, 0.0, 0.0, 1.0] };
+    Stroke { id: Id::new("s"), color, points: vec![point(0.0), point(10.0)], pencil: None, extra: vec![] }
+}
+
+fn run(e: &mut Editor, f: impl FnOnce(&Scene) -> Result<(Transaction, Id), cmd::Refused>) -> Id {
+    let (t, id) = f(e.scene()).unwrap();
+    e.apply(t).unwrap();
+    id
+}
+fn act(e: &mut Editor, f: impl FnOnce(&Scene) -> Result<Transaction, cmd::Refused>) {
+    let t = f(e.scene()).unwrap();
+    e.apply(t).unwrap();
+}
+
+/// Adds a layer with a drawing on frames 0 to 9, whose stroke is `red`.
+fn drawing(e: &mut Editor, parent: &Id, red: f32) -> Id {
+    let layer = run(e, |s| cmd::add_layer(s, parent, "layer"));
+    let block = run(e, |s| cmd::add_drawing(s, &layer, 0));
+    act(e, |s| cmd::resize_block(s, &block, 10));
+    act(e, |s| cmd::draw_stroke(s, &layer, 0, stroke(red), false));
+    layer
+}
+fn modifier(e: &mut Editor, kind: &str, start: i32, length: i32) -> Id {
+    let layer = run(e, |s| cmd::add_layer(s, &Id::root(), "modifier"));
+    run(e, |s| cmd::add_node(s, &layer, Node::new(kind), start, length));
+    layer
+}
+fn connect(e: &mut Editor, from: &Id, to: &Id) {
+    let t = cmd::connect(e.scene(), from, to, "image");
+    e.apply(t).unwrap();
+}
+
+fn editor() -> Editor {
+    Editor::new(Scene::new("Shot", 48))
+}
+fn compiler() -> Compiler {
+    Compiler::new(Registry::builtin())
+}
+fn compile(c: &mut Compiler, e: &Editor, frame: i32) -> Frame {
+    c.compile(e.scene(), &BTreeMap::new(), frame)
+}
+/// A frame to compare. The shader can also have programs that it doesn't use.
+fn without_shader(c: &mut Compiler, e: &Editor, frame: i32) -> Frame {
+    Frame { shader: "".into(), ..compile(c, e, frame) }
+}
+/// The red of each layer's stroke, front to back. Shapes are added in layer order.
+fn reds(frame: &Frame) -> Vec<f32> {
+    frame.shapes.iter().map(|s| s.color[0]).collect()
+}
+
+#[test]
+fn drawings_share_a_program_and_edits_do_not_change_the_shader() {
+    let (mut e, mut c) = (editor(), compiler());
+    drawing(&mut e, &Id::root(), 1.0);
+    assert_eq!(compile(&mut c, &e, 0).layers.len(), 1);
+    let (version, shader) = (c.program_count(), c.shader());
+    let layer = drawing(&mut e, &Id::root(), 2.0);
+    act(&mut e, |s| cmd::draw_stroke(s, &layer, 5, stroke(3.0), true));
+    act(&mut e, |s| cmd::set_depth(s, &layer, -5));
+    for frame in 0..12 {
+        compile(&mut c, &e, frame);
+    }
+    assert_eq!((c.program_count(), c.shader()), (version, shader));
+}
+
+#[test]
+fn prepare_generates_every_program_the_timeline_needs() {
+    let (mut e, mut c) = (editor(), compiler());
+    let layer = drawing(&mut e, &Id::root(), 1.0);
+    let transform = modifier(&mut e, "core.transform", 3, 4);
+    connect(&mut e, &layer, &transform);
+    let opacity = modifier(&mut e, "core.opacity", 5, 4);
+    connect(&mut e, &transform, &opacity);
+    c.prepare(e.scene());
+    assert_eq!(c.program_count(), 4, "plain, transformed, both, faded");
+    for frame in 0..48 {
+        compile(&mut c, &e, frame);
+    }
+    assert_eq!(c.program_count(), 4);
+}
+
+#[test]
+fn rows_are_front_to_back_and_depth_overrides_them() {
+    let (mut e, mut c) = (editor(), compiler());
+    let far = drawing(&mut e, &Id::root(), 1.0);
+    let group = run(&mut e, |s| cmd::add_group(s, &Id::root(), "group"));
+    let low = drawing(&mut e, &group, 2.0);
+    let high = drawing(&mut e, &group, 3.0);
+    drawing(&mut e, &Id::root(), 4.0);
+    assert_eq!(reds(&compile(&mut c, &e, 0)), [4.0, 3.0, 2.0, 1.0]);
+    // An outside layer sits between two layers of a group.
+    act(&mut e, |s| cmd::set_depth(s, &high, 2));
+    act(&mut e, |s| cmd::set_depth(s, &far, 1));
+    assert_eq!(reds(&compile(&mut c, &e, 0)), [3.0, 1.0, 4.0, 2.0]);
+    // A group's depth adds to its layers', and ties keep row order.
+    act(&mut e, |s| cmd::set_depth(s, &group, 1));
+    assert_eq!(reds(&compile(&mut c, &e, 0)), [3.0, 2.0, 1.0, 4.0]);
+    act(&mut e, |s| cmd::set_depth(s, &low, i32::MAX));
+    act(&mut e, |s| cmd::set_depth(s, &high, i32::MIN));
+    assert_eq!(reds(&compile(&mut c, &e, 0)), [2.0, 1.0, 4.0, 3.0]);
+}
+
+#[test]
+fn inactive_modifiers_pass_their_input_and_inactive_drawings_show_nothing() {
+    let (mut e, mut c) = (editor(), compiler());
+    let layer = drawing(&mut e, &Id::root(), 1.0);
+    let transform = modifier(&mut e, "core.transform", 3, 4);
+    connect(&mut e, &layer, &transform);
+    // A drawing uses two nodes, and the transform a third.
+    let slots: Vec<usize> = [0, 3, 6, 7, 9, 10].map(|f| compile(&mut c, &e, f).slots.len()).into();
+    assert_eq!(slots, [2, 3, 3, 2, 2, 0]);
+}
+
+#[test]
+fn transforms_keep_layers_apart_and_opacity_joins_them() {
+    let (mut e, mut c) = (editor(), compiler());
+    let (a, b) = (drawing(&mut e, &Id::root(), 1.0), drawing(&mut e, &Id::root(), 2.0));
+    let (transform, opacity) = (modifier(&mut e, "core.transform", 0, 10), modifier(&mut e, "core.opacity", 0, 10));
+    let both = run(&mut e, |s| cmd::add_graph_node(s, &Id::root(), Node::new(cmd::COMPOSITE), [0.0; 2]));
+    connect(&mut e, &a, &both);
+    connect(&mut e, &b, &both);
+    connect(&mut e, &both, &transform);
+    let frame = compile(&mut c, &e, 0);
+    assert_eq!((frame.layers.len(), frame.slots.len()), (2, 6));
+    connect(&mut e, &transform, &opacity);
+    let frame = compile(&mut c, &e, 0);
+    assert_eq!((frame.layers.len(), frame.slots.len()), (1, 7));
+}
+
+#[test]
+fn a_drawing_used_twice_is_uploaded_once() {
+    let (mut e, mut c) = (editor(), compiler());
+    let layer = drawing(&mut e, &Id::root(), 1.0);
+    for _ in 0..2 {
+        let transform = modifier(&mut e, "core.transform", 0, 10);
+        connect(&mut e, &layer, &transform);
+    }
+    let frame = compile(&mut c, &e, 0);
+    assert_eq!((frame.layers.len(), frame.shapes.len()), (2, 1));
+}
+
+#[test]
+fn a_missing_plugin_is_reported_and_skipped() {
+    let (mut e, mut c) = (editor(), compiler());
+    let layer = drawing(&mut e, &Id::root(), 1.0);
+    let unknown = modifier(&mut e, "acme.swirl", 0, 10);
+    connect(&mut e, &layer, &unknown);
+    let frame = compile(&mut c, &e, 0);
+    assert_eq!(reds(&frame), [1.0]);
+    assert!(frame.problems[0].message.contains("acme.swirl@1 is not installed"));
+}
+
+#[test]
+fn colors_come_from_the_model_and_are_premultiplied() {
+    let (mut e, mut c) = (editor(), compiler());
+    let layer = drawing(&mut e, &Id::root(), 1.0);
+    let (model, color) = (Id::new("cm"), Id::new("k"));
+    let mut line = stroke(0.0);
+    line.color = Color::Named { model: model.clone(), color: color.clone() };
+    act(&mut e, |s| cmd::draw_stroke(s, &layer, 0, line, false));
+    let frame = compile(&mut c, &e, 0);
+    assert_eq!((frame.shapes[1].color, frame.problems.len()), ([1.0, 0.0, 1.0, 1.0], 1));
+    let named = NamedColor { name: "x".into(), space: "linear-srgb".into(), rgba: [8.0, 1.0, 0.0, 0.5], extra: vec![] };
+    let models = [(model, ColorModel { name: "m".into(), colors: [(color, named)].into(), extra: vec![] })].into();
+    let frame = c.compile(e.scene(), &models, 0);
+    assert_eq!((frame.shapes[1].color, frame.problems.len()), ([4.0, 0.5, 0.0, 0.5], 0));
+}
+
+#[test]
+fn a_damaged_scene_with_a_loop_does_not_hang() {
+    let (mut e, mut c) = (editor(), compiler());
+    let a = modifier(&mut e, "core.transform", 0, 10);
+    let mut scene = e.scene().clone();
+    for (from, to) in [(&a, &a), (&Id::root(), &a), (&Id::root(), &Id::root())] {
+        let wire = Wire { from: from.clone(), to: to.clone(), output: "image".into(), socket: "image".into(), automatic: false, extra: vec![] };
+        Arc::make_mut(&mut scene.wires).insert(Id::new("w"), wire.into());
+    }
+    c.prepare(&scene);
+    let frame = c.compile(&scene, &BTreeMap::new(), 0);
+    assert!(frame.problems.iter().any(|p| p.message.contains("loop")));
+}
+
+#[test]
+fn converted_curves_stay_close_and_join_exactly() {
+    let p = |x, y, hx: f32, hy: f32| PathPoint { position: [x, y], handle_in: [-hx, -hy], handle_out: [hx, hy] };
+    let path = [p(0.1, 0.2, 300.0, -200.0), p(500.0, 80.0, -90.0, 400.0), p(40.0, 700.0, 0.0, 0.0)];
+    let color = stroke(0.0).color;
+    let fill = Shape::fill(&[path.to_vec()], &color).unwrap();
+    assert_eq!(fill.kind, Kind::Fill);
+    for c in &fill.curves {
+        assert!((c[1] <= c[3] && c[3] <= c[5]) || (c[1] >= c[3] && c[3] >= c[5]), "{c:?} rises and falls");
+    }
+    // Every join is shared bit for bit, so no sample can slip between curves.
+    let ends: Vec<_> = fill.curves.iter().map(|c| [c[4], c[5]]).collect();
+    let level = |y: f32| fill.curves.iter().filter(|c| c[1] == y || c[5] == y).count();
+    assert!(fill.curves.iter().all(|c| ends.contains(&[c[0], c[1]]) || level(c[1]) >= 2));
+
+    let points = path.map(|path| StrokePoint { path, width: 3.0 }).to_vec();
+    let line = Shape::stroke(&Stroke { id: Id::new("s"), color, points, pencil: None, extra: vec![] }).unwrap();
+    let near = |x: f64, y: f64| {
+        let samples = line.curves.iter().flat_map(|c| (0..=400).map(move |i| (c.map(f64::from), f64::from(i) / 400.0)));
+        let distance = samples.map(|(c, t)| {
+            let at = |k: usize| (1.0 - t) * (1.0 - t) * c[k] + 2.0 * t * (1.0 - t) * c[k + 2] + t * t * c[k + 4];
+            (at(0) - x).hypot(at(1) - y)
+        });
+        distance.fold(f64::MAX, f64::min)
+    };
+    for i in 0..=100 {
+        // The first segment, evaluated directly.
+        let (t, u) = (f64::from(i) / 100.0, 1.0 - f64::from(i) / 100.0);
+        let bez = |a: f64, b: f64, c: f64, d: f64| u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d;
+        let (x, y) = (bez(0.1, 300.1, 590.0, 500.0), bez(0.2, -199.8, -320.0, 80.0));
+        assert!(near(x, y) < 0.05, "{x}, {y} is {} away", near(x, y));
+    }
+}
+
+#[test]
+fn a_live_stroke_looks_like_a_finished_one_and_needs_no_new_shader() {
+    let (mut e, mut c) = (editor(), compiler());
+    let layer = drawing(&mut e, &Id::root(), 1.0);
+    drawing(&mut e, &Id::root(), 5.0);
+    let transform = modifier(&mut e, "core.transform", 3, 4);
+    connect(&mut e, &layer, &transform);
+    c.prepare(e.scene());
+    let version = c.program_count();
+    assert_eq!(version, 2);
+    // The drawing takes the place of the transform's row, which is in front.
+    for (frame, order) in [(0, [2.0, 1.0, 5.0]), (4, [2.0, 1.0, 5.0])] {
+        let cel = e.scene().cel_at(&layer, frame).unwrap().clone();
+        let live = c.compile_live(e.scene(), &BTreeMap::new(), frame, &cel, &stroke(2.0));
+        assert_eq!((live.layers.len(), reds(&live)), (2, order.to_vec()));
+    }
+    assert_eq!(c.program_count(), version);
+}
+
+#[test]
+fn points_map_through_every_node_to_the_drawing() {
+    let (mut e, mut c) = (editor(), compiler());
+    let layer = drawing(&mut e, &Id::root(), 1.0);
+    let loose = drawing(&mut e, &Id::root(), 1.0);
+    let mut transform = |params: &[(&str, i64)]| {
+        let layer = run(&mut e, |s| cmd::add_layer(s, &Id::root(), "modifier"));
+        let mut node = Node::new("core.transform");
+        node.params = params.iter().map(|(name, n)| (name.to_string(), json::Value::int(*n))).collect();
+        run(&mut e, |s| cmd::add_node(s, &layer, node, 0, 5));
+        layer
+    };
+    let turn = transform(&[("rotation", 90), ("pivotX", 10)]);
+    let scale = transform(&[("scaleX", 2), ("y", 7)]);
+    let nothing = transform(&[("scaleX", 0)]);
+    connect(&mut e, &layer, &turn);
+    connect(&mut e, &turn, &scale);
+    let map = |c: &mut Compiler, e: &Editor, layer, frame, p| {
+        let route = c.route(e.scene(), layer, frame)?;
+        c.to_drawing(&route, p).map_err(|(why, node)| format!("{why:?} {node}"))
+    };
+    // (12, 0) turns to (10, 2), then scales and moves to (20, 9).
+    let [x, y] = map(&mut c, &e, &layer, 0, [20.0, 9.0]).unwrap();
+    assert!((x - 12.0).abs() < 1e-4 && y.abs() < 1e-4, "{x} {y}");
+    let route = c.route(e.scene(), &layer, 0).unwrap();
+    let [x, y] = c.to_picture(&route, [12.0, 0.0]).unwrap();
+    assert!((x - 20.0).abs() < 1e-4 && (y - 9.0).abs() < 1e-4, "{x} {y}");
+    // The modifiers have ended by frame 6.
+    assert_eq!(map(&mut c, &e, &layer, 6, [20.0, 9.0]), Ok([20.0, 9.0]));
+    // An empty frame can still be drawn on.
+    assert_eq!(map(&mut c, &e, &loose, 20, [1.0, 2.0]), Ok([1.0, 2.0]));
+    connect(&mut e, &scale, &nothing);
+    assert_eq!(map(&mut c, &e, &layer, 0, [1.0, 1.0]), Err("Outside core.transform".into()));
+    let wire = e.scene().wires.iter().find(|(_, w)| w.from == loose).unwrap().0.clone();
+    e.apply(Transaction::new("cut", vec![Edit::Wire(wire, None)])).unwrap();
+    assert!(map(&mut c, &e, &loose, 0, [1.0, 1.0]).unwrap_err().contains("connected"));
+}
+
+#[test]
+fn a_plugin_that_never_maps_points_is_named() {
+    let mut registry = Registry::builtin();
+    let kernel = "fn sample(p: vec2f, ctx: Ctx) -> vec4f { return input_image(-p, ctx); }";
+    registry.add(Box::new(Plugin(kernel, Role::PerLayer, &[]))).unwrap();
+    let (mut e, c) = (editor(), Compiler::new(registry));
+    let layer = drawing(&mut e, &Id::root(), 1.0);
+    let plugin = modifier(&mut e, "acme.test", 0, 10);
+    connect(&mut e, &layer, &plugin);
+    let route = c.route(e.scene(), &layer, 0).unwrap();
+    assert_eq!(c.to_drawing(&route, [0.0; 2]), Err((MapResult::Unsupported, "acme.test")));
+}
+
+/// An effect in the graph, without a row on the timeline.
+fn effect(e: &mut Editor, group: &Id, kind: &str, input: &Id) -> Id {
+    let mut node = Node::new(kind);
+    node.params = vec![("x".into(), json::Value::int(3)), ("opacity".into(), json::Value::float(0.5))];
+    let id = run(e, |s| cmd::add_graph_node(s, group, node, [0.0; 2]));
+    connect(e, input, &id);
+    id
+}
+
+#[test]
+fn an_effect_without_a_row_keeps_its_inputs_place() {
+    let (mut e, mut c) = (editor(), compiler());
+    let back = drawing(&mut e, &Id::root(), 1.0);
+    let middle = drawing(&mut e, &Id::root(), 2.0);
+    let front = drawing(&mut e, &Id::root(), 3.0);
+    let first = effect(&mut e, &Id::root(), "core.transform", &middle);
+    effect(&mut e, &Id::root(), "core.opacity", &first);
+    assert_eq!(reds(&compile(&mut c, &e, 0)), [3.0, 2.0, 1.0]);
+    // Cutting an automatic wire takes a row out of the picture.
+    let wire = |e: &Editor, from: &Id| e.scene().wires.iter().find(|(_, w)| w.from == *from).unwrap().0.clone();
+    let w = wire(&e, &front);
+    act(&mut e, |s| cmd::disconnect(s, &w));
+    assert_eq!(reds(&compile(&mut c, &e, 0)), [2.0, 1.0]);
+    // Deleting an effect with and without reconnecting.
+    for reconnect in [true, false] {
+        act(&mut e, |s| cmd::remove_items(s, std::slice::from_ref(&first), reconnect));
+        let to = &e.scene().wires[&wire(&e, &middle)].to;
+        assert_eq!(cmd::is_composite(e.scene(), to), !reconnect);
+        e.undo();
+    }
+    act(&mut e, |s| cmd::remove_items(s, &[back], false));
+    assert_eq!(reds(&compile(&mut c, &e, 0)), [2.0]);
+}
+
+#[test]
+fn keyframes_change_values_without_changing_the_shader() {
+    let (mut e, mut c) = (editor(), compiler());
+    let layer = drawing(&mut e, &Id::root(), 1.0);
+    let fade = modifier(&mut e, "core.opacity", 2, 8);
+    connect(&mut e, &layer, &fade);
+    let node = e.scene().blocks[&e.scene().layers[&fade].blocks[0]].places.clone();
+    act(&mut e, |s| cmd::add_keys(s, &node, &[("opacity", 0.0)], 0));
+    act(&mut e, |s| cmd::add_keys(s, &node, &[("opacity", 1.0)], 4));
+    c.prepare(e.scene());
+    let version = c.program_count();
+    // The block starts on frame 2, and its keys count from there.
+    for (frame, value) in [(2, 0.0), (4, 0.5), (6, 1.0), (9, 1.0)] {
+        let shown = compile(&mut c, &e, frame);
+        assert_eq!(f32::from_bits(shown.params[shown.slots[0] as usize]), value);
+        assert_eq!(c.number(&Use::new(e.scene()), &e.scene().effect_at(&fade, frame).unwrap(), "opacity", 9.0), value);
+    }
+    assert_eq!(c.program_count(), version);
+    assert!(e.scene().effect_at(&fade, 1).is_none() && e.scene().effect_at(&layer, 2).is_none());
+}
+
+#[test]
+fn a_transforms_handles_follow_the_pointer() {
+    let (mut e, c) = (editor(), compiler());
+    let layer = modifier(&mut e, "core.transform", 0, 10);
+    let node = e.scene().blocks[&e.scene().layers[&layer].blocks[0]].places.clone();
+    let start = [("x", 30.0), ("y", -20.0), ("rotation", 400.0), ("scaleX", 2.0), ("scaleY", 0.5), ("pivotX", 100.0), ("pivotY", 50.0)];
+    act(&mut e, |s| cmd::set_values(s, &node, &start, Some(0)));
+    let unit = 1.5;
+    let handles = |e: &Editor| c.overlay(&Use { unit, ..Use::new(e.scene()) }, &e.scene().effect_at(&layer, 0).unwrap()).handles;
+    assert_eq!((handles(&e).len(), handles(&e)[0].at), (3, [130.0, 30.0]));
+    let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < 0.01;
+    for (handle, to) in [(0, [77.0, 12.0]), (2, [90.0, 150.0]), (1, [-40.0, 60.0])] {
+        let values = c.drag(&Use { unit, ..Use::new(e.scene()) }, &e.scene().effect_at(&layer, 0).unwrap(), &Drag { handle, to, shift: false, ctrl: false });
+        act(&mut e, |s| cmd::change_node(s, &node, &values.change, 0));
+        let at = handles(&e)[handle].at;
+        if handle == 1 {
+            // It keeps its distance, but points the same way.
+            let center = handles(&e)[0].at;
+            let (a, b) = ([at[0] - center[0], at[1] - center[1]], [to[0] - center[0], to[1] - center[1]]);
+            assert!((a[0] * b[1] - a[1] * b[0]).abs() < 1.0 && a[0] * b[0] + a[1] * b[1] > 0.0);
+        } else {
+            assert!(near(at, to), "{at:?} {to:?}");
+        }
+    }
+    // Rotation goes on from where it was, and doesn't jump back a whole turn.
+    let turned = c.number(&Use::new(e.scene()), &e.scene().effect_at(&layer, 0).unwrap(), "rotation", 0.0);
+    assert!((220.0..=580.0).contains(&turned));
+    // Moving the pivot leaves the picture alone.
+    let mut picture = compiler();
+    let drawn = drawing(&mut e, &Id::root(), 1.0);
+    connect(&mut e, &drawn, &layer);
+    let corner = |c: &mut Compiler, e: &Editor| {
+        let route = c.route(e.scene(), &drawn, 0).unwrap();
+        c.to_picture(&route, [10.0, 0.0]).unwrap()
+    };
+    let before = corner(&mut picture, &e);
+    let values = c.drag(&Use { unit, ..Use::new(e.scene()) }, &e.scene().effect_at(&layer, 0).unwrap(), &Drag { handle: 0, to: [10.0, 5.0], shift: false, ctrl: true });
+    act(&mut e, |s| cmd::change_node(s, &node, &values.change, 0));
+    assert!(near(corner(&mut picture, &e), before) && near(handles(&e)[0].at, [10.0, 5.0]));
+}
+
+#[test]
+fn strokes_are_in_front_of_fills() {
+    // The IDs are random, and must not decide the order.
+    for _ in 0..30 {
+        let mut e = editor();
+        let layer = drawing(&mut e, &Id::root(), 1.0);
+        let color = stroke(2.0).color;
+        let contours = vec![[[0.0, 0.0], [9.0, 0.0], [0.0, 9.0]].map(|position| PathPoint { position, ..Default::default() }).to_vec()];
+        act(&mut e, |s| cmd::add_fill(s, &layer, 0, Fill { id: Id::new("f"), color, contours, extra: vec![] }));
+        assert_eq!(reds(&compile(&mut compiler(), &e, 0)), [1.0, 2.0]);
+    }
+}
+
+#[test]
+fn bypassing_hides_drawings_and_skips_effects() {
+    let (mut e, mut c) = (editor(), compiler());
+    let a = drawing(&mut e, &Id::root(), 1.0);
+    let group = run(&mut e, |s| cmd::add_group(s, &Id::root(), "group"));
+    drawing(&mut e, &group, 2.0);
+    let lean = modifier(&mut e, "core.transform", 0, 10);
+    connect(&mut e, &a, &lean);
+    let fade = effect(&mut e, &Id::root(), "core.opacity", &lean);
+    let mut slots = |bypassed: &[&Id]| {
+        c.set_bypassed(bypassed.iter().map(|id| (*id).clone()).collect());
+        let frame = compile(&mut c, &e, 0);
+        (reds(&frame), frame.slots.len())
+    };
+    // Two nodes for each drawing, and one for each effect.
+    assert_eq!(slots(&[]).1, 6);
+    assert_eq!(slots(&[&fade]).1, 5);
+    assert_eq!(slots(&[&fade, &lean]).1, 4);
+    assert_eq!(slots(&[&group]).0, [1.0]);
+    assert_eq!(slots(&[&a]).0, [2.0]);
+    assert!(c.route(e.scene(), &a, 0).is_err());
+    c.set_bypassed([lean].into());
+    let route = c.route(e.scene(), &a, 0).unwrap();
+    assert_eq!(c.to_drawing(&route, [7.0, 7.0]), Ok([7.0, 7.0]));
+}
+
+#[test]
+fn nodes_can_be_added_between_a_drawings_strokes_and_its_output() {
+    let (mut e, mut c) = (editor(), compiler());
+    let layer = drawing(&mut e, &Id::root(), 1.0);
+    let inner = e.scene().blocks.values().next().unwrap().places.clone();
+    let strokes = e.scene().groups[&inner].nodes[0].clone();
+    effect(&mut e, &inner, "core.transform", &strokes);
+    let frame = compile(&mut c, &e, 0);
+    assert_eq!((reds(&frame), frame.slots.len()), (vec![1.0], 3));
+    let route = c.route(e.scene(), &layer, 0).unwrap();
+    assert_eq!(c.to_drawing(&route, [7.0, 7.0]), Ok([4.0, 7.0]));
+}
+
+#[test]
+fn grouping_and_ungrouping_keep_the_picture() {
+    let mut seed = 3u64;
+    let mut random = |n: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % n
+    };
+    let (mut grouped, mut crossing) = (0, 0);
+    for _ in 0..300 {
+        let (mut e, mut c) = (editor(), compiler());
+        for i in 0..5 {
+            let row = if random(4) == 0 { modifier(&mut e, "core.transform", 0, 10) } else { drawing(&mut e, &Id::root(), i as f32 + 1.0) };
+            let z = random(3) as i32;
+            act(&mut e, |s| cmd::set_depth(s, &row, z));
+        }
+        for _ in 0..4 {
+            let node = Node::new(["core.transform", "core.opacity"][random(2)]);
+            run(&mut e, |s| cmd::add_graph_node(s, &Id::root(), node, [0.0; 2]));
+        }
+        let root = e.scene().groups[&Id::root()].clone();
+        let all: Vec<Id> = root.rows.iter().chain(&root.nodes).cloned().collect();
+        for _ in 0..random(10) {
+            // Loops and repeats are refused.
+            let t = cmd::connect(e.scene(), &all[random(all.len())], &all[random(all.len())], "image");
+            let _ = e.apply(t);
+        }
+        // Some rows next to each other, and nodes that only they feed.
+        let from = random(5);
+        let mut chosen: Vec<Id> = root.rows[from..from + 1 + random(5 - from)].to_vec();
+        for node in &root.nodes {
+            let mut above = vec![node.clone()];
+            let mut i = 0;
+            while i < above.len() {
+                let at = above[i].clone();
+                above.extend(e.scene().wires.values().filter(|w| w.to == at).map(|w| w.from.clone()));
+                i += 1;
+            }
+            if above.iter().all(|id| chosen.contains(id) || root.nodes.contains(id)) && above.len() > 1 {
+                chosen.push(node.clone());
+            }
+        }
+        let before = (without_shader(&mut c, &e, 0), e.scene().clone());
+        let (t, group) = cmd::group_items(e.scene(), &chosen, "group").unwrap();
+        if e.apply(t).is_err() {
+            continue;
+        }
+        grouped += 1;
+        // Where one of the rows feeds something outside, that may belong between
+        // the others. Then the order can change, but nothing goes missing.
+        let crosses = e.scene().wires.values().any(|w| chosen.contains(&w.from) && !chosen.contains(&w.to) && w.to != group);
+        crossing += usize::from(crosses);
+        let same = |now: Frame| {
+            if !crosses {
+                return assert_eq!(now, before.0);
+            }
+            let sorted = |f: &Frame| {
+                let mut reds = reds(f);
+                reds.sort_by(f32::total_cmp);
+                reds
+            };
+            assert_eq!(sorted(&now), sorted(&before.0));
+        };
+        same(without_shader(&mut c, &e, 0));
+        act(&mut e, |s| cmd::set_depth(s, &group, 1));
+        let raised = without_shader(&mut c, &e, 0);
+        act(&mut e, |s| cmd::set_depth(s, &group, 0));
+        assert_eq!(raised.layers.len(), before.0.layers.len());
+        let inside = run(&mut e, |s| cmd::ungroup(s, &group).map(|(t, ids)| (t, ids[0].clone())));
+        assert!(chosen.contains(&inside));
+        assert_eq!(without_shader(&mut c, &e, 0), before.0);
+        // A composite can be left out if another one does the same.
+        chosen.retain(|id| cmd::parent(e.scene(), id).is_some());
+        // The copies show the same as the originals, whatever they are joined to.
+        let (t, copies) = cmd::duplicate(e.scene(), &chosen).unwrap();
+        assert_eq!(copies.len(), chosen.len());
+        e.apply(t).unwrap();
+        for _ in 0..5 {
+            e.undo();
+        }
+        assert_eq!(*e.scene(), before.1);
+    }
+    assert!(grouped > 200 && crossing > 10, "{grouped} {crossing}");
+}
+
+struct Plugin(&'static str, Role, &'static [(&'static str, GpuType)]);
+impl NodeType for Plugin {
+    fn id(&self) -> &str {
+        "acme.test"
+    }
+    fn role(&self) -> Role {
+        self.1
+    }
+    fn params(&self) -> &[(&str, GpuType)] {
+        self.2
+    }
+    fn evaluate(&self, _: &Eval) -> Vec<GpuValue> {
+        vec![]
+    }
+    fn kernel(&self) -> &str {
+        self.0
+    }
+}
+
+#[test]
+fn unusable_plugins_are_rejected_when_added() {
+    const OK: &str = "fn sample(p: vec2f, ctx: Ctx) -> vec4f { return vec4f(1.0); }";
+    let add = |kernel, params| Registry::empty().add(Box::new(Plugin(kernel, Role::Source, params)));
+    assert_eq!(add(OK, &[]), Ok(()));
+    let bad = [
+        ("", "no `sample`"),
+        ("fn sample(p: vec3f, ctx: Ctx) -> vec4f { return vec4f(1.0); }", "must be declared"),
+        ("fn sample(p: vec2f, ctx: Ctx) -> vec4f { return studio_output[0]; }", "reserved"),
+        ("fn sample(p: vec2f, ctx: Ctx) -> vec4f { return input_image(p, ctx); }", "no input"),
+        ("@group(0) @binding(0) var<storage> x: f32;", "attributes"),
+        ("var<private> x: f32; fn sample(p: vec2f, ctx: Ctx) -> vec4f { return vec4f(x); }", "not allowed"),
+        ("fn f() -> f32 { return params.x; } fn sample(p: vec2f, ctx: Ctx) -> vec4f { return vec4f(f()); }", "inside `sample`"),
+        ("fn Ctx() {} fn sample(p: vec2f, ctx: Ctx) -> vec4f { return vec4f(1.0); }", "already defined"),
+        ("fn sample(p: vec2f, ctx: Ctx) -> vec4f { return vec4f(1.0);", "not closed"),
+        ("/* fn sample(p: vec2f, ctx: Ctx) -> vec4f { return vec4f(1.0); }", "not closed"),
+        ("fn sample(p: vec2f, ctx: Ctx) -> vec4f { return vec4f(1.0); } }", "not allowed"),
+    ];
+    for (kernel, why) in bad {
+        let error = add(kernel, &[]).unwrap_err();
+        assert!(error.contains(why), "{kernel}\n{error}");
+    }
+    for name in ["target", "Bad", "a b", "", "studio_x", "x: f32, y"] {
+        let params: &'static [(&str, GpuType)] = Box::leak(Box::new([(name, GpuType::Float)]));
+        assert!(add(OK, params).is_err(), "{name}");
+    }
+    let mut twice = Registry::empty();
+    twice.add(Box::new(Plugin(OK, Role::Source, &[]))).unwrap();
+    assert!(twice.add(Box::new(Plugin(OK, Role::Source, &[]))).is_err());
+}
+
+#[test]
+fn a_plugin_returning_the_wrong_values_is_skipped() {
+    let mut registry = Registry::builtin();
+    let kernel = "fn sample(p: vec2f, ctx: Ctx) -> vec4f { return input_image(p, ctx) * params.x; }";
+    registry.add(Box::new(Plugin(kernel, Role::PerLayer, &[("x", GpuType::Float)]))).unwrap();
+    let (mut e, mut c) = (editor(), Compiler::new(registry));
+    let layer = drawing(&mut e, &Id::root(), 1.0);
+    let plugin = modifier(&mut e, "acme.test", 0, 10);
+    connect(&mut e, &layer, &plugin);
+    let frame = compile(&mut c, &e, 0);
+    assert_eq!((frame.slots.len(), frame.problems.len()), (2, 1));
+}
+
+#[test]
+fn renaming_keeps_operators_and_struct_members() {
+    const KERNEL: &str = "
+        struct time { p: f32, helper: vec2<f32>, }
+        fn helper(p: f32) -> f32 { let helper = p; return helper; }
+        fn sample(p: vec2f, ctx: Ctx) -> vec4f { // helper
+            let t = time(1.0, vec2<f32>(1.5e-3));
+            let ok = 1<2 && 3>=2 && (4u>>1u) != 1u;
+            return vec4f(helper(t.helper.x), ctx.time, f32(ok), 1);
+        }";
+    let mut registry = Registry::builtin();
+    let number = format!("studio_k{}_", registry.types().count());
+    registry.add(Box::new(Plugin(KERNEL, Role::Source, &[]))).unwrap();
+    let (mut e, mut c) = (editor(), Compiler::new(registry));
+    modifier(&mut e, "acme.test", 0, 10);
+    compile(&mut c, &e, 0);
+    let shader = c.shader().replace(&number, "studio_k9_");
+    for expected in [
+        "struct studio_k9_time {\np: f32, helper: vec2<f32>, }",
+        "fn studio_k9_helper(p: f32) -> f32 {\nlet studio_k9_helper = p;\nreturn studio_k9_helper;",
+        "let t = studio_k9_time(1.0, vec2<f32>(1.5e-3));",
+        "let ok = 1<2 && 3>=2 && (4u>>1u) != 1u;",
+        "vec4f(studio_k9_helper(t.helper.x), ctx.time, f32(ok), 1)",
+    ] {
+        assert!(shader.contains(expected), "missing: {expected}\n{shader}");
+    }
+}
+
+/// A shader that only grows takes the graphics driver longer with every edit.
+#[test]
+fn chains_that_are_no_longer_used_leave_the_shader() {
+    let (mut e, mut c) = (editor(), compiler());
+    let layer = drawing(&mut e, &Id::root(), 1.0);
+    let mut last = layer.clone();
+    for kind in ["core.transform", "core.opacity", "core.boil"] {
+        let next = modifier(&mut e, kind, 0, 48);
+        connect(&mut e, &last, &next);
+        last = next;
+        c.prepare(e.scene());
+        assert_eq!(c.program_count(), 1, "{kind}");
+    }
+    // Undoing gives the shader from before, so a built one can be used again.
+    let shader = c.shader();
+    e.undo();
+    c.prepare(e.scene());
+    e.redo();
+    c.prepare(e.scene());
+    assert_eq!(c.shader(), shader);
+}
+
+fn with_sketch(e: &mut Editor, red: f32, sketch: f32) -> Id {
+    let layer = drawing(e, &Id::root(), red);
+    act(e, |s| cmd::add_part_to_layer(s, &layer, &Node::new("core.sketch")));
+    let cel = e.scene().cel_at(&layer, 0).unwrap().clone();
+    act(e, |s| cmd::edit_art(s, &cel, "", |a| a.sketches.push(Stroke { pencil: Some(8.0), ..stroke(sketch) })));
+    layer
+}
+
+#[test]
+fn sketches_only_show_in_the_editor_and_can_be_hidden() {
+    let (mut e, mut c) = (editor(), compiler());
+    with_sketch(&mut e, 0.25, 0.5);
+    assert_eq!(reds(&compile(&mut c, &e, 0)), [0.25]);
+    c.set_editing(BTreeMap::new());
+    let frame = compile(&mut c, &e, 0);
+    // Under the strokes, with a width of its own.
+    assert_eq!(reds(&frame), [0.25, 0.5]);
+    let pencil = frame.shapes[1];
+    assert_eq!((pencil.kind, pencil.radius), (Kind::Pencil, 4.0));
+    assert_eq!(frame.areas[0].min, [-4.0, -4.0]);
+    let options = c.registry().view_options();
+    let sketches = options.iter().find(|o| o.label == "Sketches").unwrap();
+    c.set_editing([(sketches.name.to_string(), false)].into());
+    assert_eq!(reds(&compile(&mut c, &e, 0)), [0.25]);
+    assert_eq!(compile(&mut c, &e, 0).problems, []);
+}
+
+/// The red and the opacity of each layer's stroke, front to back. A layer of this
+/// frame has no opacity.
+fn onion(c: &mut Compiler, e: &Editor, frame: i32) -> Vec<(f32, u32)> {
+    let f = compile(c, e, frame);
+    let shape = |l: &GpuLayer| {
+        let first = f.params[f.slots[l.slot as usize] as usize] as usize;
+        f.shapes[f.params[first + 1] as usize].color[0]
+    };
+    f.layers.iter().map(|l| (shape(l), l.tint >> 24)).collect()
+}
+
+#[test]
+fn other_frames_show_behind_their_own_layer() {
+    let (mut e, mut c) = (editor(), compiler());
+    let back = drawing(&mut e, &Id::root(), 0.1);
+    let front = drawing(&mut e, &Id::root(), 0.2);
+    // New drawings on frames 3 and 6.
+    for (layer, frame, red) in [(&back, 3, 0.3), (&front, 3, 0.4), (&front, 6, 0.6)] {
+        act(&mut e, |s| cmd::draw_stroke(s, layer, frame, stroke(red), true));
+    }
+    let ghost = |frame, opacity: f32| Ghost { frame, tint: [1.0, 0.0, 0.0, opacity / 255.0] };
+    let all = Onion { ghosts: vec![ghost(2, 100.0), ghost(6, 90.0), ghost(1, 50.0)], only: None };
+    c.set_onion(Some(all.clone()));
+    // Frame 1 is the same as frame 2, and the back layer is the same on frame 6.
+    assert_eq!(onion(&mut c, &e, 4), [(0.4, 0), (0.2, 100), (0.6, 90), (0.3, 0), (0.1, 100)]);
+
+    let only = |c: &mut Compiler, row: &Id| c.set_onion(Some(Onion { only: Some(row.clone()), ..all.clone() }));
+    let ghosts = |c: &mut Compiler, e: &Editor| onion(c, e, 4).into_iter().filter(|s| s.1 > 0).map(|s| s.0).collect::<Vec<_>>();
+    only(&mut c, &back);
+    assert_eq!(ghosts(&mut c, &e), [0.1]);
+    only(&mut c, &front);
+    assert_eq!(ghosts(&mut c, &e), [0.2, 0.6]);
+    act(&mut e, |s| cmd::set_onion_skin(s, &front, false));
+    assert_eq!(ghosts(&mut c, &e), []);
+    c.set_onion(None);
+    assert!(compile(&mut c, &e, 4).layers.iter().all(|l| l.tint == 0));
+}
+
+#[test]
+fn pictures_hold_where_the_rate_is_lower() {
+    let (mut e, mut c) = (editor(), compiler());
+    let layer = drawing(&mut e, &Id::root(), 0.0);
+    for frame in 1..10 {
+        act(&mut e, |s| cmd::draw_stroke(s, &layer, frame, stroke(frame as f32), true));
+    }
+    act(&mut e, |s| cmd::set_rate(s, 2, 3));
+    act(&mut e, |s| cmd::set_rate(s, 7, 1));
+    let shown: Vec<f32> = (0..10).map(|f| reds(&compile(&mut c, &e, f))[0]).collect();
+    assert_eq!(shown, [0.0, 1.0, 2.0, 2.0, 2.0, 5.0, 5.0, 7.0, 8.0, 9.0]);
+}

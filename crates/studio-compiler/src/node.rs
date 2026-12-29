@@ -1,0 +1,1118 @@
+//! The API that every node type uses, built in or not.
+
+use crate::area::Area;
+use crate::compile::CelShapes;
+use crate::color::{ColorPicker, Swatches};
+use crate::kernel::Kernel;
+use crate::shape::ShapeSet;
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use studio_model::json::{Object, Value};
+use studio_model::commands::NodeChange;
+use studio_model::{Art, Cel, Color, Effect, Id, Key, MATTE, Record, Scene, Stroke, list_at, read_list, timing_at, value_at};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// Makes an image without any input.
+    Source,
+    /// Changes its input one layer at a time, so depth is preserved. Only valid
+    /// if changing layers separately gives the same result as changing them
+    /// together, as with a transform.
+    PerLayer,
+    /// Needs its whole input at once, and returns a single layer.
+    Flatten,
+    /// Puts its inputs on top of each other without changing them. They stay
+    /// separate layers, unless the node has a parameter `flatten` that is true.
+    /// The shader code isn't used.
+    Composite,
+    /// Makes no image. It only has outputs for other values, and needs no
+    /// shader code.
+    Value,
+}
+
+/// What a wire carries. Apart from images, everything is worked out on the CPU
+/// once per frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ValueType {
+    Image,
+    Number,
+    Point,
+    /// Linear RGBA, not multiplied by alpha.
+    Color,
+    /// A place that other things can follow, with its angle and size.
+    Peg,
+    /// The strokes of a drawing, as curves.
+    Shapes,
+    /// Which drawing to show on each frame. A node gives this by saving a list
+    /// called `timing`, which `studio_model::Node::timing` describes, so that
+    /// everything else in the program can follow it too.
+    Timing,
+}
+
+impl ValueType {
+    /// Whether an input of this type can take a value of another type.
+    pub fn accepts(self, from: ValueType) -> bool {
+        use ValueType::{Peg, Point};
+        self == from || matches!((self, from), (Point, Peg) | (Peg, Point))
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            ValueType::Image => "picture",
+            ValueType::Number => "number",
+            ValueType::Point => "point",
+            ValueType::Color => "color",
+            ValueType::Peg => "peg",
+            ValueType::Shapes => "list of strokes",
+            ValueType::Timing => "timing",
+        }
+    }
+}
+
+/// Where a peg shows, and how things there are turned and scaled compared with
+/// its drawing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PegValue {
+    pub at: [f32; 2],
+    /// In degrees, clockwise on the screen.
+    pub angle: f32,
+    pub scale: f32,
+}
+
+/// A value on its way through the graph.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Data {
+    Number(f32),
+    Point([f32; 2]),
+    Color([f32; 4]),
+    Peg(PegValue),
+    Shapes(Arc<Vec<Stroke>>),
+    /// The name of the drawing to show.
+    Timing(Arc<str>),
+}
+
+impl Data {
+    /// The value for an input of some type, if that can take it.
+    pub fn to(self, kind: ValueType) -> Option<Data> {
+        match (self, kind) {
+            (Data::Peg(peg), ValueType::Point) => Some(Data::Point(peg.at)),
+            (Data::Point(at), ValueType::Peg) => Some(Data::Peg(PegValue { at, angle: 0.0, scale: 1.0 })),
+            (data, kind) => (data.kind() == kind).then_some(data),
+        }
+    }
+    pub fn kind(&self) -> ValueType {
+        match self {
+            Data::Number(_) => ValueType::Number,
+            Data::Point(_) => ValueType::Point,
+            Data::Color(_) => ValueType::Color,
+            Data::Peg(_) => ValueType::Peg,
+            Data::Shapes(_) => ValueType::Shapes,
+            Data::Timing(_) => ValueType::Timing,
+        }
+    }
+    pub(crate) fn is_valid(&self) -> bool {
+        match self {
+            Data::Number(n) => n.is_finite(),
+            Data::Point(p) => p.iter().all(|n| n.is_finite()),
+            Data::Color(c) => c.iter().all(|n| n.is_finite()),
+            Data::Peg(p) => [p.at[0], p.at[1], p.angle, p.scale].iter().all(|n| n.is_finite()),
+            Data::Shapes(_) | Data::Timing(_) => true,
+        }
+    }
+}
+
+/// An input or an output, besides the picture and the settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Socket {
+    pub name: &'static str,
+    pub label: &'static str,
+    pub kind: ValueType,
+}
+
+impl Socket {
+    pub const fn new(name: &'static str, label: &'static str, kind: ValueType) -> Socket {
+        Socket { name, label, kind }
+    }
+}
+
+/// The type of a value passed to a node's shader code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuType {
+    Float,
+    Vec2,
+    Vec4,
+    /// Pass to `shapes_color` in the shader.
+    Shapes,
+    /// A list of any length. Read it with `number_at` or `point_at`.
+    Numbers,
+}
+
+#[derive(Clone, Debug)]
+pub enum GpuValue {
+    Float(f32),
+    Vec2([f32; 2]),
+    Vec4([f32; 4]),
+    Shapes(Arc<ShapeSet>),
+    Numbers(Arc<[f32]>),
+}
+
+impl GpuValue {
+    pub fn kind(&self) -> GpuType {
+        match self {
+            GpuValue::Float(_) => GpuType::Float,
+            GpuValue::Vec2(_) => GpuType::Vec2,
+            GpuValue::Vec4(_) => GpuType::Vec4,
+            GpuValue::Shapes(_) => GpuType::Shapes,
+            GpuValue::Numbers(_) => GpuType::Numbers,
+        }
+    }
+}
+
+/// Where a point in a node's output comes from in its input.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MapResult {
+    /// Exactly one answer.
+    Point([f32; 2]),
+    /// Several answers. Nodes must not pick one of them.
+    Ambiguous,
+    /// No answer at this point.
+    Outside,
+    /// This node never maps points.
+    Unsupported,
+}
+
+/// Something the user can change on a node. `Eval::number` and `Eval::switch`
+/// read it. Numbers can be animated without the node doing anything for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Setting {
+    /// The key it is saved under.
+    pub name: &'static str,
+    /// What the user sees.
+    pub label: &'static str,
+    pub input: Input,
+    /// What shows over the picture while the node is selected.
+    pub control: Control,
+    /// Whether it can have keyframes.
+    pub animates: bool,
+    /// More about it, for the user. May be empty.
+    pub hint: &'static str,
+}
+
+/// How a setting is changed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Input {
+    Number {
+        default: f32,
+        min: f32,
+        max: f32,
+        /// How much it changes for each point the pointer is dragged.
+        speed: f32,
+    },
+    /// On or off.
+    Switch { default: bool },
+    /// One of several names. The name itself is saved.
+    Choice { options: &'static [&'static str] },
+    /// A color, from any color picker. The default is linear.
+    Color { default: [f32; 4] },
+    /// A peg of some layer. Its position is the one in the finished picture, or
+    /// if the image input called `seen_from` is connected, the one there.
+    Peg { seen_from: &'static str },
+    /// A list of numbers that the node's tools change, such as the grid of a
+    /// deformer. It has keyframes as a whole. `Eval::list` reads it.
+    List,
+    /// A layer with sounds. Its ID is saved.
+    Sound,
+}
+
+impl Input {
+    /// What can be connected instead of typing a value. Every setting with a
+    /// type is also an input with the same name.
+    pub fn kind(&self) -> Option<ValueType> {
+        match self {
+            Input::Number { .. } => Some(ValueType::Number),
+            Input::Color { .. } => Some(ValueType::Color),
+            Input::Peg { .. } => Some(ValueType::Peg),
+            Input::Switch { .. } | Input::Choice { .. } | Input::List | Input::Sound => None,
+        }
+    }
+}
+
+/// A control for a setting, over the picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Control {
+    /// From the lowest to the highest value.
+    Slider,
+    /// The same, with more room for low values, such as for sizes.
+    Logarithmic,
+    /// A number to drag or type, or a box to check.
+    Field,
+    /// Only on the node itself.
+    Hidden,
+}
+
+impl Setting {
+    /// A number between two limits, such as an opacity.
+    pub const fn slider(name: &'static str, label: &'static str, default: f32, min: f32, max: f32) -> Setting {
+        let speed = (max - min) / 200.0;
+        Setting { name, label, input: Input::Number { default, min, max, speed }, control: Control::Slider, animates: true, hint: "" }
+    }
+    /// A number without real limits, such as a position.
+    pub const fn number(name: &'static str, label: &'static str, default: f32, speed: f32) -> Setting {
+        let input = Input::Number { default, min: -100_000.0, max: 100_000.0, speed };
+        Setting { name, label, input, control: Control::Field, animates: true, hint: "" }
+    }
+    pub const fn switch(name: &'static str, label: &'static str, default: bool) -> Setting {
+        Setting { name, label, input: Input::Switch { default }, control: Control::Field, animates: false, hint: "" }
+    }
+    /// A whole number that stays the same for the whole animation, such as a
+    /// number of rows.
+    pub const fn count(name: &'static str, label: &'static str, default: f32, min: f32, max: f32) -> Setting {
+        let input = Input::Number { default, min, max, speed: 0.05 };
+        Setting { name, label, input, control: Control::Field, animates: false, hint: "" }
+    }
+    /// A size, on a slider with more room for small ones.
+    pub const fn size(name: &'static str, label: &'static str, default: f32, min: f32, max: f32) -> Setting {
+        Setting { control: Control::Logarithmic, ..Setting::slider(name, label, default, min, max) }
+    }
+    pub const fn choice(name: &'static str, label: &'static str, options: &'static [&'static str]) -> Setting {
+        Setting { name, label, input: Input::Choice { options }, control: Control::Field, animates: false, hint: "" }
+    }
+    pub const fn color(name: &'static str, label: &'static str, default: [f32; 4]) -> Setting {
+        Setting { name, label, input: Input::Color { default }, control: Control::Field, animates: false, hint: "" }
+    }
+    pub const fn peg(name: &'static str, label: &'static str) -> Setting {
+        Setting { name, label, input: Input::Peg { seen_from: "" }, control: Control::Field, animates: false, hint: "" }
+    }
+    /// Numbers that a tool changes, and that move together. See [`Input::List`].
+    pub const fn list(name: &'static str, label: &'static str) -> Setting {
+        Setting { name, label, input: Input::List, control: Control::Field, animates: true, hint: "" }
+    }
+    pub const fn sound(name: &'static str, label: &'static str) -> Setting {
+        Setting { name, label, input: Input::Sound, control: Control::Field, animates: false, hint: "" }
+    }
+    /// For a peg: takes its position from an image input with this name, if
+    /// something is connected to it.
+    pub const fn seen_from(self, input: &'static str) -> Setting {
+        Setting { input: Input::Peg { seen_from: input }, ..self }
+    }
+    pub const fn hint(self, hint: &'static str) -> Setting {
+        Setting { hint, ..self }
+    }
+    /// The same setting without a control over the picture.
+    pub const fn hidden(self) -> Setting {
+        Setting { control: Control::Hidden, ..self }
+    }
+}
+
+/// What a node draws over the picture while it is selected. Positions are in its
+/// output. Lines and handles keep their thickness at any zoom.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Overlay {
+    pub lines: Vec<Line>,
+    pub handles: Vec<Handle>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub points: Vec<[f32; 2]>,
+    pub style: Style,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Style {
+    /// The thing being edited.
+    Main,
+    /// Less important, such as the inside of a grid.
+    Thin,
+    /// For comparison, such as where something started.
+    Dashed,
+    /// A line that only helps with drawing, and was made by the program.
+    Guide,
+    /// The same, made by the user.
+    Drawn,
+    /// Something that will be closed or joined.
+    Closed,
+}
+
+/// Something to drag in the picture.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Handle {
+    /// Any number that tells the node which one it is.
+    pub id: usize,
+    pub at: [f32; 2],
+    /// Draws a line to the handle from here.
+    pub from: Option<[f32; 2]>,
+    pub look: Look,
+    /// What it does, for the user.
+    pub label: Cow<'static, str>,
+    /// A name that always shows beside it. May be empty.
+    pub name: String,
+}
+
+impl Handle {
+    pub fn new(id: usize, at: [f32; 2], look: Look, label: impl Into<Cow<'static, str>>) -> Handle {
+        Handle { id, at, from: None, look, label: label.into(), name: String::new() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    Move,
+    Turn,
+    Resize,
+    Point,
+    /// A smaller point, for the direction of a curve.
+    Direction,
+    /// A peg on a drawing.
+    Peg,
+}
+
+/// A handle that is being dragged.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Drag {
+    /// The ID of the handle.
+    pub handle: usize,
+    pub to: [f32; 2],
+    /// Whether these keys are held.
+    pub shift: bool,
+    pub ctrl: bool,
+}
+
+/// A tool that a node type brings along. It shows as a button while the node is
+/// selected. While it is used, `Eval::tool` has its name, the pen and the mouse
+/// go to the node, and handles still work. What the pen does goes to
+/// `NodeType::gesture` if the node returns one, and else to `NodeType::pointer`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tool {
+    pub name: &'static str,
+    pub label: &'static str,
+    /// What to do, shown while it is used.
+    pub hint: &'static str,
+    pub icon: Icon,
+    /// A letter that picks the tool.
+    pub key: Option<char>,
+    /// What the user can set for the tool. `Eval::tool_number` and
+    /// `Eval::tool_color` read these. They belong to the user, not to the scene,
+    /// and tools of one node type share the ones with the same name.
+    pub settings: &'static [Setting],
+    /// The setting that has the size of the pointer, if any.
+    pub size: Option<&'static str>,
+    /// Whether using it on an empty or held frame can start a new drawing, if
+    /// the user has turned that on.
+    pub draws: bool,
+    /// Whether it stays picked when another node of this type is selected. A
+    /// tool that sets something up shouldn't.
+    pub stays: bool,
+}
+
+impl Tool {
+    pub const fn new(name: &'static str, label: &'static str, hint: &'static str, icon: Icon) -> Tool {
+        Tool { name, label, hint, icon, key: None, settings: &[], size: None, draws: false, stays: false }
+    }
+}
+
+/// A small picture made of lines, in a square from 0 to 24. The program draws it
+/// in the colors of its interface.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Icon {
+    pub lines: &'static [&'static [[f32; 2]]],
+    /// Closed shapes without holes or dents.
+    pub filled: &'static [&'static [[f32; 2]]],
+}
+
+/// Something that a node shows beside its tools, for things that aren't
+/// settings.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Field {
+    /// Tells the node which one it is.
+    pub id: String,
+    pub label: String,
+    pub hint: String,
+    pub kind: FieldKind,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FieldKind {
+    /// With `warn`, it is highlighted because something is out of date.
+    Button { enabled: bool, warn: bool },
+    /// Text to edit.
+    Text { value: String },
+    /// Only the label, to tell the user something.
+    Note,
+}
+
+/// What the user did with a field.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FieldInput {
+    Pressed,
+    Text(String),
+}
+
+/// Something the user did with a node's tool.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pointer {
+    pub action: Action,
+    /// The position in the node's output.
+    pub at: [f32; 2],
+    /// How hard the pen presses, from 0 to 1. A mouse has none, and neither
+    /// does a pen that doesn't touch.
+    pub pressure: Option<f32>,
+    pub shift: bool,
+    pub ctrl: bool,
+}
+
+/// The use of a tool from a press to a release, for tools that only change
+/// something at the end. The node makes one for each press.
+pub trait Gesture {
+    /// The pen went somewhere. This gets every position that the pen reports,
+    /// starting with the press.
+    fn pen(&mut self, eval: &Eval, pointer: &Pointer);
+    /// The pen is where the node's output doesn't show. Return false to end the
+    /// gesture here, as if the pen was lifted.
+    fn outside(&mut self) -> bool {
+        true
+    }
+    /// What to show until the end. The program asks once for each redraw.
+    fn preview(&mut self, _eval: &Eval) -> Preview {
+        Preview::default()
+    }
+    fn finish(self: Box<Self>, eval: &Eval) -> Changes;
+}
+
+/// Something that isn't part of the scene yet.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Preview {
+    /// Shows in front of the drawing's strokes. This is quicker than `art`.
+    pub stroke: Option<Stroke>,
+    /// Shows instead of the drawing, until the next one.
+    pub art: Option<Art>,
+    /// Shows over the picture, in the node's output.
+    pub lines: Vec<Line>,
+    /// Changes the node until the next one, such as the grid of a deformer.
+    pub change: Option<NodeChange>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Press,
+    /// A second press, soon after the first and in the same place.
+    DoublePress,
+    Drag,
+    Release,
+    /// The Enter key.
+    Accept,
+    /// The Escape key.
+    Cancel,
+}
+
+/// What a tool or a handle does to its node. Everything from pressing the
+/// button to releasing it is undone as one step.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Changes {
+    pub change: NodeChange,
+    /// Switches to another tool of the node, or to none.
+    pub tool: Option<Option<&'static str>>,
+    /// Replaces what is on the drawing. Only for nodes that show one.
+    pub art: Option<Art>,
+    /// Gives a peg another name, on all drawings of the layer and in the nodes
+    /// that follow it.
+    pub rename_peg: Option<(String, String)>,
+    /// What this is called in the undo menu.
+    pub label: Option<&'static str>,
+    /// Something to tell the user, such as why nothing happened.
+    pub say: Option<String>,
+    /// Something that takes a while, for the program to do in the background.
+    /// `NodeType::done` gets the result.
+    pub job: Option<Job>,
+}
+
+/// Work that a node can ask the program for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Job {
+    /// Find the mouths for what is said on a layer with sounds.
+    Mouths {
+        layer: Id,
+        /// What is said, or nothing if that isn't known.
+        words: String,
+        /// Whether it is in English.
+        english: bool,
+        /// Whether to use the mouths G, H and X too.
+        extra: bool,
+    },
+}
+
+/// What came of a [`Job`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum Done {
+    /// When each mouth starts, in seconds from the start of the scene, and its
+    /// name. `rate` is how many frames there are in a second.
+    Mouths { mouths: Vec<(f32, String)>, rate: f32 },
+}
+
+impl Changes {
+    pub fn none() -> Changes {
+        Changes::default()
+    }
+    /// Changes numbers. Animated ones get a keyframe on this frame.
+    pub fn numbers<N: Into<String>>(numbers: impl IntoIterator<Item = (N, f32)>) -> Changes {
+        let numbers = numbers.into_iter().map(|(name, n)| (name.into(), n)).collect();
+        Changes { change: NodeChange { numbers, ..Default::default() }, ..Changes::default() }
+    }
+    /// Changes a setting made with [`Setting::list`].
+    pub fn list(name: &str, list: Arc<[f32]>) -> Changes {
+        Changes { change: NodeChange { lists: vec![(name.into(), list)], ..Default::default() }, ..Changes::default() }
+    }
+    /// Saves other data on the node. `Eval::value` reads it.
+    pub fn save(mut self, name: &str, value: Value) -> Changes {
+        self.change.data.push((name.into(), Some(value)));
+        self
+    }
+    pub fn remove(mut self, name: &str) -> Changes {
+        self.change.data.push((name.into(), None));
+        self
+    }
+    /// Puts numbers back to their defaults, and removes their keyframes.
+    pub fn reset(mut self, names: impl IntoIterator<Item = String>) -> Changes {
+        self.change.reset.extend(names);
+        self
+    }
+    pub fn switch_to(mut self, tool: Option<&'static str>) -> Changes {
+        self.tool = Some(tool);
+        self
+    }
+    /// Changes what is on the drawing.
+    pub fn draw(label: &'static str, art: Art) -> Changes {
+        Changes { art: Some(art), label: Some(label), ..Changes::default() }
+    }
+    pub fn say(text: impl Into<String>) -> Changes {
+        Changes { say: Some(text.into()), ..Changes::default() }
+    }
+    pub(crate) fn is_valid(&self) -> bool {
+        self.change.numbers.iter().all(|(_, n)| n.is_finite()) && self.change.lists.iter().all(|(_, l)| l.iter().all(|n| n.is_finite()))
+    }
+}
+
+/// Something that the user can show or hide for every node that has it, in the
+/// View menu. Types of nodes with the same name share it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewOption {
+    /// The key it is saved under, such as `acme.guides`.
+    pub name: &'static str,
+    /// What the user sees, such as "Guides".
+    pub label: &'static str,
+    pub hint: &'static str,
+    pub default: bool,
+}
+
+pub trait NodeType: Send + Sync {
+    /// A permanent name such as `acme.swirl`.
+    fn id(&self) -> &str;
+    fn version(&self) -> u32 {
+        1
+    }
+    fn role(&self) -> Role;
+
+    /// What the user sees. Defaults to the last part of the ID.
+    fn label(&self) -> &str {
+        self.id().rsplit('.').next().unwrap_or(self.id())
+    }
+    /// The heading that the node is under where the user can add one, such as
+    /// "Deform". Any name will do, and nodes with the same one come together.
+    fn group(&self) -> &str {
+        "Other"
+    }
+    /// Whether it shows part of a drawing, as Stroke and Fill do. The user can add
+    /// it to drawings, where it shows on the same frames as the strokes, and
+    /// `Eval::art` has what is on the drawing.
+    fn in_drawing(&self) -> bool {
+        false
+    }
+    /// Whether it only shows in the editor, like a sketch. It is left out of
+    /// finished pictures: a source shows nothing there, and an effect does
+    /// nothing.
+    fn editor_only(&self) -> bool {
+        false
+    }
+    /// What the user can show or hide in the View menu. `Eval::shows` has the
+    /// value. Finished pictures always use the default.
+    fn view_options(&self) -> &[ViewOption] {
+        &[]
+    }
+    /// More inputs, besides the image and the settings. A picture called `matte`
+    /// is a second one that the shader can read with `matte_image(point, ctx)`.
+    /// It is one layer, and empty if nothing is connected. What is connected there
+    /// no longer shows by itself.
+    fn inputs(&self) -> &[Socket] {
+        &[]
+    }
+    /// More outputs, besides the image.
+    fn outputs(&self) -> &[Socket] {
+        &[]
+    }
+    /// The value of one of `outputs` on this frame, or `None` if there is none.
+    fn output(&self, _eval: &Eval, _name: &str) -> Option<Data> {
+        None
+    }
+
+    /// The settings to show on the node, in order. Those with a control also show
+    /// over the picture, and any number can have keyframes.
+    fn settings(&self) -> &[Setting] {
+        &[]
+    }
+
+    /// Values for a new node, if the defaults don't suit the size of the page or
+    /// the frame that it is added on. The first frame of the scene is 0.
+    fn starting(&self, _page: [f32; 2], _frame: i32) -> Vec<(&'static str, f32)> {
+        vec![]
+    }
+
+    /// More numbers that can have keyframes, with their defaults, for a node that
+    /// has as many as the user makes, such as the points of a curve.
+    fn more_numbers(&self, _eval: &Eval) -> Vec<(String, f32)> {
+        vec![]
+    }
+
+    /// Lines and handles to show in the picture while the node is selected.
+    /// `Eval::unit` helps to give things the same size at any zoom.
+    fn overlay(&self, _eval: &Eval) -> Overlay {
+        Overlay::default()
+    }
+    /// What dragging a handle does.
+    fn drag(&self, _eval: &Eval, _drag: &Drag) -> Changes {
+        Changes::none()
+    }
+
+    /// The node's own tools.
+    fn tools(&self) -> &[Tool] {
+        &[]
+    }
+    /// The tool to start with, if the node can't do anything before it is used.
+    fn first_tool(&self, _eval: &Eval) -> Option<&'static str> {
+        None
+    }
+    /// What a tool's settings start with in a project, if the defaults don't
+    /// suit its colors.
+    fn tool_starting(&self, _colors: &Swatches) -> Object {
+        vec![]
+    }
+    /// More to show beside the tools. This can depend on `Eval::tool`.
+    fn fields(&self, _eval: &Eval) -> Vec<Field> {
+        vec![]
+    }
+    /// What the user did with a field.
+    fn field(&self, _eval: &Eval, _id: &str, _input: &FieldInput) -> Changes {
+        Changes::none()
+    }
+
+    /// What came of the job in `Changes::job`.
+    fn done(&self, _eval: &Eval, _done: &Done) -> Changes {
+        Changes::none()
+    }
+
+    /// Starts a gesture with the tool in `Eval::tool`. `None` sends the pen to
+    /// `pointer` instead.
+    fn gesture(&self, _eval: &Eval) -> Option<Box<dyn Gesture>> {
+        None
+    }
+    /// What the pen or mouse does with the tool in `Eval::tool`.
+    fn pointer(&self, _eval: &Eval, _pointer: &Pointer) -> Changes {
+        Changes::none()
+    }
+
+    /// What the Copy command takes. `None` if there is nothing.
+    fn copy(&self, _eval: &Eval) -> Option<Value> {
+        None
+    }
+    /// Adds something that `copy` returned, maybe that of another node type.
+    fn paste(&self, _eval: &Eval, _copied: &Value) -> Changes {
+        Changes::say("This node can't take what was copied")
+    }
+    /// Removes what `copy` takes.
+    fn clear(&self, _eval: &Eval) -> Changes {
+        Changes::none()
+    }
+
+    /// The values `evaluate` returns, which the shader reads as `params.<name>`.
+    fn params(&self) -> &[(&str, GpuType)] {
+        &[]
+    }
+
+    /// Runs on the CPU for each frame. Must return the values listed in `params`.
+    fn evaluate(&self, _eval: &Eval) -> Vec<GpuValue> {
+        vec![]
+    }
+
+    /// The area the shader can draw in, from the values `evaluate` returned and
+    /// the area of its input, which is empty for a source. Anything drawn
+    /// outside may be cut off. Nodes that don't say are never skipped, which is
+    /// correct but slower.
+    fn area(&self, _values: &[GpuValue], _input: Area) -> Area {
+        Area::EVERYWHERE
+    }
+
+    /// Finds the input point that is shown at an output point, so tools can
+    /// work through the node. `values` are the ones `evaluate` returned.
+    fn to_input(&self, _values: &[GpuValue], _point: [f32; 2]) -> MapResult {
+        MapResult::Unsupported
+    }
+
+    /// Finds the output point that shows an input point, to draw handles and
+    /// guides in the right place.
+    fn to_output(&self, _values: &[GpuValue], _point: [f32; 2]) -> MapResult {
+        MapResult::Unsupported
+    }
+
+    /// WGSL that defines `fn sample(p: vec2f, ctx: Ctx) -> vec4f` and returns
+    /// premultiplied linear color. It can use `params`, `ctx`, `shapes_color`,
+    /// `number_at(list, i)`, `point_at(list, i)`, `random(ctx, n)` and, unless the
+    /// node is a source, `input_image(point, ctx)`. There are also
+    /// `to_display(color)` and `from_display(color)` between linear light and what
+    /// a screen gets, `luminance(color)`, and `noise_at(point, seed)`, which is
+    /// smooth and goes from 0 to 1. Only nodes that make no image can leave the
+    /// code out.
+    fn kernel(&self) -> &str {
+        ""
+    }
+}
+
+/// Finds what is connected to an input on a frame of the scene, or the peg that
+/// was picked for it.
+pub(crate) type Ask<'a> = &'a dyn Fn(&str, i32) -> Option<Data>;
+
+/// What a node can see while it is evaluated.
+#[derive(Clone, Copy)]
+pub struct Eval<'a> {
+    pub params: &'a Object,
+    /// Frames since the start of the block.
+    pub time: f32,
+    /// The frame of the scene, starting with 0.
+    pub frame: i32,
+    /// For handles: about the size of a point on the screen, in the picture.
+    pub unit: f32,
+    /// For tools: how much larger things are in the node's output than in the
+    /// picture, where the pen went down.
+    pub scale: f32,
+    /// For tools: the size of a pixel on the screen, in the picture.
+    pub pixel: f32,
+    /// The node's tool that is being used, if any. `evaluate` can use this too,
+    /// for example to show the drawing without the effect while it is set up.
+    pub tool: Option<&'a str>,
+    /// For `overlay`: where the pointer is, in the node's output.
+    pub pointer: Option<[f32; 2]>,
+    pub(crate) shapes: &'a CelShapes,
+    pub(crate) keys: &'a BTreeMap<String, Vec<Key>>,
+    /// The length of the content, if it repeats.
+    pub(crate) looped: Option<i32>,
+    pub(crate) cel: Option<&'a Arc<Cel>>,
+    pub(crate) tool_values: &'a Object,
+    pub(crate) colors: Option<Swatches<'a>>,
+    /// Inputs that have something to ask for.
+    pub(crate) wired: &'a [&'a str],
+    pub(crate) ask: Option<Ask<'a>>,
+    pub(crate) pegs: &'a [String],
+    pub(crate) view: Option<&'a BTreeMap<String, bool>>,
+    pub(crate) scene: Option<&'a Scene>,
+}
+
+fn find<'a>(values: &'a Object, name: &str) -> Option<&'a Value> {
+    values.iter().find(|(key, _)| key == name).map(|(_, v)| v)
+}
+
+impl<'a> Eval<'a> {
+    /// Something saved on the node.
+    pub fn value(&self, name: &str) -> Option<&'a Value> {
+        find(self.params, name)
+    }
+    /// What is connected to an input, or the peg picked for a setting.
+    pub fn input(&self, name: &str) -> Option<Data> {
+        self.input_on(name, self.frame)
+    }
+    /// The same on any frame of the scene, for nodes that depend on what
+    /// happened before, such as a spring.
+    pub fn input_on(&self, name: &str, frame: i32) -> Option<Data> {
+        // Most inputs have nothing, so this is quick.
+        self.ask.filter(|_| self.wired.contains(&name)).and_then(|ask| ask(name, frame))
+    }
+    /// The sounds of the layer picked for a setting, as text that changes when
+    /// they do. `None` without a layer, or if it has no sounds.
+    pub fn sounds(&self, name: &str) -> Option<String> {
+        let (scene, layer) = (self.scene?, self.value(name)?.as_id().ok()?);
+        let sounds = &scene.layers.get(&layer)?.sounds;
+        let one = |s: &studio_model::Sound| format!("{}@{}+{}:{}", s.file, s.start, s.from, s.length);
+        (!sounds.is_empty()).then(|| format!("{layer} {}", sounds.iter().map(one).collect::<Vec<_>>().join(" ")))
+    }
+    /// The drawing that this node picks for this frame, from the `timing` that it
+    /// saved.
+    pub fn timing(&self) -> Option<&'a str> {
+        timing_at(self.params, self.frame)
+    }
+    /// Whether something is connected to an input.
+    pub fn is_connected(&self, name: &str) -> bool {
+        self.wired.contains(&name)
+    }
+    /// A number: from a wire if there is one, or else its keyframes, or else the
+    /// value of the setting. The default is for when there is none of these.
+    pub fn number(&self, name: &str, default: f32) -> f32 {
+        self.number_on(name, default, self.frame)
+    }
+    /// The same on another frame of the scene.
+    pub fn number_on(&self, name: &str, default: f32, frame: i32) -> f32 {
+        if let Some(Data::Number(n)) = self.input_on(name, frame) {
+            return n;
+        }
+        let time = self.time + (i64::from(frame) - i64::from(self.frame)) as f32;
+        if let Some(value) = self.keys.get(name).and_then(|keys| value_at(keys, time, self.looped)) {
+            return value;
+        }
+        self.value(name).and_then(|v| v.as_float().ok()).unwrap_or(default)
+    }
+    /// A setting made with [`Setting::list`], with its keyframes. Empty if the
+    /// tools haven't changed it.
+    pub fn list(&self, name: &str) -> Arc<[f32]> {
+        let animated = self.keys.get(name).and_then(|keys| list_at(keys, self.time, self.looped));
+        animated.or_else(|| read_list(self.value(name)?).ok()).unwrap_or_default()
+    }
+    pub fn switch(&self, name: &str, default: bool) -> bool {
+        self.value(name).and_then(|v| v.as_bool().ok()).unwrap_or(default)
+    }
+    /// Which of the options is chosen. The first one is the default.
+    pub fn choice(&self, name: &str, options: &[&str]) -> usize {
+        let saved = self.value(name).and_then(|v| v.as_str().ok());
+        options.iter().position(|o| Some(*o) == saved).unwrap_or(0)
+    }
+    /// A point from a wire.
+    pub fn point(&self, name: &str) -> Option<[f32; 2]> {
+        match self.input(name)?.to(ValueType::Point)? {
+            Data::Point(p) => Some(p),
+            _ => None,
+        }
+    }
+    /// A peg, from a wire or picked by the user.
+    pub fn peg(&self, name: &str) -> Option<PegValue> {
+        self.peg_on(name, self.frame)
+    }
+    pub fn peg_on(&self, name: &str, frame: i32) -> Option<PegValue> {
+        match self.input_on(name, frame)?.to(ValueType::Peg)? {
+            Data::Peg(p) => Some(p),
+            _ => None,
+        }
+    }
+    /// A color as linear RGBA, not multiplied by alpha.
+    pub fn color(&self, name: &str, default: [f32; 4]) -> [f32; 4] {
+        if let Some(Data::Color(c)) = self.input(name) {
+            return c;
+        }
+        let Some(color) = self.value(name).and_then(|v| Color::read(v.clone()).ok()) else { return default };
+        self.colors.map_or(default, |c| c.resolve(&color).unwrap_or(crate::color::MISSING))
+    }
+
+    /// One of the settings of the tool that is being used.
+    pub fn tool_number(&self, name: &str, default: f32) -> f32 {
+        find(self.tool_values, name).and_then(|v| v.as_float().ok()).unwrap_or(default)
+    }
+    pub fn tool_switch(&self, name: &str, default: bool) -> bool {
+        find(self.tool_values, name).and_then(|v| v.as_bool().ok()).unwrap_or(default)
+    }
+    /// A color to put on the drawing. It keeps its color picker.
+    pub fn tool_color(&self, name: &str, default: [f32; 4]) -> Color {
+        let color = find(self.tool_values, name).and_then(|v| Color::read(v.clone()).ok());
+        color.unwrap_or_else(|| crate::pickers::wheel(default))
+    }
+
+    /// What is on the drawing that this node shows. `None` if it has none, or
+    /// its file is missing.
+    pub fn art(&self) -> Option<&'a Art> {
+        self.cel?.art.as_ref()
+    }
+    /// The same, to tell whether it is still the same one.
+    pub fn cel(&self) -> Option<&'a Arc<Cel>> {
+        self.cel
+    }
+    /// For tools: the names of the pegs on all drawings of the layer.
+    pub fn peg_names(&self) -> &'a [String] {
+        self.pegs
+    }
+    /// The strokes in the current cel. Empty if the node has no drawing.
+    pub fn strokes(&self) -> Arc<ShapeSet> {
+        self.shapes.strokes.clone()
+    }
+    /// The pencil strokes in the current cel. Empty if the node has no drawing.
+    pub fn sketches(&self) -> Arc<ShapeSet> {
+        self.shapes.sketches.clone()
+    }
+    /// The value of one of the node's view options.
+    pub fn shows(&self, option: &ViewOption) -> bool {
+        self.view.and_then(|v| v.get(option.name)).copied().unwrap_or(option.default)
+    }
+    /// The fills in the current cel. Empty if the node has no drawing.
+    pub fn fills(&self) -> Arc<ShapeSet> {
+        self.shapes.fills.clone()
+    }
+}
+
+pub(crate) struct Registered {
+    pub node: Box<dyn NodeType>,
+    pub kernel: Kernel,
+}
+
+/// The node types available to a compiler.
+pub struct Registry {
+    pub(crate) types: Vec<Registered>,
+    index: BTreeMap<(String, u32), usize>,
+    pickers: Vec<Box<dyn ColorPicker>>,
+}
+
+fn has_matte(node: &dyn NodeType) -> bool {
+    node.inputs().iter().any(|s| s.name == MATTE && s.kind == ValueType::Image)
+}
+
+impl Registered {
+    pub fn takes_matte(&self) -> bool {
+        has_matte(&*self.node)
+    }
+}
+
+impl Registry {
+    /// An effect's type, and its values without anything that depends on the view.
+    pub(crate) fn eval<'a>(&'a self, effect: &Effect<'a>) -> Option<(&'a dyn NodeType, Eval<'a>)> {
+        let Effect { node, frame, looped, .. } = *effect;
+        let kind = self.get(&node.kind, node.kind_version)?;
+        static NONE: Object = vec![];
+        let shapes = CelShapes::none();
+        let eval = Eval {
+            params: &node.params,
+            time: frame as f32,
+            frame: effect.now,
+            unit: 1.0,
+            scale: 1.0,
+            pixel: 1.0,
+            tool: None,
+            pointer: None,
+            shapes,
+            keys: &node.keys,
+            looped,
+            cel: None,
+            tool_values: &NONE,
+            colors: None,
+            wired: &[],
+            ask: None,
+            pegs: &[],
+            view: None,
+            scene: None,
+        };
+        Some((kind, eval))
+    }
+
+    /// The type of an input, or of a setting that can be connected.
+    pub fn input_type(&self, node: &studio_model::Node, name: &str) -> Option<ValueType> {
+        let kind = self.get(&node.kind, node.kind_version)?;
+        let own = kind.inputs().iter().find(|s| s.name == name).map(|s| s.kind);
+        own.or_else(|| kind.settings().iter().find(|s| s.name == name)?.input.kind())
+    }
+    pub fn output_type(&self, node: &studio_model::Node, name: &str) -> Option<ValueType> {
+        let kind = self.get(&node.kind, node.kind_version)?;
+        kind.outputs().iter().find(|s| s.name == name).map(|s| s.kind)
+    }
+
+    /// Every number of an effect that can have keyframes: its name, a label if
+    /// it is a setting, and its value now.
+    pub fn numbers(&self, effect: &Effect) -> Vec<(String, Option<&'static str>, f32)> {
+        let Some((kind, eval)) = self.eval(effect) else { return vec![] };
+        let settings = kind.settings().iter().filter(|s| s.animates).filter_map(|s| match s.input {
+            Input::Number { default, .. } => Some((s.name.to_string(), Some(s.label), eval.number(s.name, default))),
+            _ => None,
+        });
+        let more = kind.more_numbers(&eval).into_iter().map(|(name, default)| {
+            let value = eval.number(&name, default);
+            (name, None, value)
+        });
+        settings.chain(more).collect()
+    }
+
+    /// The lists of an effect that can have keyframes, each with what it is now.
+    pub fn lists(&self, effect: &Effect) -> Vec<(&'static str, Arc<[f32]>)> {
+        let Some((kind, eval)) = self.eval(effect) else { return vec![] };
+        kind.settings().iter().filter(|s| s.input == Input::List).map(|s| (s.name, eval.list(s.name))).collect()
+    }
+
+    pub fn empty() -> Registry {
+        Registry { types: vec![], index: BTreeMap::new(), pickers: vec![] }
+    }
+
+    /// A registry with the built-in nodes, which are added like any others.
+    pub fn builtin() -> Registry {
+        let mut r = Registry::empty();
+        for node in crate::builtin::all() {
+            r.add(node).expect("built-in nodes are valid");
+        }
+        for picker in crate::pickers::all() {
+            r.add_picker(picker).expect("built-in color pickers are valid");
+        }
+        r
+    }
+
+    /// Makes a color picker available.
+    pub fn add_picker(&mut self, picker: Box<dyn ColorPicker>) -> Result<(), String> {
+        if self.picker(picker.id(), picker.version()).is_some() {
+            return Err(format!("{}@{} is already registered", picker.id(), picker.version()));
+        }
+        self.pickers.push(picker);
+        Ok(())
+    }
+    /// The color pickers, in the order they were added.
+    pub fn pickers(&self) -> impl Iterator<Item = &dyn ColorPicker> {
+        self.pickers.iter().map(|p| &**p)
+    }
+    pub fn picker(&self, id: &str, version: u32) -> Option<&dyn ColorPicker> {
+        self.pickers().find(|p| p.id() == id && p.version() == version)
+    }
+
+    /// The view options of every node type, each once.
+    pub fn view_options(&self) -> Vec<ViewOption> {
+        let mut out: Vec<ViewOption> = vec![];
+        for option in self.types().flat_map(|t| t.view_options()) {
+            if !out.iter().any(|o| o.name == option.name) {
+                out.push(*option);
+            }
+        }
+        out
+    }
+
+    /// Checks a node type and makes it available.
+    pub fn add(&mut self, node: Box<dyn NodeType>) -> Result<(), String> {
+        let name = format!("{}@{}", node.id(), node.version());
+        let key = (node.id().to_string(), node.version());
+        if self.index.contains_key(&key) {
+            return Err(format!("{name} is already registered"));
+        }
+        for (i, (param, _)) in node.params().iter().enumerate() {
+            let named = |p: &&(&str, GpuType)| p.0 == *param;
+            if !crate::kernel::is_plain_name(param) || node.params()[..i].iter().any(|p| named(&p)) {
+                return Err(format!("{name}: \"{param}\" can't be used as a parameter name"));
+            }
+        }
+        let sockets = || node.inputs().iter().map(|s| s.name).chain(node.settings().iter().map(|s| s.name));
+        if let Some(twice) = sockets().enumerate().find_map(|(i, s)| (s == "image" || sockets().take(i).any(|o| o == s)).then_some(s)) {
+            return Err(format!("{name}: there are two inputs called \"{twice}\""));
+        }
+        // A node without an image is never drawn.
+        let none = "fn sample(p: vec2f, ctx: Ctx) -> vec4f { return vec4f(0.0); }";
+        let code = if node.role() == Role::Value { none } else { node.kernel() };
+        let kernel = Kernel::parse(code, node.role(), has_matte(&*node)).map_err(|e| format!("{name}: {e}"))?;
+        self.index.insert(key, self.types.len());
+        self.types.push(Registered { node, kernel });
+        Ok(())
+    }
+
+    /// Every node type, in the order they were added.
+    pub fn types(&self) -> impl Iterator<Item = &dyn NodeType> {
+        self.types.iter().map(|t| &*t.node)
+    }
+    pub fn get(&self, id: &str, version: u32) -> Option<&dyn NodeType> {
+        self.find(id, version).map(|i| &*self.types[i].node)
+    }
+
+    pub(crate) fn find(&self, id: &str, version: u32) -> Option<usize> {
+        self.index.get(&(id.to_string(), version)).copied()
+    }
+}

@@ -1,0 +1,21 @@
+# Rust
+/target/
+
+# Working files that aren't part of the program
+/Claude outputs/
+/_to_delete/
+
+# Made by trying the commands in PLAN.md
+/my-demo/
+/preview.html
+/frame*.png
+*.unfinished
+*.json.tmp
+
+# Editors and systems
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+Desktop.ini

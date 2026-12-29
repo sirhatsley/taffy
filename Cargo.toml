@@ -1,0 +1,10 @@
+[workspace]
+resolver = "3"
+members = ["crates/studio-model", "crates/studio-compiler", "crates/studio-render", "crates/studio-sound", "crates/studio-export", "crates/studio-cli", "crates/studio-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license-file = "LICENSE"
+repository = "https://github.com/sirhatsley/taffy"

@@ -1,0 +1,28 @@
+//! The project data model described in `DATA_MODEL.md`.
+//!
+//! * [`Scene`] is an immutable-by-convention snapshot: cloning is cheap and
+//!   unchanged records are shared.
+//! * All changes go through [`Editor::apply`], which checks them and records undo.
+//! * [`commands`] builds the transactions behind common animator actions.
+//! * [`store`] reads and writes project folders.
+
+pub mod commands;
+mod edit;
+mod id;
+mod keys;
+pub mod json;
+mod preset;
+mod project;
+mod record;
+mod scene;
+pub mod store;
+mod validate;
+
+pub use edit::{Edit, Editor, Rejected, Transaction};
+pub use id::Id;
+pub use keys::{Ease, Key, list_at, read_list, value_at, write_list};
+pub use preset::{Preset, Presets};
+pub use project::{ColorModel, NamedColor, Project};
+pub use record::*;
+pub use scene::{Active, Effect, Scene, SceneInfo};
+pub use validate::Problem;

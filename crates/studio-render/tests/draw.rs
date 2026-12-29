@@ -1,0 +1,502 @@
+//! These need a graphics driver. A software one such as Mesa's is enough.
+
+use std::collections::BTreeMap;
+use studio_compiler::*;
+use studio_model::commands as cmd;
+use studio_model::json::Value;
+use studio_model::*;
+use studio_render::{Image, Renderer, View};
+
+fn add(e: &mut Editor, f: impl FnOnce(&Scene) -> Result<(Transaction, Id), cmd::Refused>) -> Id {
+    let (t, id) = f(e.scene()).unwrap();
+    e.apply(t).unwrap();
+    id
+}
+fn act(e: &mut Editor, f: impl FnOnce(&Scene) -> Result<Transaction, cmd::Refused>) {
+    let t = f(e.scene()).unwrap();
+    e.apply(t).unwrap();
+}
+fn modifier(e: &mut Editor, input: Option<&Id>, kind: &str, params: &[(&str, i64)]) -> Id {
+    let layer = add(e, |s| cmd::add_layer(s, &Id::root(), "modifier"));
+    let mut node = Node::new(kind);
+    node.params = params.iter().map(|(name, n)| (name.to_string(), Value::int(*n))).collect();
+    add(e, |s| cmd::add_node(s, &layer, node, 0, 1));
+    if let Some(input) = input {
+        let t = cmd::connect(e.scene(), input, &layer, "image");
+        e.apply(t).unwrap();
+    }
+    layer
+}
+/// Like `modifier`, for numbers, and lists of them.
+fn modifier_with(e: &mut Editor, input: Option<&Id>, kind: &str, params: &[(&str, Vec<f32>)]) -> Id {
+    let layer = modifier(e, input, kind, &[]);
+    let node = e.scene().blocks[&e.scene().layers[&layer].blocks[0]].places.clone();
+    for (name, list) in params {
+        let value = if let [one] = list[..] { Value::float(one) } else { Value::Array(list.iter().map(|n| Value::float(*n)).collect()) };
+        act(e, |s| cmd::set_param(s, &node, name, value));
+    }
+    layer
+}
+fn color(rgba: [f32; 4]) -> Color {
+    Color::Fixed { space: "linear-srgb".into(), rgba }
+}
+fn square(e: &mut Editor, [x, y]: [f32; 2], size: f32, rgba: [f32; 4]) -> Id {
+    let layer = add(e, |s| cmd::add_layer(s, &Id::root(), "square"));
+    add(e, |s| cmd::add_drawing(s, &layer, 0));
+    let corners = [[x, y], [x + size, y], [x + size, y + size], [x, y + size]];
+    let contour = corners.map(|position| PathPoint { position, ..Default::default() }).to_vec();
+    let fill = Fill { id: Id::new("f"), color: color(rgba), contours: vec![contour], extra: vec![] };
+    act(e, |s| cmd::add_fill(s, &layer, 0, fill));
+    layer
+}
+fn editor() -> Editor {
+    Editor::new(Scene::new("Test", 1))
+}
+fn compile(e: &Editor, registry: Registry) -> (Compiler, Frame) {
+    let mut compiler = Compiler::new(registry);
+    let frame = compiler.compile(e.scene(), &BTreeMap::new(), 0);
+    assert_eq!(frame.problems, []);
+    (compiler, frame)
+}
+fn at(image: &Image, x: u32, y: u32) -> [f32; 4] {
+    image.pixels[(y * image.size[0] + x) as usize]
+}
+
+/// Repeatable random numbers.
+struct Random(u64);
+impl Random {
+    fn next(&mut self, low: f32, high: f32) -> f32 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        low + (high - low) * ((self.0 >> 40) as f32 / (1u64 << 24) as f32)
+    }
+    fn point(&mut self, low: f32, high: f32) -> [f32; 2] {
+        [self.next(low, high), self.next(low, high)]
+    }
+    fn path(&mut self) -> PathPoint {
+        PathPoint { position: self.point(-30.0, 230.0), handle_in: self.point(-60.0, 60.0), handle_out: self.point(-60.0, 60.0) }
+    }
+}
+
+#[test]
+fn layers_blend_front_to_back_in_linear_light() {
+    let mut e = editor();
+    square(&mut e, [0.0, 0.0], 40.0, [0.0, 4.0, 0.0, 1.0]);
+    square(&mut e, [20.0, 20.0], 40.0, [1.0, 0.0, 0.0, 0.5]);
+    let (compiler, frame) = compile(&e, Registry::builtin());
+    let view = View { origin: [0.0; 2], pixel_size: 1.0, size: [70, 60] };
+    let mut renderer = Renderer::new().unwrap();
+    let image = renderer.render(&compiler, &frame, &view, 5).unwrap();
+    assert_eq!(at(&image, 5, 5), [0.0, 4.0, 0.0, 1.0]);
+    assert_eq!(at(&image, 30, 30), [0.5, 2.0, 0.0, 1.0]);
+    assert_eq!(at(&image, 50, 50), [0.5, 0.0, 0.0, 0.5]);
+    assert_eq!(at(&image, 65, 5), [0.0; 4]);
+    // The same scene, moved and enlarged.
+    let view = View { origin: [15.0, 15.0], pixel_size: 0.5, size: [20, 20] };
+    let image = renderer.render(&compiler, &frame, &view, 5).unwrap();
+    assert_eq!((at(&image, 9, 9), at(&image, 10, 10)), ([0.0, 4.0, 0.0, 1.0], [0.5, 2.0, 0.0, 1.0]));
+}
+
+#[test]
+fn an_empty_scene_draws_nothing_and_impossible_sizes_are_refused() {
+    let (compiler, frame) = compile(&editor(), Registry::builtin());
+    let mut renderer = Renderer::new().unwrap();
+    let mut view = View { origin: [0.0; 2], pixel_size: 1.0, size: [9, 9] };
+    assert_eq!(renderer.render(&compiler, &frame, &view, 1).unwrap().pixels, [[0.0; 4]; 81]);
+    for size in [[0, 9], [u32::MAX, u32::MAX]] {
+        view.size = size;
+        assert!(renderer.render(&compiler, &frame, &view, 1).is_err());
+    }
+}
+
+/// Tiles only skip layers that can't be seen, so they must never change a pixel.
+#[test]
+fn tiles_and_passes_do_not_change_the_image() {
+    let mut renderer = Renderer::new().unwrap();
+    let mut visible = 0;
+    for seed in (0..30).chain([106]) {
+        let (mut e, mut r) = (editor(), Random(seed));
+        for _ in 0..8 {
+            let mut layer = add(&mut e, |s| cmd::add_layer(s, &Id::root(), "layer"));
+            add(&mut e, |s| cmd::add_drawing(s, &layer, 0));
+            let rgba = [r.next(0.0, 2.0), r.next(0.0, 1.0), r.next(0.0, 1.0), r.next(0.3, 1.3)];
+            let points = (0..3).map(|_| StrokePoint { path: r.path(), width: r.next(0.0, 30.0) }).collect();
+            let stroke = Stroke { id: Id::new("s"), color: color(rgba), points, pencil: None, extra: vec![] };
+            act(&mut e, |s| cmd::draw_stroke(s, &layer, 0, stroke, false));
+            if r.next(0.0, 1.0) < 0.5 {
+                let contours = vec![(0..3).map(|_| r.path()).collect()];
+                let fill = Fill { id: Id::new("f"), color: color(rgba), contours, extra: vec![] };
+                act(&mut e, |s| cmd::add_fill(s, &layer, 0, fill));
+            }
+            for _ in 0..r.next(0.0, 3.0) as u32 {
+                let mut n = |low, high| r.next(low, high) as i64;
+                let params = [
+                    ("rotation", n(-180.0, 180.0)),
+                    ("x", n(-90.0, 90.0)),
+                    ("y", n(-90.0, 90.0)),
+                    ("pivotX", n(-2000.0, 2000.0)),
+                    ("pivotY", n(0.0, 200.0)),
+                    ("scaleX", n(-3.0, 4.0)),
+                    ("scaleY", n(1.0, 3.0)),
+                ];
+                layer = modifier(&mut e, Some(&layer), "core.transform", &params);
+            }
+            let effect = r.next(0.0, 8.0) as usize;
+            if let Some(kind) = ["core.opacity", "core.blur", "core.boil", "core.curve", "core.mesh"].get(effect) {
+                let mut list = |n: usize, low: f32, high: f32| (0..n).map(|_| r.next(low, high)).collect::<Vec<_>>();
+                let mut data = vec![("radius", vec![list(1, 0.0, 40.0)[0]]), ("amount", list(1, 0.0, 40.0))];
+                data.push(("curve", list(12, -20.0, 220.0)));
+                data.push(("frame", vec![10.0, 20.0, 150.0, 130.0]));
+                for name in ["x0", "y1", "hx1", "hy2", "x2", "x1_1", "y1_1", "x3_0", "y0_3"] {
+                    data.push((name, list(1, -60.0, 60.0)));
+                }
+                modifier_with(&mut e, Some(&layer), kind, &data);
+            }
+        }
+        let (compiler, frame) = compile(&e, Registry::builtin());
+        let view = View { origin: r.point(-50.0, 50.0), pixel_size: r.next(0.2, 2.0), size: [203, 150] };
+        renderer.tile_size = u32::MAX;
+        let whole = renderer.render(&compiler, &frame, &view, 6).unwrap();
+        visible += u32::from(whole.pixels.iter().any(|p| p[3] > 0.0));
+        for tile_size in [1, 13, 32] {
+            renderer.tile_size = tile_size;
+            let tiled = renderer.render(&compiler, &frame, &view, 6).unwrap();
+            assert!(tiled == whole, "seed {seed}, tile size {tile_size}");
+        }
+        let mut picture = renderer.start(&compiler, &frame, &view).unwrap();
+        for samples in [1, 2, 3] {
+            renderer.add_samples(&mut picture, samples).unwrap();
+        }
+        assert_eq!(picture.samples(), 6);
+        assert!(renderer.read(&picture).unwrap() == whole, "seed {seed}, several passes");
+    }
+    assert!(visible >= 25, "only {visible} scenes drew anything");
+}
+
+#[test]
+fn geometry_is_kept_between_frames_and_images() {
+    let mut renderer = Renderer::new().unwrap();
+    let view = View { origin: [0.0; 2], pixel_size: 1.0, size: [60, 60] };
+    let mut compiler = Compiler::new(Registry::builtin());
+    let mut e = editor();
+    let mut picture = None;
+    let mut frames = vec![];
+    for i in 0..5 {
+        square(&mut e, [10.0 * i as f32, 0.0], 10.0, [i as f32, 0.0, 0.0, 1.0]);
+        let frame = compiler.compile(e.scene(), &BTreeMap::new(), 0);
+        let next = match picture.take() {
+            None => renderer.start(&compiler, &frame, &view),
+            Some(old) => renderer.restart(&compiler, &frame, &view, old),
+        };
+        let mut next = next.unwrap();
+        renderer.refine(&mut next, 2, Default::default()).unwrap();
+        assert_eq!(next.samples(), 1, "always one, but no more when out of time");
+        frames.push((frame, renderer.read(&next).unwrap()));
+        picture = Some(next);
+    }
+    for (i, (frame, image)) in frames.iter().enumerate() {
+        for x in 0..6 {
+            let expected = if x <= i { [x as f32, 0.0, 0.0, 1.0] } else { [0.0; 4] };
+            assert_eq!(at(image, 10 * x as u32 + 5, 5), expected);
+        }
+        // Earlier frames can still be drawn.
+        assert!(renderer.render(&compiler, frame, &view, 1).unwrap() == *image);
+    }
+    let other = Compiler::new(Registry::builtin());
+    assert!(renderer.start(&other, &frames[0].0, &view).is_err());
+}
+
+struct Plugin(&'static str);
+impl NodeType for Plugin {
+    fn id(&self) -> &str {
+        "acme.test"
+    }
+    fn role(&self) -> Role {
+        Role::Source
+    }
+    fn params(&self) -> &[(&str, GpuType)] {
+        &[]
+    }
+    fn evaluate(&self, _: &Eval) -> Vec<GpuValue> {
+        vec![]
+    }
+    fn kernel(&self) -> &str {
+        self.0
+    }
+}
+fn with_plugin(kernel: &'static str) -> (Compiler, Frame) {
+    let mut registry = Registry::builtin();
+    registry.add(Box::new(Plugin(kernel))).unwrap();
+    let mut e = editor();
+    modifier(&mut e, None, "acme.test", &[]);
+    compile(&e, registry)
+}
+
+#[test]
+fn a_plugin_without_an_area_is_drawn_everywhere() {
+    let (compiler, frame) = with_plugin("fn sample(p: vec2f, ctx: Ctx) -> vec4f { return vec4f(0.0, 0.0, 1.0, 1.0); }");
+    let view = View { origin: [-1e6; 2], pixel_size: 1.0, size: [70, 70] };
+    let image = Renderer::new().unwrap().render(&compiler, &frame, &view, 1).unwrap();
+    assert_eq!(image.pixels, [[0.0, 0.0, 1.0, 1.0]; 4900]);
+}
+
+#[test]
+fn a_broken_plugin_shader_is_an_error_and_the_renderer_still_works() {
+    let mut renderer = Renderer::new().unwrap();
+    let view = View { origin: [0.0; 2], pixel_size: 1.0, size: [8, 8] };
+    let (compiler, frame) = with_plugin("fn sample(p: vec2f, ctx: Ctx) -> vec4f { return missing(p); }");
+    let error = renderer.render(&compiler, &frame, &view, 1).unwrap_err();
+    println!("{error}");
+    assert!(error.to_string().contains("return missing(p)"), "{error}");
+    let (compiler, frame) = compile(&editor(), Registry::builtin());
+    renderer.render(&compiler, &frame, &view, 1).unwrap();
+}
+
+/// Tools draw on what is seen, so the shader must agree with how points map.
+#[test]
+fn deformers_draw_what_their_mapping_says() {
+    let mut renderer = Renderer::new().unwrap();
+    let curve = vec![40.0, 100.0, 20.0, 0.0, 100.0, 100.0, 20.0, 0.0, 160.0, 100.0, 20.0, 0.0];
+    // A grid of 137 by 137 points that are 200 / 128 apart, four of them past
+    // each edge of the page.
+    let warp = (0..137 * 137).flat_map(|i| {
+        let [x, y] = [i % 137, i / 137].map(|n| (n as f32 - 4.0) * 200.0 / 128.0);
+        [14.0 * (y / 30.0).sin(), 10.0 * (x / 25.0).cos()]
+    });
+    let deformers = [
+        ("core.displace", vec![("width", vec![200.0]), ("height", vec![200.0]), ("amount", vec![80.0]), ("warp", warp.collect())]),
+        ("core.curve", vec![("curve", curve), ("x1", vec![10.0]), ("y1", vec![-35.0]), ("x2", vec![-20.0]), ("y2", vec![30.0]), ("hy2", vec![25.0])]),
+        ("core.mesh", vec![("frame", vec![30.0, 30.0, 170.0, 170.0]), ("x1_1", vec![25.0]), ("y1_1", vec![-15.0]), ("x3_3", vec![-30.0]), ("y2_0", vec![18.0])]),
+    ];
+    for (kind, params) in deformers {
+        let mut e = editor();
+        let drawing = square(&mut e, [60.0, 60.0], 80.0, [1.0; 4]);
+        modifier_with(&mut e, Some(&drawing), kind, &params);
+        let (compiler, frame) = compile(&e, Registry::builtin());
+        let view = View { origin: [0.0; 2], pixel_size: 1.0, size: [200, 200] };
+        let image = renderer.render(&compiler, &frame, &view, 4).unwrap();
+        let route = compiler.route(e.scene(), &drawing, 0).unwrap();
+        let inside = |x: f32, y: f32| {
+            let q = compiler.to_drawing(&route, [x, y]).unwrap();
+            q.iter().all(|n| (60.0..140.0).contains(n))
+        };
+        let (mut checked, mut moved) = (0, 0);
+        for y in 1..199 {
+            for x in 1..199 {
+                // Leave out pixels at an edge.
+                let near = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (0.5, 0.5)].map(|(a, b)| inside(x as f32 + a, y as f32 + b));
+                if near.iter().all(|n| *n == near[0]) {
+                    assert_eq!(at(&image, x, y)[3], f32::from(u8::from(near[0])), "{kind} at {x}, {y}");
+                    checked += 1;
+                    moved += u32::from(near[0] != ((60..140).contains(&x) && (60..140).contains(&y)));
+                }
+            }
+        }
+        assert!(checked > 38000 && moved > 500, "{kind}: {checked} {moved}");
+    }
+}
+
+#[test]
+fn a_blur_keeps_the_amount_of_color_and_a_boil_changes_over_time() {
+    let mut renderer = Renderer::new().unwrap();
+    let view = View { origin: [0.0; 2], pixel_size: 1.0, size: [120, 120] };
+    let total = |image: &Image| image.pixels.iter().map(|p| f64::from(p[3])).sum::<f64>();
+    let mut e = editor();
+    let drawing = square(&mut e, [40.0, 40.0], 40.0, [1.0; 4]);
+    modifier_with(&mut e, Some(&drawing), "core.blur", &[("radius", vec![12.0])]);
+    let (compiler, frame) = compile(&e, Registry::builtin());
+    let image = renderer.render(&compiler, &frame, &view, 64).unwrap();
+    assert!((total(&image) - 1600.0).abs() < 16.0, "{}", total(&image));
+    // Half as strong at the edge, and the same on both sides.
+    let (inner, edge, outer) = (at(&image, 60, 60)[3], (at(&image, 40, 60)[3] + at(&image, 39, 60)[3]) / 2.0, at(&image, 20, 60)[3]);
+    assert!(inner > 0.99 && (edge - 0.5).abs() < 0.05 && outer < 0.01, "{inner} {edge} {outer}");
+
+    let mut e = Editor::new(Scene::new("Test", 12));
+    let drawing = square(&mut e, [40.0, 40.0], 40.0, [1.0; 4]);
+    let boil = modifier_with(&mut e, Some(&drawing), "core.boil", &[("amount", vec![6.0]), ("size", vec![20.0])]);
+    for layer in [&drawing, &boil] {
+        let block = e.scene().layers[layer].blocks[0].clone();
+        act(&mut e, |s| cmd::resize_block(s, &block, 12));
+    }
+    let mut compiler = Compiler::new(Registry::builtin());
+    let images: Vec<Image> = (0..10)
+        .map(|f| {
+            let frame = compiler.compile(e.scene(), &BTreeMap::new(), f);
+            renderer.render(&compiler, &frame, &view, 4).unwrap()
+        })
+        .collect();
+    // New every two frames, and the first version comes back after four.
+    assert!(images[0] == images[1] && images[1] != images[2] && images[2] != images[4] && images[8] == images[0]);
+}
+
+/// A window keeps drawing with the old shader while a new one is built.
+#[test]
+fn shaders_can_be_built_while_something_else_is_drawn() {
+    let mut renderer = Renderer::new().unwrap();
+    let view = View { origin: [0.0; 2], pixel_size: 1.0, size: [64, 64] };
+    let mut e = editor();
+    let drawing = square(&mut e, [10.0, 10.0], 30.0, [1.0; 4]);
+    let (mut compiler, before) = compile(&e, Registry::builtin());
+    let image = renderer.render(&compiler, &before, &view, 2).unwrap();
+    assert!(renderer.prepare(&before, || panic!("already built")));
+
+    modifier_with(&mut e, Some(&drawing), "core.blur", &[]);
+    compiler.prepare(e.scene());
+    let after = compiler.compile(e.scene(), &BTreeMap::new(), 0);
+    assert_ne!(before.shader, after.shader);
+    let (send, done) = std::sync::mpsc::channel();
+    assert!(!renderer.prepare(&after, move || send.send(()).unwrap()));
+    // The old frame still draws, and asking again doesn't start another one.
+    assert!(renderer.render(&compiler, &before, &view, 2).unwrap() == image);
+    renderer.prepare(&after, || panic!("built twice"));
+    done.recv().unwrap();
+    assert!(renderer.prepare(&after, || panic!("built twice")));
+    renderer.render(&compiler, &after, &view, 2).unwrap();
+    // Going back needs no new shader either.
+    assert!(renderer.prepare(&before, || panic!("built twice")));
+}
+
+#[test]
+fn a_pencil_stroke_has_one_width_and_its_opacity_changes_along_the_way() {
+    let mut e = editor();
+    let layer = square(&mut e, [200.0, 0.0], 1.0, [0.0, 0.0, 0.0, 1.0]);
+    act(&mut e, |s| cmd::add_part_to_layer(s, &layer, &Node::new("core.sketch")));
+    let cel = e.scene().cel_at(&layer, 0).unwrap().clone();
+    // With handles at a third of the way, the opacity changes evenly.
+    let point = |x: f32, before: f32, after: f32, opacity| {
+        StrokePoint { path: PathPoint { position: [x, 20.0], handle_in: [before / 3.0, 0.0], handle_out: [after / 3.0, 0.0] }, width: opacity }
+    };
+    // It goes right, and then back over itself.
+    let points = vec![point(10.0, 0.0, 100.0, 0.0), point(110.0, -100.0, -50.0, 1.0), point(60.0, 50.0, 0.0, 0.2)];
+    let stroke = Stroke { id: Id::new("s"), color: color([1.0, 0.0, 0.0, 1.0]), points, pencil: Some(10.0), extra: vec![] };
+    act(&mut e, |s| cmd::edit_art(s, &cel, "", |a| a.sketches.push(stroke)));
+    let mut compiler = Compiler::new(Registry::builtin());
+    compiler.set_editing(BTreeMap::new());
+    let frame = compiler.compile(e.scene(), &BTreeMap::new(), 0);
+    assert_eq!(frame.problems, []);
+    let view = View { origin: [0.0; 2], pixel_size: 1.0, size: [130, 40] };
+    let mut renderer = Renderer::new().unwrap();
+    let image = renderer.render(&compiler, &frame, &view, 16).unwrap();
+    let alpha = |x, y| at(&image, x, y)[3];
+    assert!((alpha(29, 20) - 0.2).abs() < 0.01 && (alpha(49, 17) - 0.4).abs() < 0.01, "{} {}", alpha(29, 20), alpha(49, 17));
+    // Passing twice isn't darker than the darker pass.
+    assert!((alpha(99, 20) - 0.9).abs() < 0.01, "{}", alpha(99, 20));
+    // As wide where it is faint, with round ends.
+    assert_eq!([13, 14, 16, 23, 26].map(|y| alpha(39, y) > 0.0), [false, false, true, true, false]);
+    assert!(alpha(113, 20) > 0.9 && alpha(116, 20) == 0.0);
+}
+
+#[test]
+fn ghosts_take_the_color_of_the_onion_skin() {
+    let mut e = Editor::new(Scene::new("Test", 4));
+    let layer = square(&mut e, [0.0, 0.0], 10.0, [0.0, 0.0, 0.0, 1.0]);
+    let contour = |x: f32| [[x, 0.0], [x + 10.0, 0.0], [x + 10.0, 10.0], [x, 10.0]].map(|position| PathPoint { position, ..Default::default() }).to_vec();
+    let cel = add(&mut e, |s| cmd::cel_for_stroke(s, &layer, 1, true));
+    let fill = |x, c| Fill { id: Id::new("f"), color: color(c), contours: vec![contour(x)], extra: vec![] };
+    act(&mut e, |s| cmd::edit_art(s, &cel, "", |a| a.fills = vec![fill(20.0, [0.0, 0.0, 0.0, 1.0]), fill(40.0, [1.0; 4])]));
+    let mut compiler = Compiler::new(Registry::builtin());
+    compiler.set_onion(Some(Onion { ghosts: vec![Ghost { frame: 1, tint: [1.0, 0.0, 0.0, 0.6] }], only: None }));
+    let frame = compiler.compile(e.scene(), &BTreeMap::new(), 0);
+    let view = View { origin: [0.0; 2], pixel_size: 1.0, size: [60, 10] };
+    let image = Renderer::new().unwrap().render(&compiler, &frame, &view, 4).unwrap();
+    let near = |x, wanted: [f32; 4]| {
+        let found = at(&image, x, 5);
+        assert!(found.iter().zip(wanted).all(|(a, b)| (a - b).abs() < 0.01), "{found:?} at {x}, not {wanted:?}");
+    };
+    near(5, [0.0, 0.0, 0.0, 1.0]);
+    // Black turns red. White stays light.
+    near(25, [0.6, 0.0, 0.0, 0.6]);
+    near(45, [0.6, 0.48, 0.48, 0.6]);
+}
+
+/// One pixel in the middle of a square, seen through a node with some settings.
+fn through(renderer: &mut Renderer, kind: &str, params: &[(&str, Vec<f32>)], rgba: [f32; 4]) -> [f32; 4] {
+    let mut e = editor();
+    let drawing = square(&mut e, [0.0, 0.0], 400.0, rgba);
+    let page = [("x", vec![200.0]), ("y", vec![200.0])];
+    modifier_with(&mut e, Some(&drawing), kind, &[&page, params].concat());
+    let (compiler, frame) = compile(&e, Registry::builtin());
+    let image = renderer.render(&compiler, &frame, &View { origin: [190.0; 2], pixel_size: 1.0, size: [16, 16] }, 32).unwrap();
+    assert!(image.pixels.iter().flatten().all(|n| n.is_finite()), "{kind}");
+    at(&image, 10, 10)
+}
+fn near(a: [f32; 4], b: [f32; 4], by: f32) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() < by)
+}
+
+#[test]
+fn color_nodes_do_nothing_at_first_and_then_what_they_say() {
+    let mut r = Renderer::new().unwrap();
+    let see_through = [0.3, 0.1, 0.05, 0.5];
+    for kind in ["brightnessContrast", "hueSaturation", "exposure", "levels", "colorBalance", "temperature", "colorScale", "cutter", "blend"] {
+        let got = through(&mut r, &format!("core.{kind}"), &[], [0.6, 0.2, 0.1, 0.5]);
+        assert!(near(got, see_through, 0.005), "{kind}: {got:?}");
+    }
+    let orange = [0.8, 0.3, 0.05, 1.0];
+    let mut check = |kind: &str, params: &[(&str, f32)], from: [f32; 4], to: [f32; 4]| {
+        let params: Vec<(&str, Vec<f32>)> = params.iter().map(|(n, v)| (*n, vec![*v])).collect();
+        let got = through(&mut r, &format!("core.{kind}"), &params, from);
+        assert!(near(got, to, 0.02), "{kind}: {got:?} instead of {to:?}");
+    };
+    check("invert", &[], [1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 1.0, 1.0]);
+    let light = 0.8 * 0.2126 + 0.3 * 0.7152 + 0.05 * 0.0722;
+    check("grayscale", &[], orange, [light, light, light, 1.0]);
+    check("hueSaturation", &[("hue", 120.0)], [1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]);
+    check("hueSaturation", &[("lightness", 100.0)], orange, [1.0; 4]);
+    check("exposure", &[("exposure", 1.0)], [0.2, 0.1, 0.05, 1.0], [0.4, 0.2, 0.1, 1.0]);
+    check("brightnessContrast", &[("brightness", 100.0)], orange, [1.0; 4]);
+    check("levels", &[("highest", 0.0)], orange, [0.0, 0.0, 0.0, 1.0]);
+    check("posterize", &[("steps", 2.0)], [0.6, 0.1, 0.05, 1.0], [1.0, 0.0, 0.0, 1.0]);
+    check("threshold", &[("level", 90.0)], orange, [0.0, 0.0, 0.0, 1.0]);
+    check("colorOverride", &[], [0.8, 0.3, 0.05, 0.5], [0.0, 0.0, 0.0, 0.5]);
+    check("colorScale", &[("red", 50.0), ("alpha", 50.0)], [1.0; 4], [0.25, 0.5, 0.5, 0.5]);
+    check("colorKey", &[], [0.02, 0.6, 0.05, 1.0], [0.0; 4]);
+    check("colorKey", &[], orange, orange);
+    check("replaceColor", &[], [0.8, 0.05, 0.05, 1.0], [0.05, 0.2, 0.8, 1.0]);
+    // In the middle of something large, looking around changes nothing.
+    for kind in ["blur", "directionalBlur", "zoomBlur", "spinBlur", "sharpen", "pixelate", "chromaticAberration", "vignette", "outline", "shadow"] {
+        check(kind, &[], orange, orange);
+    }
+    check("tone", &[("amount", 100.0)], [1.0; 4], [0.12, 0.08, 0.3, 1.0]);
+}
+
+/// Every type of node that draws, so that none has a mistake in its shader.
+#[test]
+fn every_node_can_be_drawn() {
+    let mut r = Renderer::new().unwrap();
+    let registry = Registry::builtin();
+    let kinds: Vec<String> = registry.types().filter(|t| matches!(t.role(), Role::PerLayer | Role::Flatten)).map(|t| t.id().to_string()).collect();
+    assert!(kinds.len() > 35);
+    for kind in kinds {
+        let got = through(&mut r, &kind, &[], [0.6, 0.2, 0.1, 1.0]);
+        assert!(got[3] > 0.5, "{kind}: {got:?}");
+    }
+}
+
+#[test]
+fn a_cutter_uses_another_picture_as_its_matte() {
+    let mut r = Renderer::new().unwrap();
+    let view = View { origin: [0.0; 2], pixel_size: 1.0, size: [100, 100] };
+    let mut e = editor();
+    let shape = square(&mut e, [50.0, 0.0], 60.0, [0.0, 0.0, 1.0, 1.0]);
+    let drawing = square(&mut e, [10.0, 10.0], 80.0, [1.0, 0.0, 0.0, 1.0]);
+    let cutter = modifier(&mut e, Some(&drawing), "core.cutter", &[]);
+    act(&mut e, |s| cmd::connect_value(s, &shape, IMAGE, &cutter, MATTE));
+    let node = e.scene().blocks[&e.scene().layers[&cutter].blocks[0]].places.clone();
+    let mut draw = |e: &Editor| {
+        let (compiler, frame) = compile(e, Registry::builtin());
+        // Drawing on the matte still works, although it only shows as a hole.
+        let route = compiler.route(e.scene(), &shape, 0).unwrap();
+        assert_eq!(compiler.to_drawing(&route, [55.0, 20.0]).unwrap(), [55.0, 20.0]);
+        let image = r.render(&compiler, &frame, &view, 1).unwrap();
+        [[20, 20], [70, 20], [70, 80], [95, 5]].map(|[x, y]| at(&image, x, y))
+    };
+    let (red, none) = ([1.0, 0.0, 0.0, 1.0], [0.0; 4]);
+    // The matte itself is no longer in the picture.
+    assert_eq!(draw(&e), [red, none, red, none]);
+    act(&mut e, |s| cmd::set_param(s, &node, "keep", Value::text("Inside")));
+    assert_eq!(draw(&e), [none, red, none, none]);
+    // It is back when the wire is gone.
+    let wire = e.scene().wires.iter().find(|w| w.1.socket == MATTE).unwrap().0.clone();
+    act(&mut e, |s| cmd::disconnect(s, &wire));
+    assert_eq!(draw(&e)[3], [0.0, 0.0, 1.0, 1.0]);
+}

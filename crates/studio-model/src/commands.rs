@@ -1,0 +1,467 @@
+//! Transactions behind common animator actions. Each function reads a scene and
+//! returns a change to pass to [`Editor::apply`](crate::Editor::apply).
+
+use crate::edit::{Edit, Transaction};
+use crate::record::*;
+use crate::scene::Scene;
+use crate::Id;
+use std::fmt;
+
+mod graph;
+mod parts;
+mod place;
+mod presets;
+mod sound;
+mod timeline;
+pub use graph::*;
+pub use parts::*;
+pub use place::*;
+pub use sound::*;
+pub use presets::*;
+pub use timeline::*;
+
+use std::sync::Arc;
+
+/// Why an action can't be done. The text is suitable for showing to the user.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Refused {
+    NoBlock,
+    NotADrawing,
+    MissingArt,
+    CelExists,
+    NotFound(Id),
+    TooShort,
+    NotHere,
+    AlreadyConnected,
+    /// A block is in the way.
+    Overlap,
+    /// Drawings and effects on one layer.
+    Mixed,
+    /// A peg's name is taken, or empty.
+    BadPegName,
+    NoPreset,
+    Loop,
+    /// Another node picks the drawing for this frame, and the one with this name
+    /// doesn't exist yet.
+    NotDrawn(String),
+    /// Another node picks the drawings, so they can't be placed by hand.
+    Timed,
+    /// An animated setting, on a frame where its node isn't active.
+    NotActive,
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refused::NoBlock => write!(f, "There is no drawing on this frame. Press N to start one"),
+            Refused::NotADrawing => write!(f, "This block is not a drawing"),
+            Refused::MissingArt => write!(f, "This drawing's file is missing or unreadable"),
+            Refused::NotDrawn(name) => write!(f, "The drawing \"{name}\" doesn't exist yet. Press N to make it"),
+            Refused::Timed => write!(f, "Something in the graph picks the drawings here. Disconnect its Timing to place them by hand"),
+            Refused::CelExists => write!(f, "This frame already starts a new drawing"),
+            Refused::NotFound(id) => write!(f, "{id} does not exist"),
+            Refused::NotHere => write!(f, "This can't be done here"),
+            Refused::AlreadyConnected => write!(f, "These are already connected"),
+            Refused::Overlap => write!(f, "There is already something on these frames"),
+            Refused::Mixed => write!(f, "A layer holds either drawings or effects, not both"),
+            Refused::NotActive => write!(f, "This setting is animated, and its effect isn't on this frame"),
+            Refused::BadPegName => write!(f, "A peg needs a name that no other peg on its drawing has"),
+            Refused::Loop => write!(f, "That would make a loop"),
+            Refused::NoPreset => write!(f, "This can't be used as a preset"),
+            Refused::TooShort => write!(f, "A block must be at least one frame long"),
+        }
+    }
+}
+impl std::error::Error for Refused {}
+
+type Result<T> = std::result::Result<T, Refused>;
+
+/// The type of the node that puts several images on top of each other.
+pub const COMPOSITE: &str = "core.composite";
+
+/// Edits a working copy of the scene and collects the changes.
+struct Builder {
+    scene: Scene,
+    edits: Vec<Edit>,
+}
+
+impl Builder {
+    fn new(scene: &Scene) -> Builder {
+        Builder { scene: scene.clone(), edits: vec![] }
+    }
+    fn push(&mut self, edit: Edit) {
+        self.scene.apply(edit.clone());
+        self.edits.push(edit);
+    }
+    fn done(self, label: &str) -> Transaction {
+        Transaction::new(label, self.edits)
+    }
+
+    fn wire(&mut self, from: &Id, to: &Id, socket: &str, automatic: bool) {
+        self.wire_output(from, IMAGE, to, socket, automatic);
+    }
+
+    fn wire_output(&mut self, from: &Id, output: &str, to: &Id, socket: &str, automatic: bool) {
+        let wire = Wire { from: from.clone(), to: to.clone(), output: output.into(), socket: socket.into(), automatic, extra: vec![] };
+        self.push(Edit::Wire(Id::new("w"), Some(Arc::new(wire))));
+    }
+
+    /// Adds a row at the front of a group and wires it to the group's composite.
+    fn add_row(&mut self, parent: &Id, row: &Id) -> Result<()> {
+        let mut group = get(&self.scene.groups, parent)?;
+        group.rows.insert(0, row.clone());
+        self.push(Edit::Group(parent.clone(), Some(Arc::new(group))));
+        let composite = match self.composite(parent) {
+            Some(id) => id,
+            None => self.add_composite(parent, false)?,
+        };
+        self.wire(row, &composite, IMAGE, true);
+        Ok(())
+    }
+
+    /// Adds a drawing block one frame long. Returns the block.
+    fn add_drawing(&mut self, layer_id: &Id, frame: i32) -> Result<Id> {
+        let mut layer = get(&self.scene.layers, layer_id)?;
+        let name = next_name(&layer.name, self.scene.groups.values().map(|g| g.name.as_str()));
+
+        let preset = drawing_preset(&self.scene, layer.preset.as_ref());
+        let group_id = self.use_preset(&preset, &name, frame)?;
+        for kind in &layer.parts {
+            self.add_part(&group_id, Node::new(kind))?;
+        }
+
+        let block_id = Id::new("b");
+        self.push(Edit::Block(block_id.clone(), Some(Arc::new(Block::new(group_id, frame, 1)))));
+        layer.blocks.push(block_id.clone());
+        self.push(Edit::Layer(layer_id.clone(), Some(Arc::new(layer))));
+        self.add_cel(&block_id, 0)?;
+        Ok(block_id)
+    }
+
+    /// Starts an empty cel at a frame within a block. Returns the cel.
+    fn add_cel(&mut self, block_id: &Id, local: i32) -> Result<Id> {
+        if self.scene.blocks.get(block_id).is_some_and(|b| self.scene.timed_by(&b.places).is_some()) {
+            return Err(Refused::Timed);
+        }
+        let mut block = get(&self.scene.blocks, block_id)?;
+        let at = match block.cels.binary_search_by_key(&local, |(frame, _)| *frame) {
+            Ok(_) => return Err(Refused::CelExists),
+            Err(at) => at,
+        };
+        let drawing_id = self.scene.drawing_of(&block.places).ok_or(Refused::NotADrawing)?.clone();
+        let mut drawing = get(&self.scene.drawings, &drawing_id)?;
+        let base = self.scene.groups.get(&block.places).map_or("cel", |g| &g.name);
+        let used = drawing.cels.iter().filter_map(|c| self.scene.cels.get(c)).map(|c| c.name.as_str());
+        let cel = Cel::new(&next_name(base, used));
+        let cel_id = Id::new("c");
+        self.push(Edit::Cel(cel_id.clone(), Some(Arc::new(cel))));
+        drawing.cels.push(cel_id.clone());
+        self.push(Edit::Drawing(drawing_id, Some(Arc::new(drawing))));
+        block.cels.insert(at, (local, cel_id.clone()));
+        self.push(Edit::Block(block_id.clone(), Some(Arc::new(block))));
+        Ok(cel_id)
+    }
+
+    fn cel_for_stroke(&mut self, layer_id: &Id, frame: i32, auto_create: bool) -> Result<Id> {
+        let scene = self.scene.clone();
+        // A layer of modifiers can't also hold drawings.
+        let layer = get(&scene.layers, layer_id)?;
+        let mut blocks = layer.blocks.iter().filter_map(|b| scene.blocks.get(b));
+        if blocks.any(|b| scene.drawing_of(&b.places).is_none()) {
+            return Err(Refused::NotADrawing);
+        }
+        let Some(active) = scene.active_block(layer_id, frame) else {
+            if !auto_create {
+                return Err(Refused::NoBlock);
+            }
+            let block = self.add_drawing(layer_id, frame)?;
+            return Ok(self.scene.blocks[&block].cels[0].1.clone());
+        };
+        if scene.timed_by(&active.block.places).is_some() {
+            return self.timed_cel(active.block, frame, auto_create);
+        }
+        match active.block.cel_at(active.local) {
+            Some((start, cel)) if !auto_create || start == active.local => Ok(cel.clone()),
+            None if !auto_create => Err(Refused::NotADrawing),
+            _ => self.add_cel(active.block_id, active.local),
+        }
+    }
+
+    /// The cel that another node asks for on a frame. With `create`, one that
+    /// doesn't exist yet is added to the drawing.
+    fn timed_cel(&mut self, block: &Block, frame: i32, create: bool) -> Result<Id> {
+        let scene = self.scene.clone();
+        let name = scene.timed_by(&block.places).and_then(|(_, n)| n.timing(frame)).ok_or(Refused::NotHere)?;
+        if let Some(cel) = scene.cel_named(&block.places, name) {
+            return Ok(cel.clone());
+        }
+        if !create {
+            return Err(Refused::NotDrawn(name.into()));
+        }
+        let drawing_id = scene.drawing_of(&block.places).ok_or(Refused::NotADrawing)?;
+        let mut drawing = get(&scene.drawings, drawing_id)?;
+        let cel = Id::new("c");
+        self.push(Edit::Cel(cel.clone(), Some(Arc::new(Cel::new(name)))));
+        drawing.cels.push(cel.clone());
+        self.push(Edit::Drawing(drawing_id.clone(), Some(Arc::new(drawing))));
+        Ok(cel)
+    }
+
+    fn change_art(&mut self, cel_id: &Id, change: impl FnOnce(&mut Art)) -> Result<()> {
+        let mut cel = get(&self.scene.cels, cel_id)?;
+        change(cel.art.as_mut().ok_or(Refused::MissingArt)?);
+        self.push(Edit::Cel(cel_id.clone(), Some(Arc::new(cel))));
+        Ok(())
+    }
+
+    /// Gives something its automatic wire back if it has no output. That goes to
+    /// its group's composite. An effect without an input has nothing to show.
+    fn restore_automatic(&mut self, from: &Id) {
+        let effect = self.scene.nodes.get(from).is_some_and(|n| n.drawing.is_none());
+        let idle = effect && !self.scene.wires.values().any(|w| w.is_image() && w.to == *from);
+        if idle || self.scene.wires.values().any(|w| w.is_picture() && w.from == *from) {
+            return;
+        }
+        let composite = parent(&self.scene, from).and_then(|p| self.composite(&p));
+        if let Some(composite) = composite.filter(|c| !feeds(&self.scene, c, from)) {
+            self.wire(from, &composite, IMAGE, true);
+        }
+    }
+}
+
+fn get<T: Clone>(table: &crate::scene::Table<T>, id: &Id) -> Result<T> {
+    table.get(id).map(|r| T::clone(r)).ok_or_else(|| Refused::NotFound(id.clone()))
+}
+
+/// `legs` becomes `legs-1`, or one more than the highest number in use.
+fn next_name<'a>(base: &str, used: impl Iterator<Item = &'a str>) -> String {
+    let highest = used
+        .filter_map(|name| name.strip_prefix(base)?.strip_prefix('-')?.parse::<u32>().ok())
+        .max()
+        .unwrap_or(0);
+    format!("{base}-{}", highest.saturating_add(1))
+}
+
+pub fn add_group(scene: &Scene, parent: &Id, name: &str) -> Result<(Transaction, Id)> {
+    let mut b = Builder::new(scene);
+    let id = Id::new("g");
+    b.push(Edit::Group(id.clone(), Some(Arc::new(Group::new(name)))));
+    b.add_composite(&id, false)?;
+    b.add_row(parent, &id)?;
+    Ok((b.done("Add group"), id))
+}
+
+pub fn add_layer(scene: &Scene, parent: &Id, name: &str) -> Result<(Transaction, Id)> {
+    let mut b = Builder::new(scene);
+    let id = Id::new("l");
+    b.push(Edit::Layer(id.clone(), Some(Arc::new(Layer::new(name)))));
+    b.add_row(parent, &id)?;
+    Ok((b.done("Add layer"), id))
+}
+
+/// A new layer with a one-frame drawing on it, as one step. Returns the layer.
+pub fn add_drawing_layer(scene: &Scene, parent: &Id, name: &str, frame: i32) -> Result<(Transaction, Id)> {
+    add_preset_layer(scene, parent, name, frame, None)
+}
+
+/// The same with drawings made from a preset.
+pub fn add_preset_layer(scene: &Scene, parent: &Id, name: &str, frame: i32, preset: Option<&Id>) -> Result<(Transaction, Id)> {
+    let mut b = Builder::new(scene);
+    let id = Id::new("l");
+    let layer = Layer { preset: preset.cloned(), ..Layer::new(name) };
+    b.push(Edit::Layer(id.clone(), Some(Arc::new(layer))));
+    b.add_row(parent, &id)?;
+    b.add_drawing(&id, frame)?;
+    Ok((b.done("Add layer"), id))
+}
+
+/// "Add new drawing": a one-frame block holding a stroke node and a fill node.
+pub fn add_drawing(scene: &Scene, layer: &Id, frame: i32) -> Result<(Transaction, Id)> {
+    let mut b = Builder::new(scene);
+    let block = b.add_drawing(layer, frame)?;
+    Ok((b.done("Add drawing"), block))
+}
+
+/// Adds a block holding a single node, such as a transform.
+pub fn add_node(scene: &Scene, layer_id: &Id, node: Node, start: i32, length: i32) -> Result<(Transaction, Id)> {
+    if length < 1 {
+        return Err(Refused::TooShort);
+    }
+    let mut b = Builder::new(scene);
+    let mut layer = get(&scene.layers, layer_id)?;
+    let node_id = Id::new("n");
+    b.push(Edit::Node(node_id.clone(), Some(Arc::new(node))));
+    let block_id = Id::new("b");
+    b.push(Edit::Block(block_id.clone(), Some(Arc::new(Block::new(node_id, start, length)))));
+    layer.blocks.push(block_id.clone());
+    b.push(Edit::Layer(layer_id.clone(), Some(Arc::new(layer))));
+    Ok((b.done("Add node"), block_id))
+}
+
+/// Moves a row (a layer or group) in front of or behind others, whatever its position.
+pub fn set_depth(scene: &Scene, row: &Id, z: i32) -> Result<Transaction> {
+    let mut b = Builder::new(scene);
+    if let Ok(mut layer) = get(&scene.layers, row) {
+        layer.z = z;
+        b.push(Edit::Layer(row.clone(), Some(Arc::new(layer))));
+    } else {
+        let mut group = get(&scene.groups, row)?;
+        group.z = z;
+        b.push(Edit::Group(row.clone(), Some(Arc::new(group))));
+    }
+    Ok(b.done("Change depth"))
+}
+
+/// Drags the end of a block. A looping block repeats; any other holds its last
+/// cel. Shortening drops cels from this block's list, but never deletes them.
+pub fn resize_block(scene: &Scene, block_id: &Id, length: i32) -> Result<Transaction> {
+    if length < 1 {
+        return Err(Refused::TooShort);
+    }
+    let mut b = Builder::new(scene);
+    let mut block = get(&scene.blocks, block_id)?;
+    let end = block.start.saturating_add(length);
+    let layer = scene.layers.values().find(|l| l.blocks.contains(block_id));
+    let mut others = layer.into_iter().flat_map(|l| &l.blocks).filter(|b| *b != block_id).filter_map(|b| scene.blocks.get(b));
+    if others.any(|o| o.start >= block.end() && o.start < end) {
+        return Err(Refused::Overlap);
+    }
+    block.visible_length = length;
+    if !block.looping {
+        block.content_length = length;
+        block.cels.retain(|(frame, _)| *frame < length);
+    }
+    b.push(Edit::Block(block_id.clone(), Some(Arc::new(block))));
+    Ok(b.done("Resize block"))
+}
+
+/// Turning looping off keeps the visible length and holds the last cel.
+pub fn set_looping(scene: &Scene, block_id: &Id, looping: bool) -> Result<Transaction> {
+    let mut b = Builder::new(scene);
+    let mut block = get(&scene.blocks, block_id)?;
+    block.looping = looping;
+    b.push(Edit::Block(block_id.clone(), Some(Arc::new(block))));
+    Ok(b.done(if looping { "Loop block" } else { "Stop looping block" }))
+}
+
+/// "New cel": starts an empty cel at this frame.
+pub fn new_cel(scene: &Scene, layer: &Id, frame: i32) -> Result<(Transaction, Id)> {
+    let active = scene.active_block(layer, frame).ok_or(Refused::NoBlock)?;
+    let mut b = Builder::new(scene);
+    let cel = b.add_cel(active.block_id, active.local)?;
+    Ok((b.done("New cel"), cel))
+}
+
+/// Draws a stroke. Normally this edits the cel held on the frame. With
+/// `auto_create`, a held frame gets a new cel and an empty layer a new block.
+pub fn draw_stroke(scene: &Scene, layer: &Id, frame: i32, stroke: Stroke, auto_create: bool) -> Result<Transaction> {
+    let mut b = Builder::new(scene);
+    let cel = b.cel_for_stroke(layer, frame, auto_create)?;
+    b.change_art(&cel, |art| art.strokes.push(stroke))?;
+    Ok(b.done("Draw stroke"))
+}
+
+/// Makes the cel that `draw_stroke` would draw on, if it doesn't exist yet.
+/// Used to show a stroke while it is being drawn.
+pub fn cel_for_stroke(scene: &Scene, layer: &Id, frame: i32, auto_create: bool) -> Result<(Transaction, Id)> {
+    let mut b = Builder::new(scene);
+    let cel = b.cel_for_stroke(layer, frame, auto_create)?;
+    if b.scene.cels[&cel].art.is_none() {
+        return Err(Refused::MissingArt);
+    }
+    Ok((b.done("New cel"), cel))
+}
+
+/// Replaces a cel's strokes with what an eraser left of them.
+pub fn erase(scene: &Scene, cel: &Id, left: Vec<Stroke>) -> Result<Transaction> {
+    let mut b = Builder::new(scene);
+    b.change_art(cel, |art| art.strokes = left)?;
+    Ok(b.done("Erase"))
+}
+
+/// Changes the art of a cel.
+pub fn edit_art(scene: &Scene, cel: &Id, label: &str, change: impl FnOnce(&mut Art)) -> Result<Transaction> {
+    let mut b = Builder::new(scene);
+    b.change_art(cel, change)?;
+    Ok(b.done(label))
+}
+
+/// Adds a fill. Filling always edits the cel already on the frame.
+pub fn add_fill(scene: &Scene, layer: &Id, frame: i32, fill: Fill) -> Result<Transaction> {
+    let active = scene.active_block(layer, frame).ok_or(Refused::NoBlock)?;
+    let cel = scene.cel_of(active.block, active.local, frame).ok_or(Refused::NotADrawing)?;
+    let mut b = Builder::new(scene);
+    b.change_art(cel, |art| art.fills.push(fill))?;
+    Ok(b.done("Fill"))
+}
+
+/// Copies a block. The copy uses the same nodes and cels, with its own timing.
+pub fn copy_block(scene: &Scene, block_id: &Id, to_layer: &Id, start: i32) -> Result<(Transaction, Id)> {
+    let mut b = Builder::new(scene);
+    let mut block = get(&scene.blocks, block_id)?;
+    block.start = start;
+    let id = Id::new("b");
+    b.push(Edit::Block(id.clone(), Some(Arc::new(block))));
+    let mut layer = get(&scene.layers, to_layer)?;
+    layer.blocks.push(id.clone());
+    b.push(Edit::Layer(to_layer.clone(), Some(Arc::new(layer))));
+    Ok((b.done("Copy block"), id))
+}
+
+/// Removes a block. Its nodes and cels stay, since other blocks may use them.
+pub fn remove_block(scene: &Scene, block_id: &Id) -> Result<Transaction> {
+    remove_blocks(scene, std::slice::from_ref(block_id))
+}
+
+/// Hands a value from one thing to an input or a setting of another. The picture
+/// that `from` makes goes where it went before.
+pub fn connect_value(scene: &Scene, from: &Id, output: &str, to: &Id, socket: &str) -> Result<Transaction> {
+    if feeds(scene, to, from) {
+        return Err(Refused::Loop);
+    }
+    let mut b = Builder::new(scene);
+    let before = b.unwire(|w| w.to == *to && w.socket == socket);
+    // What only cuts or lights something else shouldn't also show by itself.
+    if socket == MATTE {
+        b.unwire(|w| w.is_image() && w.from == *from && w.automatic);
+    }
+    b.wire_output(from, output, to, socket, false);
+    before.iter().filter(|w| w.is_picture()).for_each(|w| b.restore_automatic(&w.from));
+    Ok(b.done("Connect"))
+}
+
+/// Wires two things together, replacing the source's automatic wire. Something
+/// that had no use yet takes over the place of its new input. Only composites
+/// take several wires. Elsewhere this replaces the one before, whose source
+/// goes back to the group's composite.
+pub fn connect(scene: &Scene, from: &Id, to: &Id, socket: &str) -> Transaction {
+    let mut b = Builder::new(scene);
+    let places = b.unwire(|w| w.is_image() && w.from == *from && w.automatic);
+    let is_output = scene.groups.contains_key(to);
+    let replaced = b.unwire(|w| w.to == *to && w.socket == socket && !takes_several(scene, to));
+    if !is_output && !scene.wires.values().any(|w| w.is_image() && (w.to == *to || w.from == *to && !w.automatic)) {
+        b.unwire(|w| w.is_image() && w.from == *to);
+    }
+    b.wire(from, to, socket, false);
+    if !is_output && !b.scene.wires.values().any(|w| w.is_image() && w.from == *to) {
+        for place in places.iter().filter(|p| p.to != *to && !feeds(&b.scene, &p.to, to)).collect::<Vec<_>>() {
+            b.wire_once(to, &place.to, &place.socket, true);
+        }
+        b.restore_automatic(to);
+    }
+    // What the output showed was replaced on purpose, so that isn't put back.
+    replaced.iter().filter(|_| !is_output).for_each(|w| b.restore_automatic(&w.from));
+    b.done("Connect")
+}
+
+/// Removes a wire. A row left with no output gets its automatic wire back,
+/// unless that is the one being removed. Then it leaves the picture.
+pub fn disconnect(scene: &Scene, wire_id: &Id) -> Result<Transaction> {
+    let mut b = Builder::new(scene);
+    let wire = get(&scene.wires, wire_id)?;
+    b.push(Edit::Wire(wire_id.clone(), None));
+    if !wire.automatic && wire.is_picture() {
+        b.restore_automatic(&wire.from);
+    }
+    Ok(b.done("Disconnect"))
+}

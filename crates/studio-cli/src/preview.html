@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Studio preview</title>
+<style>
+  body { margin: 0; padding: 16px; font: 14px system-ui, sans-serif; background: #26262b; color: #eee; }
+  canvas { display: block; width: 100%; max-width: 1280px; background: #fff; }
+  .bar { display: flex; gap: 12px; align-items: center; max-width: 1280px; margin-top: 12px; }
+  input { flex: 1; }
+  #label { min-width: 5em; text-align: right; font-variant-numeric: tabular-nums; }
+  #message { color: #ffb4a8; white-space: pre-wrap; }
+</style>
+<canvas id="view"></canvas>
+<div class="bar">
+  <button id="play">Pause</button>
+  <input id="frame" type="range" min="0" value="0" aria-label="Frame">
+  <span id="label"></span>
+</div>
+<p id="message" role="status"></p>
+<script type="module">
+const data = /*DATA*/null;
+const $ = id => document.getElementById(id);
+const STEP = 4, IDLE_SAMPLES = 64;
+
+async function start() {
+  const adapter = await navigator.gpu?.requestAdapter();
+  if (!adapter) throw new Error('This page needs WebGPU. Try a current version of Chrome or Edge.');
+  const [fullWidth, fullHeight] = data.size;
+  const scale = Math.min(1, 1280 / fullWidth);
+  const width = Math.round(fullWidth * scale), height = Math.round(fullHeight * scale);
+  const device = await adapter.requestDevice();
+  device.addEventListener('uncapturederror', e => { $('message').textContent = e.error.message; });
+
+  const canvas = $('view');
+  canvas.width = width; canvas.height = height;
+  const context = canvas.getContext('webgpu');
+  const format = navigator.gpu.getPreferredCanvasFormat();
+  context.configure({ device, format, alphaMode: 'opaque' });
+
+  const module = device.createShaderModule({ code: data.shader });
+  const errors = (await module.getCompilationInfo()).messages.filter(m => m.type === 'error');
+  if (errors.length) throw new Error(errors.map(m => `Shader line ${m.lineNum}: ${m.message}`).join('\n'));
+  const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'studio_main' } });
+
+  // Shows the average so far over white, converted for an ordinary display.
+  const show = device.createShaderModule({ code: `
+    @group(0) @binding(0) var<storage, read> image: array<vec4f>;
+    @group(0) @binding(1) var<uniform> info: vec4f;
+    @vertex fn corner(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+      return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+    }
+    @fragment fn color(@builtin(position) at: vec4f) -> @location(0) vec4f {
+      let c = image[u32(at.y) * u32(info.x) + u32(at.x)] / info.y;
+      let linear = clamp(c.rgb + (1.0 - c.a), vec3f(0.0), vec3f(1.0));
+      return vec4f(select(1.055 * pow(linear, vec3f(1.0 / 2.4)) - 0.055, linear * 12.92, linear <= vec3f(0.0031308)), 1.0);
+    }` });
+  const showPipeline = await device.createRenderPipelineAsync({ layout: 'auto', vertex: { module: show, entryPoint: 'corner' },
+    fragment: { module: show, entryPoint: 'color', targets: [{ format }] } });
+
+  const { STORAGE, COPY_DST, COPY_SRC, UNIFORM } = GPUBufferUsage;
+  const output = device.createBuffer({ size: width * height * 16, usage: STORAGE | COPY_SRC });
+  const uniform = device.createBuffer({ size: 48, usage: UNIFORM | COPY_DST });
+  const info = device.createBuffer({ size: 16, usage: UNIFORM | COPY_DST });
+  const showGroup = device.createBindGroup({ layout: showPipeline.getBindGroupLayout(0),
+    entries: [output, info].map((buffer, binding) => ({ binding, resource: { buffer } })) });
+
+  // Bindings can't be empty, and the largest item is 32 bytes.
+  const upload = words => {
+    const buffer = device.createBuffer({ size: Math.max(32, words.length * 4), usage: STORAGE | COPY_DST });
+    device.queue.writeBuffer(buffer, 0, new Uint32Array(words));
+    return buffer;
+  };
+  const [curves, grids] = data.geometry.map(upload);
+  const cache = [];
+  const load = n => cache[n] ??= (() => {
+    // One tile that covers the whole image and lists every layer.
+    const layers = data.frames[n][0].length / 3;
+    const tiles = [2, 2 + layers, ...Array(layers).keys()];
+    const buffers = [...data.frames[n].map(upload), curves, upload(tiles), grids];
+    const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0),
+      entries: [uniform, ...buffers, output].map((buffer, binding) => ({ binding, resource: { buffer } })) });
+    return group;
+  })();
+
+  // Adds samples to a frame, starting again when `first` is 0.
+  function draw(n, first, samples) {
+    const group = load(n);
+    const u = new ArrayBuffer(48), f = new Float32Array(u), i = new Uint32Array(u);
+    f[2] = 1 / scale; f[3] = n;
+    i.set([width, height, Math.max(width, height), first, samples], 4);
+    device.queue.writeBuffer(uniform, 0, u);
+    device.queue.writeBuffer(info, 0, new Float32Array([width, first + samples, 0, 0]));
+    const encoder = device.createCommandEncoder();
+    const compute = encoder.beginComputePass();
+    compute.setPipeline(pipeline); compute.setBindGroup(0, group);
+    compute.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8));
+    compute.end();
+    const pass = encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store' }] });
+    pass.setPipeline(showPipeline); pass.setBindGroup(0, showGroup); pass.draw(3);
+    pass.end();
+    device.queue.submit([encoder.finish()]);
+  }
+  window.studio = { device, output, width, height, scale, draw, data };
+
+  document.title = data.name;
+  const slider = $('frame');
+  slider.max = data.frames.length - 1;
+  let playing = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let began = performance.now(), offset = 0, shown = -1, samples = 0;
+  const play = on => {
+    playing = on; offset = Math.max(shown, 0); began = performance.now();
+    $('play').textContent = on ? 'Pause' : 'Play';
+  };
+  $('play').onclick = () => play(!playing);
+  slider.oninput = () => { play(false); offset = +slider.value; };
+  play(playing);
+  (function tick(now) {
+    const elapsed = playing ? Math.floor(Math.max(0, now - began) / 1000 * data.rate) : 0;
+    const n = (offset + elapsed) % data.frames.length;
+    if (n !== shown) samples = 0;
+    if (samples < IDLE_SAMPLES) {
+      draw(n, samples, STEP);
+      samples += STEP;
+    }
+    shown = n;
+    slider.value = n;
+    $('label').textContent = `${n + 1} / ${data.frames.length}`;
+    if (!window.studioStop) requestAnimationFrame(tick);
+  })(performance.now());
+}
+start().catch(e => { $('message').textContent = e.message; window.studioError = e.message; });
+</script>
+</html>

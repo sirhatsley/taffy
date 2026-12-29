@@ -1,0 +1,19 @@
+[package]
+name = "studio-cli"
+description = "Command-line access to Taffy projects."
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "taffy-cli"
+path = "src/main.rs"
+
+[dependencies]
+studio-export = { path = "../studio-export" }
+studio-model = { path = "../studio-model" }
+studio-compiler = { path = "../studio-compiler" }
+studio-render = { path = "../studio-render" }
+studio-sound = { path = "../studio-sound" }

@@ -1,0 +1,245 @@
+# Project Data Model
+
+Status: draft 4, 2026-12-29. Partly implemented in `crates/studio-model`; `PLAN.md` lists what is missing. Companion to `DESIGN.md`, `COMPILER.md` and `TIMELINE.md`.
+
+## 1. Goals
+
+1. **Portable.** A project is an ordinary folder that can be copied, zipped or moved between operating systems.
+2. **Easy to interface with.** Any language that reads JSON can read a project. The format is documented and has published schemas.
+3. **One way to make changes.** The UI, tools, plugins and scripts all use the same model and the same edits.
+4. **Safe.** A crash, a missing plugin or an unknown field never loses work.
+
+## 2. Files
+
+```
+my-film/
+  project.json              name, defaults, scene order, plugins used
+  color-models/
+    <id>.json               named colors, with an optional reference drawing
+    <id>.png                a picture to take colors from
+  presets/
+    <id>.json               one node group preset
+  sounds/                   imported sound files
+  node-groups/
+    <id>/
+      group.json            one shared node group
+      cels/<id>.json        cels for any drawings inside it
+  assets/                   images, audio and other imported files
+  scenes/
+    <id>/
+      scene.json            graph, timeline and settings
+      cels/
+        <id>.json           one cel: strokes, boundary lines and fills
+      pinned/               frozen copies of shared items, if any
+```
+
+- Everything is UTF-8 JSON except imported assets.
+- File names are IDs, so renaming something never moves a file. Names are stored inside the files.
+- Paths are relative, use `/`, and are lowercase, so they behave the same on every system.
+- Previews, compiled shaders and other caches live outside the project and can always be rebuilt.
+- For sharing, a project can be packed into **one zip file** with the same contents.
+
+### Why JSON for artwork
+
+A synthetic drawing with 300 strokes and 3,600 points, each with position, handles and width:
+
+| Format | Size |
+|---|---|
+| JSON | 188 KB |
+| JSON, zipped | 75 KB |
+| Binary, zipped | 86 KB |
+
+One file per cel means a scene can load only the cels it needs and save only those that changed.
+
+## 3. Projects and scenes
+
+| Project | Scene |
+|---|---|
+| Color models | Nodes and wires |
+| Shared node groups, including their drawings and cels | Groups, layers and blocks |
+| Imported assets | Drawings and cels |
+| Default resolution, frame rate and color settings | Overrides of those defaults |
+| Scene order | Length in frames |
+
+- A scene can refer to its project. A project never refers into a scene, and scenes never refer to each other.
+- Because each scene is its own folder, two people can work on different scenes without touching the same files.
+- **Export scene** makes a small standalone project containing the scene and only the shared items it uses.
+
+### Shared items
+
+- **Colors:** strokes, fills and nodes save a color picker and its values, such as a place on a picture or the ID of "Hero / skin". Changing the color model updates every scene. See below.
+- **Presets:** node groups to start from. They are copied when used, not linked. The one with the ID `preset-drawing` replaces the usual drawing.
+- **Node groups:** a scene places a *linked* instance and may override its exposed parameters. Changing the shared group updates every scene that uses it.
+- **Drawings:** scenes share a drawing, such as a walk cycle, by putting it in a shared node group. Editing its cels from any scene changes them everywhere, so the app must make that clear before the edit.
+- **Pinning:** a scene can pin a shared item so later changes don't affect it. Pinning stores a frozen copy in the scene's `pinned/` folder and remembers the original, so it can be unpinned later. A finished scene can pin everything it uses at once, including color models.
+- **Make local** copies a shared item into the scene and breaks the link for good, so it can be edited there.
+- If a shared item is missing, the scene still opens, shows a warning and keeps the reference.
+
+## 4. Records
+
+Inside a scene, everything is a flat table of records. Records refer to each other by ID and are never nested.
+
+| Record | Holds |
+|---|---|
+| Node | Type and version, parameters, keyframes, and `alwaysActive`. Without that, only nodes that aren't on the timeline are active on every frame |
+| Wire | From, to, output and input name, and whether it is automatic. Without an output name it carries the image. Order comes from the timeline rows |
+| Group | Child rows, depth (z), exposed sockets and parameters, looping |
+| Layer | Its blocks, depth (z), the preset for its new drawings, if it isn't the usual one, other `parts` that its drawings have, such as a sketch, `onionSkin: false` if it is left out of the onion skin, and its sounds |
+| Block | Node or node group placed, start, content length, visible length, looping, cel list |
+| Drawing | Its cels. Used by both a stroke node and a fill node |
+| Cel | Name and file |
+
+One cel file holds the strokes, boundary lines, fills and pegs together, so stroke and fill names cannot differ.
+
+### Example: part of `scene.json`
+
+```json
+{
+  "format": "studio.scene",
+  "version": 5,
+  "id": "sc-7k2m",
+  "name": "Hero walks in",
+  "settings": { "length": 48 },
+  "nodes": {
+    "n-stroke1": { "type": "core.stroke", "typeVersion": 1, "drawing": "d-legs1", "params": {} },
+    "n-fill1":   { "type": "core.fill",   "typeVersion": 1, "drawing": "d-legs1", "params": {} },
+    "n-mix1":    { "type": "core.composite", "typeVersion": 1, "params": { "flatten": true } },
+    "n-mix2":    { "type": "core.composite", "typeVersion": 1, "params": {} },
+    "n-mix3":    { "type": "core.composite", "typeVersion": 1, "params": {} }
+  },
+  "wires": {
+    "w-1": { "from": "n-stroke1", "to": "n-mix1", "socket": "image", "automatic": true },
+    "w-2": { "from": "n-fill1", "to": "n-mix1", "socket": "image", "automatic": true },
+    "w-3": { "from": "n-mix1", "to": "g-legs1", "socket": "image", "automatic": true },
+    "w-4": { "from": "l-legs", "to": "n-mix2", "socket": "image", "automatic": true },
+    "w-5": { "from": "n-mix2", "to": "g-char", "socket": "image", "automatic": true },
+    "w-6": { "from": "g-char", "to": "n-mix3", "socket": "image", "automatic": true },
+    "w-7": { "from": "n-mix3", "to": "root", "socket": "image", "automatic": true }
+  },
+  "groups": {
+    "root":    { "name": "Hero walks in", "rows": ["g-char"], "nodes": ["n-mix3"] },
+    "g-char":  { "name": "Character", "rows": ["l-legs"], "nodes": ["n-mix2"] },
+    "g-legs1": { "name": "legs-1", "nodes": ["n-stroke1", "n-fill1", "n-mix1"] }
+  },
+  "layers": {
+    "l-legs": { "name": "legs", "blocks": ["b-1"] }
+  },
+  "blocks": {
+    "b-1": {
+      "places": "g-legs1",
+      "start": 0, "contentLength": 8, "visibleLength": 24, "loop": true,
+      "cels": [[0, "c-1"], [2, "c-2"], [4, "c-3"], [6, "c-4"]]
+    }
+  },
+  "drawings": {
+    "d-legs1": { "cels": ["c-1", "c-2", "c-3", "c-4"] }
+  },
+  "cels": {
+    "c-1": { "name": "legs-1-1" },
+    "c-2": { "name": "legs-1-2" },
+    "c-3": { "name": "legs-1-3" },
+    "c-4": { "name": "legs-1-4" }
+  }
+}
+```
+
+Animated settings are saved in the node under `keyframes`, as `[frame, value]` or `[frame, value, type]`, where the type is `sharp` or `hold`, and smooth if there is none. The value is a number, or a list of numbers that move together. Frames count from the start of the block. An effect can also save other data in `params`, such as the points of a drawn curve:
+
+```json
+"n-bend1": {
+  "type": "core.curve", "typeVersion": 1,
+  "params": { "curve": [400, 500, 133, 0, 800, 500, 133, 0] },
+  "keyframes": { "y1": [[0, 0], [12, -80]] }
+}
+```
+
+A group shows whatever is wired to its own ID, normally a composite node inside it. Version 2 of the format added these nodes, and version 3 gave every input one wire, except a composite's. Version 4 added pegs, color pickers, presets and wires for values. Version 5 added lists in keyframes, and called the type `linear` `sharp`. Older scenes are changed to match when they are opened.
+
+**Timing.** A wire to the input `timing` of a node with a drawing hands the choice of cels to another node. That one saves `timing` in its `params`: a list of `[frame, name]` in frame order, counted from the start of the scene, where each name is that of a cel and stays until the next. The block's own list of cels is kept, but not used. A name without a cel shows nothing, and drawing there makes the cel. A wire to the input `matte` carries a second picture, which only that node uses.
+
+Every scene has a group called `root` that holds its top-level rows. Frames count from 0 in files. The UI can show them from 1.
+
+Nodes, layers and groups can have a `position`, `[x, y]`, which is where they are in the graph view. A group can also have an `outputPosition` for its output. Without them, the graph is arranged automatically.
+
+### Example: a cel
+
+```json
+{
+  "format": "studio.cel",
+  "version": 1,
+  "id": "c-1",
+  "strokes": [
+    { "id": "s-1", "color": { "model": "cm-hero", "color": "line" },
+      "points": [[100.0, 200.0, 0.0, 0.0, 12.5, 4.0, 3.2], [140.0, 210.0, -12.5, -4.0, 0.0, 0.0, 2.1]] }
+  ],
+  "lines": [],
+  "fills": [],
+  "pegs": [{ "name": "hand", "at": [140.0, 210.0] }]
+}
+```
+
+Each stroke point is `x, y, handle in x, y, handle out x, y, width`. Handles are relative to the point.
+
+A sound on a layer has a `file` in the project folder, such as `sounds/steps.wav`, and in frames its `start`, its `length`, and `from`, which is how much of the file is skipped. `volume` is 1 for no change.
+
+A cel can also have `sketches`. Those strokes have a width of their own, `pencil`, and the last number of each point is an opacity from 0 to 1 instead.
+
+The scene's settings can have `rates`, such as `[[0, 2], [24, 3]]`: from frame 0 each picture stays for 2 frames, and from frame 24 for 3.
+
+### Colors
+
+```json
+{ "picker": "core.wheel", "version": 1, "params": { "hue": 20.0, "saturation": 0.6, "lightness": 0.8, "alpha": 1.0 } }
+{ "picker": "core.model", "version": 1, "params": { "image": "model-hero-day", "x": 30.0, "y": 37.0 } }
+{ "picker": "core.named", "version": 1, "params": { "model": "cm-hero", "color": "line" } }
+```
+
+Places on a picture count in pixels from the top left. The two forms from before there were pickers, `model` with `color` and `space` with `rgba`, still work.
+
+A node that uses a peg saves `{ "layer": "l-arm", "peg": "hand" }`.
+
+## 5. Rules for the format
+
+- **IDs** are permanent and unique within a project. They use only lowercase letters, digits and `-`, because they are also file names. Real IDs are random, so items from two projects can be combined without clashes; the examples use short ones for readability.
+- **Frame rates** are fractions, such as `24000/1001`, to avoid audio drift.
+- **Color values** are linear floats that can exceed 1.0, stored with the name of their color space. Color is not multiplied by alpha.
+- **Stable output:** keys are written in a fixed order, so saving an unchanged file produces the same file. This keeps version control useful.
+- **Versions:** every file has a format version. Older files are upgraded when opened. Files from a newer version are refused for now, and could later open read-only.
+- **Unknown data is kept.** Unrecognized fields, and nodes from missing plugins, are written back unchanged.
+
+## 6. Editing and undo
+
+All changes are **transactions**: named lists of small edits that add, change or remove records.
+
+```
+Transaction "Draw stroke"
+    change  cel c-3: add stroke s-91
+```
+
+- The program works out the reverse of each edit, so every tool and plugin gets undo automatically.
+- A transaction is checked before it is applied. One that leaves a broken reference is rejected as a whole.
+- A drag becomes one undo step, not hundreds.
+- The document is an unchanging snapshot that each transaction replaces, sharing unchanged data. Rendering and saving can use a consistent version while the animator keeps drawing.
+- There is one undo history per window, covering scene and project edits in the order they were made.
+
+### Deleting shared things
+
+Blocks can share nodes and cels, so deleting a block removes only the block. Nodes and cels with no remaining users are kept and listed as unused. An explicit "Remove unused" command clears them, and can be undone until the project is closed.
+
+## 7. Saving
+
+- Only changed files are written. Each is written to a temporary file and then renamed, so an interrupted save can't leave half a file.
+- New cel files are written before the `scene.json` that refers to them.
+- A recovery log outside the project records each transaction between saves, so a crash loses almost nothing.
+- If another program changes a file while the project is open, the app offers to reload it and never silently overwrites it.
+
+## 8. Interfaces
+
+| For | Interface |
+|---|---|
+| Rust code and the app itself | A `studio-model` library with no UI or GPU code |
+| Plugins | The same records and transactions, through the plugin API |
+| Other languages | The JSON files and their published schemas |
+| Pipelines and scripts | A command-line tool to inspect, validate, pack and later render |
+
+External tools can edit files directly when the project is closed. The validator checks references and formats.

@@ -1,0 +1,744 @@
+//! The records that make up a scene. Each keeps fields it doesn't know in `extra`.
+
+use crate::Id;
+use crate::keys::{self, Key};
+use std::collections::BTreeMap;
+use crate::json::{self, Fields, Object, Result, Value, err};
+
+/// Reading and writing one kind of record.
+pub trait Record: Sized {
+    fn read(value: Value) -> Result<Self>;
+    fn write(&self) -> Value;
+}
+
+fn object(known: Vec<(&str, Value)>, extra: &Object) -> Value {
+    let mut out: Object = known.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+    out.extend(extra.iter().cloned());
+    Value::Object(out)
+}
+
+fn ids(value: Value) -> Result<Vec<Id>> {
+    json::list(&value, Value::as_id)
+}
+fn write_ids(ids: &[Id]) -> Value {
+    Value::Array(ids.iter().map(Value::id).collect())
+}
+
+/// A node placed in the graph. Its type may belong to a plugin that isn't installed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Node {
+    pub kind: String,
+    pub kind_version: u32,
+    pub drawing: Option<Id>,
+    pub params: Object,
+    /// The settings that are animated, with their keys in frame order. These
+    /// replace the values in `params`.
+    pub keys: BTreeMap<String, Vec<Key>>,
+    /// Where it is in the graph view. `None` until someone arranges it.
+    pub position: Option<[f32; 2]>,
+    /// Whether it works on frames where no block shows it. If that was never
+    /// set, only a node that isn't on the timeline does.
+    pub always_active: Option<bool>,
+    pub extra: Object,
+}
+
+impl Node {
+    pub fn new(kind: &str) -> Node {
+        Node { kind: kind.into(), kind_version: 1, drawing: None, params: vec![], keys: BTreeMap::new(), position: None, always_active: None, extra: vec![] }
+    }
+}
+
+impl Node {
+    /// The value of an animated setting. See [`value_at`](crate::value_at).
+    pub fn animated(&self, setting: &str, time: f32, looped: Option<i32>) -> Option<f32> {
+        keys::value_at(self.keys.get(setting)?, time, looped)
+    }
+
+    /// For a node that is connected to the `timing` of a drawing: the name of the
+    /// cel to show on a frame of the scene. The node saves this as `timing`, a
+    /// list of `[frame, name]` in frame order, where each stays until the next.
+    pub fn timing(&self, frame: i32) -> Option<&str> {
+        timing_at(&self.params, frame)
+    }
+    /// All of them, with the frames that they start on.
+    pub fn timings(&self) -> &[Value] {
+        timings(&self.params)
+    }
+}
+
+fn timings(params: &Object) -> &[Value] {
+    let saved = params.iter().find(|(key, _)| key == TIMING).map(|(_, v)| v);
+    saved.and_then(|v| v.as_array().ok()).unwrap_or_default()
+}
+
+/// The name of the cel to show on a frame, from what a node saved. See
+/// [`Node::timing`].
+pub fn timing_at(params: &Object, frame: i32) -> Option<&str> {
+    let all = timings(params);
+    let after = all.partition_point(|t| timing(t).is_some_and(|(from, _)| from <= frame));
+    Some(timing(all.get(after.checked_sub(1)?)?)?.1)
+}
+
+/// One entry of the timing that a node saved.
+pub fn timing(entry: &Value) -> Option<(i32, &str)> {
+    match entry.as_array().ok()? {
+        [frame, name] => Some((frame.as_int().ok()?, name.as_str().ok()?)),
+        _ => None,
+    }
+}
+
+impl Record for Node {
+    fn read(value: Value) -> Result<Self> {
+        let mut f = Fields::new(value)?;
+        Ok(Node {
+            kind: f.string("type")?,
+            kind_version: f.read("typeVersion", |v| v.as_int())?,
+            drawing: f.read_or("drawing", None, |v| v.as_id().map(Some))?,
+            params: f.read_or("params", vec![], Value::into_object)?,
+            keys: f.read_or("keyframes", BTreeMap::new(), |v| {
+                v.into_object()?.into_iter().map(|(name, keys)| Ok((name, keys::read(keys)?))).collect()
+            })?,
+            position: read_position(&mut f, "position")?,
+            always_active: f.read_or("alwaysActive", None, |v| v.as_bool().map(Some))?,
+            extra: f.rest(),
+        })
+    }
+    fn write(&self) -> Value {
+        let mut known = vec![
+            ("type", Value::text(&self.kind)),
+            ("typeVersion", Value::int(self.kind_version.into())),
+        ];
+        if let Some(d) = &self.drawing {
+            known.push(("drawing", Value::id(d)));
+        }
+        known.push(("params", Value::Object(self.params.clone())));
+        if !self.keys.is_empty() {
+            let keys = self.keys.iter().map(|(name, keys)| (name.clone(), keys::write(keys)));
+            known.push(("keyframes", Value::Object(keys.collect())));
+        }
+        known.extend(self.position.map(|p| ("position", write_numbers(&p))));
+        known.extend(self.always_active.map(|on| ("alwaysActive", Value::Bool(on))));
+        object(known, &self.extra)
+    }
+}
+
+/// A connection between nodes, layers or groups.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wire {
+    pub from: Id,
+    pub to: Id,
+    /// Which output of `from` it carries. The picture is called `image`.
+    pub output: String,
+    /// Which input of `to` it goes to.
+    pub socket: String,
+    /// Added by the program, and removed when `from` is wired somewhere else.
+    pub automatic: bool,
+    pub extra: Object,
+}
+
+/// The name of the input and the output that carry the picture.
+pub const IMAGE: &str = "image";
+/// The name of the input for a second picture, that a node uses without passing
+/// it on, such as the shape to cut something with.
+pub const MATTE: &str = "matte";
+/// The name of the input of a drawing that decides which of its cels shows on
+/// each frame. See [`Node::timing`].
+pub const TIMING: &str = "timing";
+
+impl Wire {
+    /// Whether this is part of the way from a drawing to the picture. Any other
+    /// wire hands a value to something, and leaves the picture alone.
+    pub fn is_image(&self) -> bool {
+        self.socket == IMAGE
+    }
+    /// Whether it carries a picture, also one that is only used on the way.
+    pub fn is_picture(&self) -> bool {
+        self.is_image() || self.socket == MATTE
+    }
+}
+
+impl Record for Wire {
+    fn read(value: Value) -> Result<Self> {
+        let mut f = Fields::new(value)?;
+        Ok(Wire {
+            from: f.read("from", |v| v.as_id())?,
+            to: f.read("to", |v| v.as_id())?,
+            output: f.read_or("output", IMAGE.into(), |v| v.as_str().map(String::from))?,
+            socket: f.string("socket")?,
+            automatic: f.read_or("automatic", false, |v| v.as_bool())?,
+            extra: f.rest(),
+        })
+    }
+    fn write(&self) -> Value {
+        let mut known = vec![("from", Value::id(&self.from))];
+        if self.output != IMAGE {
+            known.push(("output", Value::text(&self.output)));
+        }
+        known.extend([
+            ("to", Value::id(&self.to)),
+            ("socket", Value::text(&self.socket)),
+            ("automatic", Value::Bool(self.automatic)),
+        ]);
+        object(known, &self.extra)
+    }
+}
+
+/// Timeline rows, graph nodes, or both, shown as one item. What it shows is
+/// whatever is wired to its own ID, normally a composite node inside it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Group {
+    pub name: String,
+    /// Groups and layers, front to back.
+    pub rows: Vec<Id>,
+    /// Nodes directly inside the group, front to back.
+    pub nodes: Vec<Id>,
+    /// Added to the depth of everything in the group. Higher is in front.
+    pub z: i32,
+    /// Where it is in the graph view. `None` until someone arranges it.
+    pub position: Option<[f32; 2]>,
+    /// Where the group's output is, when looking inside it.
+    pub output_position: Option<[f32; 2]>,
+    pub extra: Object,
+}
+
+impl Group {
+    pub fn new(name: &str) -> Group {
+        Group { name: name.into(), rows: vec![], nodes: vec![], z: 0, position: None, output_position: None, extra: vec![] }
+    }
+}
+
+impl Record for Group {
+    fn read(value: Value) -> Result<Self> {
+        let mut f = Fields::new(value)?;
+        Ok(Group {
+            name: f.string("name")?,
+            rows: f.read_or("rows", vec![], ids)?,
+            nodes: f.read_or("nodes", vec![], ids)?,
+            z: f.read_or("z", 0, |v| v.as_int())?,
+            position: read_position(&mut f, "position")?,
+            output_position: read_position(&mut f, "outputPosition")?,
+            extra: f.rest(),
+        })
+    }
+    fn write(&self) -> Value {
+        let mut known = vec![
+            ("name", Value::text(&self.name)),
+            ("rows", write_ids(&self.rows)),
+            ("nodes", write_ids(&self.nodes)),
+        ];
+        if self.z != 0 {
+            known.push(("z", Value::int(self.z.into())));
+        }
+        known.extend(self.position.map(|p| ("position", write_numbers(&p))));
+        known.extend(self.output_position.map(|p| ("outputPosition", write_numbers(&p))));
+        object(known, &self.extra)
+    }
+}
+
+/// A timeline row that holds blocks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layer {
+    pub name: String,
+    pub blocks: Vec<Id>,
+    /// Added to the depth of everything on the layer. Higher is in front.
+    pub z: i32,
+    /// Where it is in the graph view. `None` until someone arranges it.
+    pub position: Option<[f32; 2]>,
+    /// The preset that new drawings on this layer are made from, if it isn't
+    /// the usual one.
+    pub preset: Option<Id>,
+    /// Types of nodes that new drawings get besides those, such as a sketch.
+    pub parts: Vec<String>,
+    /// Whether its drawings on other frames can show in the onion skin.
+    pub onion_skin: bool,
+    /// Sounds don't depend on the blocks, so any layer can have them.
+    pub sounds: Vec<Sound>,
+    pub extra: Object,
+}
+
+impl Layer {
+    pub fn new(name: &str) -> Layer {
+        Layer { name: name.into(), blocks: vec![], z: 0, position: None, preset: None, parts: vec![], onion_skin: true, sounds: vec![], extra: vec![] }
+    }
+}
+
+impl Record for Layer {
+    fn read(value: Value) -> Result<Self> {
+        let mut f = Fields::new(value)?;
+        Ok(Layer {
+            name: f.string("name")?,
+            blocks: f.read_or("blocks", vec![], ids)?,
+            z: f.read_or("z", 0, |v| v.as_int())?,
+            position: read_position(&mut f, "position")?,
+            preset: f.read_or("preset", None, |v| v.as_id().map(Some))?,
+            parts: f.read_or("parts", vec![], |v| json::list(&v, |p| p.as_str().map(String::from)))?,
+            onion_skin: f.read_or("onionSkin", true, |v| v.as_bool())?,
+            sounds: f.read_or("sounds", vec![], |v| json::list(&v, |s| Sound::read(s.clone())))?,
+            extra: f.rest(),
+        })
+    }
+    fn write(&self) -> Value {
+        let mut known = vec![("name", Value::text(&self.name)), ("blocks", write_ids(&self.blocks))];
+        known.extend(self.preset.as_ref().map(|p| ("preset", Value::id(p))));
+        if !self.parts.is_empty() {
+            known.push(("parts", Value::Array(self.parts.iter().map(Value::text).collect())));
+        }
+        if !self.onion_skin {
+            known.push(("onionSkin", Value::Bool(false)));
+        }
+        if !self.sounds.is_empty() {
+            known.push(("sounds", Value::Array(self.sounds.iter().map(Record::write).collect())));
+        }
+        if self.z != 0 {
+            known.push(("z", Value::int(self.z.into())));
+        }
+        known.extend(self.position.map(|p| ("position", write_numbers(&p))));
+        object(known, &self.extra)
+    }
+}
+
+/// A node or group placed on a layer for a range of frames.
+/// Part of a sound file on the timeline. Its frames are those of the project's
+/// frame rate.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sound {
+    pub id: Id,
+    pub name: String,
+    /// The file, from the folder of the project, such as `sounds/steps.wav`.
+    pub file: String,
+    pub start: i32,
+    /// How many frames of the file are skipped.
+    pub from: i32,
+    pub length: i32,
+    /// 1 leaves it as it is.
+    pub volume: f32,
+    pub extra: Object,
+}
+
+impl Sound {
+    pub fn new(name: &str, file: &str, start: i32, length: i32) -> Sound {
+        Sound { id: Id::new("a"), name: name.into(), file: file.into(), start, from: 0, length, volume: 1.0, extra: vec![] }
+    }
+    /// One past its last frame.
+    pub fn end(&self) -> i32 {
+        self.start.saturating_add(self.length)
+    }
+}
+
+impl Record for Sound {
+    fn read(value: Value) -> Result<Self> {
+        let mut f = Fields::new(value)?;
+        Ok(Sound {
+            id: f.read("id", |v| v.as_id())?,
+            name: f.string("name")?,
+            file: f.string("file")?,
+            start: f.read("start", |v| v.as_int())?,
+            from: f.read_or("from", 0, |v| v.as_int())?,
+            length: f.read("length", |v| v.as_int())?,
+            volume: f.read_or("volume", 1.0, |v| v.as_float())?,
+            extra: f.rest(),
+        })
+    }
+    fn write(&self) -> Value {
+        let known = vec![
+            ("id", Value::id(&self.id)),
+            ("name", Value::text(&self.name)),
+            ("file", Value::text(&self.file)),
+            ("start", Value::int(self.start.into())),
+            ("from", Value::int(self.from.into())),
+            ("length", Value::int(self.length.into())),
+            ("volume", Value::float(self.volume)),
+        ];
+        object(known, &self.extra)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Block {
+    pub places: Id,
+    pub start: i32,
+    /// Frames before the content repeats or holds.
+    pub content_length: i32,
+    /// Frames shown on the timeline.
+    pub visible_length: i32,
+    pub looping: bool,
+    /// Which cel starts on which frame, counted from the start of the block.
+    pub cels: Vec<(i32, Id)>,
+    pub extra: Object,
+}
+
+impl Block {
+    pub fn new(places: Id, start: i32, length: i32) -> Block {
+        Block {
+            places,
+            start,
+            content_length: length,
+            visible_length: length,
+            looping: false,
+            cels: vec![],
+            extra: vec![],
+        }
+    }
+
+    /// The length of the content, if it repeats.
+    pub fn repeats(&self) -> Option<i32> {
+        self.looping.then_some(self.content_length)
+    }
+
+    /// One past the last frame shown.
+    pub fn end(&self) -> i32 {
+        self.start.saturating_add(self.visible_length)
+    }
+
+    /// Converts a scene frame to a frame within the content, if the block is active.
+    pub fn local_frame(&self, frame: i32) -> Option<i32> {
+        if frame < self.start || frame >= self.end() || self.content_length < 1 {
+            return None;
+        }
+        let local = frame - self.start;
+        Some(if self.looping { local % self.content_length } else { local.min(self.content_length - 1) })
+    }
+
+    /// The cel shown on a frame within the content, and the frame it starts on.
+    pub fn cel_at(&self, local: i32) -> Option<(i32, &Id)> {
+        self.cels.iter().rev().find(|(start, _)| *start <= local).map(|(s, id)| (*s, id))
+    }
+}
+
+impl Record for Block {
+    fn read(value: Value) -> Result<Self> {
+        let mut f = Fields::new(value)?;
+        Ok(Block {
+            places: f.read("places", |v| v.as_id())?,
+            start: f.read("start", |v| v.as_int())?,
+            content_length: f.read("contentLength", |v| v.as_int())?,
+            visible_length: f.read("visibleLength", |v| v.as_int())?,
+            looping: f.read_or("loop", false, |v| v.as_bool())?,
+            cels: f.read_or("cels", vec![], |v| {
+                json::list(&v, |pair| match pair.as_array()? {
+                    [frame, cel] => Ok((frame.as_int()?, cel.as_id()?)),
+                    _ => err("expected [frame, cel]"),
+                })
+            })?,
+            extra: f.rest(),
+        })
+    }
+    fn write(&self) -> Value {
+        let cels = self.cels.iter().map(|(frame, id)| Value::Array(vec![Value::int((*frame).into()), Value::id(id)]));
+        let known = vec![
+            ("places", Value::id(&self.places)),
+            ("start", Value::int(self.start.into())),
+            ("contentLength", Value::int(self.content_length.into())),
+            ("visibleLength", Value::int(self.visible_length.into())),
+            ("loop", Value::Bool(self.looping)),
+            ("cels", Value::Array(cels.collect())),
+        ];
+        object(known, &self.extra)
+    }
+}
+
+/// The set of cels shared by a stroke node and a fill node.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Drawing {
+    pub cels: Vec<Id>,
+    pub extra: Object,
+}
+
+impl Record for Drawing {
+    fn read(value: Value) -> Result<Self> {
+        let mut f = Fields::new(value)?;
+        Ok(Drawing { cels: f.read_or("cels", vec![], ids)?, extra: f.rest() })
+    }
+    fn write(&self) -> Value {
+        object(vec![("cels", write_ids(&self.cels))], &self.extra)
+    }
+}
+
+/// One picture. The name lives in the scene file and the art in its own file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cel {
+    pub name: String,
+    /// `None` when the file is missing or unreadable. Such a cel can't be
+    /// edited, and saving leaves its file alone.
+    pub art: Option<Art>,
+    pub extra: Object,
+}
+
+impl Cel {
+    pub fn new(name: &str) -> Cel {
+        Cel { name: name.into(), art: Some(Art::default()), extra: vec![] }
+    }
+}
+
+/// Reads and writes the scene file's part of a cel. The art is stored separately.
+impl Record for Cel {
+    fn read(value: Value) -> Result<Self> {
+        let mut f = Fields::new(value)?;
+        Ok(Cel { name: f.string("name")?, art: None, extra: f.rest() })
+    }
+    fn write(&self) -> Value {
+        object(vec![("name", Value::text(&self.name))], &self.extra)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Art {
+    pub strokes: Vec<Stroke>,
+    /// Boundary lines used by the fill tool. Never rendered.
+    pub lines: Vec<Stroke>,
+    pub fills: Vec<Fill>,
+    pub pegs: Vec<Peg>,
+    /// Rough strokes that only show while editing.
+    pub sketches: Vec<Stroke>,
+    pub extra: Object,
+}
+
+/// A named point on a drawing, for other things to follow. Drawings on the same
+/// layer use the same name for the same thing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Peg {
+    pub name: String,
+    pub at: [f32; 2],
+    pub extra: Object,
+}
+
+impl Record for Peg {
+    fn read(value: Value) -> Result<Self> {
+        let mut f = Fields::new(value)?;
+        Ok(Peg { name: f.string("name")?, at: f.read("at", |v| numbers(&v))?, extra: f.rest() })
+    }
+    fn write(&self) -> Value {
+        object(vec![("name", Value::text(&self.name)), ("at", write_numbers(&self.at))], &self.extra)
+    }
+}
+
+impl Art {
+    /// Replaces the generated boundary lines with ones along the middle of the
+    /// strokes. Lines drawn by hand are kept.
+    pub fn generate_lines(&mut self) {
+        self.generate_lines_from(&self.strokes.clone());
+    }
+
+    /// The same along other strokes, such as those of another drawing.
+    pub fn generate_lines_from(&mut self, strokes: &[Stroke]) {
+        self.lines.retain(|l| !l.is_generated());
+        let lines = strokes.iter().map(|s| Stroke {
+            id: Id::new("s"),
+            extra: vec![(GENERATED.into(), Value::Bool(true))],
+            ..s.clone()
+        });
+        self.lines.extend(lines);
+    }
+
+    /// Whether the generated lines still match the strokes.
+    pub fn lines_are_current(&self) -> bool {
+        self.lines_follow(&self.strokes)
+    }
+    pub fn lines_follow(&self, strokes: &[Stroke]) -> bool {
+        let lines = self.lines.iter().filter(|l| l.is_generated());
+        lines.map(|l| &l.points).eq(strokes.iter().map(|s| &s.points))
+    }
+}
+
+/// Marks a boundary line that was made from a stroke.
+const GENERATED: &str = "generated";
+
+impl Stroke {
+    /// Whether this is a boundary line that was made from a stroke.
+    pub fn is_generated(&self) -> bool {
+        self.extra.iter().any(|(key, value)| key == GENERATED && *value == Value::Bool(true))
+    }
+}
+
+impl Record for Art {
+    fn read(value: Value) -> Result<Self> {
+        let mut f = Fields::new(value)?;
+        let strokes = |v: Value| json::list_owned(v, Stroke::read);
+        Ok(Art {
+            strokes: f.read_or("strokes", vec![], strokes)?,
+            lines: f.read_or("lines", vec![], strokes)?,
+            fills: f.read_or("fills", vec![], |v| json::list_owned(v, Fill::read))?,
+            sketches: f.read_or("sketches", vec![], strokes)?,
+            pegs: f.read_or("pegs", vec![], |v| json::list_owned(v, Peg::read))?,
+            extra: f.rest(),
+        })
+    }
+    fn write(&self) -> Value {
+        let strokes = |s: &[Stroke]| Value::Array(s.iter().map(Record::write).collect());
+        let mut known = vec![
+            ("strokes", strokes(&self.strokes)),
+            ("lines", strokes(&self.lines)),
+            ("fills", Value::Array(self.fills.iter().map(Record::write).collect())),
+        ];
+        if !self.pegs.is_empty() {
+            known.push(("pegs", Value::Array(self.pegs.iter().map(Record::write).collect())));
+        }
+        if !self.sketches.is_empty() {
+            known.push(("sketches", strokes(&self.sketches)));
+        }
+        object(known, &self.extra)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Color {
+    /// A color in one of the project's color models.
+    Named { model: Id, color: Id },
+    /// Linear RGBA in the named color space, with color not multiplied by alpha.
+    /// Channels may exceed 1.
+    Fixed { space: String, rgba: [f32; 4] },
+    /// Whatever a color picker makes of these values, each time it is shown. The
+    /// picker may belong to a plugin that isn't installed.
+    Picked { picker: String, version: u32, params: Object },
+}
+
+impl Record for Color {
+    fn read(value: Value) -> Result<Self> {
+        let mut f = Fields::new(value)?;
+        if let Some(picker) = f.optional("picker") {
+            return Ok(Color::Picked {
+                picker: picker.as_str()?.into(),
+                version: f.read_or("version", 1, |v| v.as_int())?,
+                params: f.read_or("params", vec![], Value::into_object)?,
+            });
+        }
+        let color = match f.optional("model") {
+            Some(model) => Color::Named { model: model.as_id()?, color: f.read("color", |v| v.as_id())? },
+            None => Color::Fixed { space: f.string("space")?, rgba: f.read("rgba", |v| numbers(&v))? },
+        };
+        // There is nowhere to keep unknown fields, so refuse rather than drop them.
+        match f.rest().first() {
+            Some((key, _)) => err(format!("unknown color field \"{key}\"")),
+            None => Ok(color),
+        }
+    }
+    fn write(&self) -> Value {
+        let known = match self {
+            Color::Named { model, color } => vec![("model", Value::id(model)), ("color", Value::id(color))],
+            Color::Fixed { space, rgba } => vec![("space", Value::text(space)), ("rgba", write_numbers(rgba))],
+            Color::Picked { picker, version, params } => vec![
+                ("picker", Value::text(picker)),
+                ("version", Value::int((*version).into())),
+                ("params", Value::Object(params.clone())),
+            ],
+        };
+        object(known, &vec![])
+    }
+}
+
+pub(crate) fn numbers<const N: usize>(value: &Value) -> Result<[f32; N]> {
+    let list = value.as_array()?;
+    if list.len() != N {
+        return err(format!("expected {N} numbers, found {}", list.len()));
+    }
+    let mut out = [0.0; N];
+    for (out, n) in out.iter_mut().zip(list) {
+        *out = n.as_float()?;
+    }
+    Ok(out)
+}
+fn read_position(f: &mut Fields, key: &str) -> Result<Option<[f32; 2]>> {
+    f.read_or(key, None, |v| numbers(&v).map(Some))
+}
+pub(crate) fn write_numbers(numbers: &[f32]) -> Value {
+    Value::Array(numbers.iter().copied().map(Value::float).collect())
+}
+
+/// A point on a cubic Bézier path. Handles are relative to the position.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PathPoint {
+    pub position: [f32; 2],
+    pub handle_in: [f32; 2],
+    pub handle_out: [f32; 2],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StrokePoint {
+    pub path: PathPoint,
+    pub width: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stroke {
+    pub id: Id,
+    pub color: Color,
+    pub points: Vec<StrokePoint>,
+    /// The width of a pencil stroke, which is the same everywhere. The points of
+    /// such a stroke have an opacity from 0 to 1 instead of a width.
+    pub pencil: Option<f32>,
+    pub extra: Object,
+}
+
+impl Stroke {
+    /// How wide it is at one of its points.
+    pub fn width_at(&self, point: &StrokePoint) -> f32 {
+        self.pencil.unwrap_or(point.width)
+    }
+}
+
+impl Record for Stroke {
+    fn read(value: Value) -> Result<Self> {
+        let mut f = Fields::new(value)?;
+        Ok(Stroke {
+            id: f.read("id", |v| v.as_id())?,
+            color: f.read("color", Color::read)?,
+            points: f.read("points", |v| {
+                json::list(&v, |p| {
+                    let [x, y, ix, iy, ox, oy, width] = numbers(p)?;
+                    let path = PathPoint { position: [x, y], handle_in: [ix, iy], handle_out: [ox, oy] };
+                    Ok(StrokePoint { path, width })
+                })
+            })?,
+            pencil: f.read_or("pencil", None, |v| v.as_float().map(Some))?,
+            extra: f.rest(),
+        })
+    }
+    fn write(&self) -> Value {
+        let points = self.points.iter().map(|p| write_numbers(&[&p.path.numbers()[..], &[p.width]].concat()));
+        let mut known = vec![("id", Value::id(&self.id)), ("color", self.color.write())];
+        known.extend(self.pencil.map(|w| ("pencil", Value::float(w))));
+        known.push(("points", Value::Array(points.collect())));
+        object(known, &self.extra)
+    }
+}
+
+impl PathPoint {
+    pub(crate) fn numbers(&self) -> [f32; 6] {
+        let ([x, y], [ix, iy], [ox, oy]) = (self.position, self.handle_in, self.handle_out);
+        [x, y, ix, iy, ox, oy]
+    }
+}
+
+/// A filled shape. Each contour is a closed path; later contours can cut holes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fill {
+    pub id: Id,
+    pub color: Color,
+    pub contours: Vec<Vec<PathPoint>>,
+    pub extra: Object,
+}
+
+impl Record for Fill {
+    fn read(value: Value) -> Result<Self> {
+        let mut f = Fields::new(value)?;
+        let point = |p: &Value| {
+            let [x, y, ix, iy, ox, oy] = numbers(p)?;
+            Ok(PathPoint { position: [x, y], handle_in: [ix, iy], handle_out: [ox, oy] })
+        };
+        Ok(Fill {
+            id: f.read("id", |v| v.as_id())?,
+            color: f.read("color", Color::read)?,
+            contours: f.read("contours", |v| json::list(&v, |c| json::list(c, point)))?,
+            extra: f.rest(),
+        })
+    }
+    fn write(&self) -> Value {
+        let contour = |c: &Vec<PathPoint>| Value::Array(c.iter().map(|p| write_numbers(&p.numbers())).collect());
+        let known = vec![
+            ("id", Value::id(&self.id)),
+            ("color", self.color.write()),
+            ("contours", Value::Array(self.contours.iter().map(contour).collect())),
+        ];
+        object(known, &self.extra)
+    }
+}

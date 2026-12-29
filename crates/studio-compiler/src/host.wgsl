@@ -1,0 +1,300 @@
+// Everything a frame needs apart from the node code. Names starting with
+// `studio_` are private to the compiler.
+
+struct Ctx {
+    // Frames since the start of the scene.
+    time: f32,
+    // The size of a pixel in scene units.
+    footprint: f32,
+    // For `random`.
+    pixel: u32,
+    sample: u32,
+}
+
+// A list of numbers that a node worked out for this frame.
+struct Numbers { first: u32, count: u32 }
+
+// Lists of shapes to pass to `shapes_color`. For each one, front to back,
+// `studio_params` has where its grid and its first shape are.
+struct Shapes { first: u32, count: u32 }
+
+struct studio_Frame {
+    origin: vec2f,
+    pixel_size: f32,
+    time: f32,
+    size: vec2u,
+    // The width and height of a tile in pixels.
+    tile_size: u32,
+    // Samples already in the output, and how many to add.
+    first_sample: u32,
+    samples: u32,
+    // The first pixel to draw. Large images are drawn in parts.
+    start: vec2u,
+}
+// A layer from another frame has a color and an opacity in `tint`, and else 0.
+struct studio_Layer { program: u32, slot: u32, tint: u32 }
+struct studio_Shape {
+    color: vec4f,
+    kind: u32,
+    first: u32,
+    // Half the width of a pencil stroke.
+    radius: f32,
+}
+
+@group(0) @binding(0) var<uniform> studio_frame: studio_Frame;
+@group(0) @binding(1) var<storage, read> studio_layers: array<studio_Layer>;
+@group(0) @binding(2) var<storage, read> studio_slots: array<u32>;
+@group(0) @binding(3) var<storage, read> studio_params: array<u32>;
+@group(0) @binding(4) var<storage, read> studio_shapes: array<studio_Shape>;
+@group(0) @binding(5) var<storage, read> studio_curves: array<vec4f>;
+// Which layers touch each tile. See `Frame::tiles`.
+@group(0) @binding(6) var<storage, read> studio_tiles: array<u32>;
+// Which curves are where. See `grid.rs`.
+@group(0) @binding(7) var<storage, read> studio_grids: array<u32>;
+// The sum of all samples so far, as premultiplied linear color.
+@group(0) @binding(8) var<storage, read_write> studio_output: array<vec4f>;
+
+const studio_opaque = 0.9999;
+
+fn studio_over(front: vec4f, back: vec4f) -> vec4f {
+    return front + (1.0 - front.a) * back;
+}
+
+// Counts how often a shape's curves cross a ray from `p` towards +x. `start`
+// is the count for the whole cell, and the curves near `p` are listed from `at`.
+fn studio_in_fill(first: u32, at: u32, count: u32, start: i32, p: vec2f) -> bool {
+    var winding = start;
+    for (var n = at; n < at + count; n++) {
+        let near = studio_grids[n];
+        let i = first + (near >> 2u);
+        let c = studio_curves[2u * i] - p.xyxy;
+        let d = studio_curves[2u * i + 1u].xy - p;
+        // Each curve only rises or only falls, so it crosses at most once.
+        let above = c.y > 0.0;
+        let end_above = d.y > 0.0;
+        // Where an unlisted curve further right takes over from this one.
+        if ((near & 1u) != 0u && above) { winding -= 1; }
+        if ((near & 2u) != 0u && end_above) { winding += 1; }
+        if (above == end_above) { continue; }
+        let b = c.y - c.w;
+        let root = sqrt(max(b * b - (c.y - 2.0 * c.w + d.y) * c.y, 0.0));
+        let divisor = b + select(-root, root, above);
+        var t = 0.0;
+        if (divisor != 0.0) { t = clamp(c.y / divisor, 0.0, 1.0); }
+        let x = mix(mix(c.x, c.z, t), mix(c.z, d.x, t), t);
+        if (x > 0.0) { winding += select(-1, 1, above); }
+    }
+    return winding != 0;
+}
+
+// A stroke is the area covered by a round brush whose size changes evenly along
+// each curve.
+fn studio_in_stroke(first: u32, at: u32, count: u32, p: vec2f) -> bool {
+    for (var n = at; n < at + count; n++) {
+        let i = first + (studio_grids[n] >> 2u);
+        let c = studio_curves[2u * i];
+        let e = studio_curves[2u * i + 1u];
+        let radius = max(e.z, e.w);
+        let low = min(min(c.xy, c.zw), e.xy) - radius;
+        let high = max(max(c.xy, c.zw), e.xy) + radius;
+        if (any(p < low) || any(p > high)) { continue; }
+
+        // The curve relative to p is a + 2bt + ct^2.
+        let a = c.xy - p;
+        let b = c.zw - c.xy;
+        let k = e.xy - 2.0 * c.zw + c.xy;
+        let grow = e.w - e.z;
+        // Look for the brush position that reaches furthest past p. Start from
+        // the best of a few, then refine with Newton's method.
+        var t = 0.0;
+        var best = length(a) - e.z;
+        for (var s = 1u; s <= 4u; s++) {
+            let u = f32(s) * 0.25;
+            let gap = length(a + u * (2.0 * b + u * k)) - (e.z + u * grow);
+            if (gap < best) { best = gap; t = u; }
+        }
+        if (best <= 0.0) { return true; }
+        for (var s = 0u; s < 5u; s++) {
+            let q = a + t * (2.0 * b + t * k);
+            let v = 2.0 * (b + t * k);
+            let speed = dot(v, v);
+            // Shorter steps where Newton's method could overshoot.
+            let divisor = max(speed + 2.0 * dot(q, k) - grow * grow, 0.25 * speed);
+            if (divisor > 0.0) { t = clamp(t - (dot(q, v) - grow * length(q)) / divisor, 0.0, 1.0); }
+        }
+        let q = a + t * (2.0 * b + t * k);
+        if (length(q) <= e.z + t * grow) { return true; }
+    }
+    return false;
+}
+
+// The opacity of a pencil stroke at a point. Its curves have an opacity at each
+// end, and where the stroke covers a point more than once the strongest counts.
+fn studio_in_pencil(first: u32, at: u32, count: u32, radius: f32, p: vec2f) -> f32 {
+    var strongest = 0.0;
+    for (var n = at; n < at + count; n++) {
+        let i = first + (studio_grids[n] >> 2u);
+        let c = studio_curves[2u * i];
+        let e = studio_curves[2u * i + 1u];
+        let low = min(min(c.xy, c.zw), e.xy) - radius;
+        let high = max(max(c.xy, c.zw), e.xy) + radius;
+        if (max(e.z, e.w) <= strongest || any(p < low) || any(p > high)) { continue; }
+        // The nearest place, found as in `studio_in_stroke`.
+        let a = c.xy - p;
+        let b = c.zw - c.xy;
+        let k = e.xy - 2.0 * c.zw + c.xy;
+        var t = 0.0;
+        var best = dot(a, a);
+        for (var s = 1u; s <= 4u; s++) {
+            let u = f32(s) * 0.25;
+            let q = a + u * (2.0 * b + u * k);
+            if (dot(q, q) < best) { best = dot(q, q); t = u; }
+        }
+        for (var s = 0u; s < 5u; s++) {
+            let q = a + t * (2.0 * b + t * k);
+            let v = 2.0 * (b + t * k);
+            let speed = dot(v, v);
+            let divisor = max(speed + 2.0 * dot(q, k), 0.25 * speed);
+            if (divisor > 0.0) { t = clamp(t - dot(q, v) / divisor, 0.0, 1.0); }
+        }
+        let q = a + t * (2.0 * b + t * k);
+        if (length(q) <= radius) { strongest = max(strongest, mix(e.z, e.w, t)); }
+    }
+    return min(strongest, 1.0);
+}
+
+// The color of some lists of shapes at a point.
+fn shapes_color(shapes: Shapes, p: vec2f) -> vec4f {
+    var color = vec4f(0.0);
+    for (var i = 0u; i < shapes.count && color.a < studio_opaque; i++) {
+        let at = shapes.first + 2u * i;
+        color = studio_list_color(color, studio_params[at], studio_params[at + 1u], p);
+    }
+    return color;
+}
+
+// Puts one list of shapes behind a color.
+fn studio_list_color(front: vec4f, grid: u32, first: u32, p: vec2f) -> vec4f {
+    var color = front;
+    let corner = vec2f(bitcast<f32>(studio_grids[grid]), bitcast<f32>(studio_grids[grid + 1u]));
+    let place = floor((p - corner) * bitcast<f32>(studio_grids[grid + 2u]));
+    let size = vec2u(studio_grids[grid + 3u], studio_grids[grid + 4u]);
+    if (!(all(place >= vec2f(0.0)) && all(place < vec2f(size)))) { return color; }
+    let cell = vec2u(place);
+    let list = grid + 5u + cell.y * size.x + cell.x;
+    var at = grid + studio_grids[list];
+    let end = grid + studio_grids[list + 1u];
+    while (at < end) {
+        let shape = studio_shapes[first + studio_grids[at]];
+        let count = studio_grids[at + 1u];
+        var opacity = 0.0;
+        if (shape.kind == 0u) { opacity = f32(studio_in_fill(shape.first, at + 3u, count, bitcast<i32>(studio_grids[at + 2u]), p)); }
+        else if (shape.kind == 1u) { opacity = f32(studio_in_stroke(shape.first, at + 3u, count, p)); }
+        else { opacity = studio_in_pencil(shape.first, at + 3u, count, shape.radius, p); }
+        at += 3u + count;
+        if (opacity > 0.0) {
+            color = studio_over(color, opacity * shape.color);
+            if (color.a >= studio_opaque) { return color; }
+        }
+    }
+    return color;
+}
+
+// The number at a place in a list, counted from 0.
+fn number_at(list: Numbers, i: u32) -> f32 {
+    return bitcast<f32>(studio_params[list.first + i]);
+}
+// The same for a list of points, where each takes two numbers.
+fn point_at(list: Numbers, i: u32) -> vec2f {
+    return vec2f(number_at(list, 2u * i), number_at(list, 2u * i + 1u));
+}
+
+// Two numbers from 0 to 1. They differ for each pixel, sample and `n`, and are
+// the same every time a frame is drawn. The samples of a pixel are spread
+// evenly, so an average over them settles quickly.
+fn random(ctx: Ctx, n: u32) -> vec2f {
+    let shift = studio_hash(vec2u(ctx.pixel, n + 7u));
+    return fract(shift + f32(ctx.sample) * vec2f(0.8191725134, 0.6710436067));
+}
+
+// A color as the numbers that a screen gets, and back. Changes such as contrast
+// look even to the eye on those.
+fn to_display(color: vec3f) -> vec3f {
+    let c = max(color, vec3f(0.0));
+    return select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, 12.92 * c, c <= vec3f(0.0031308));
+}
+fn from_display(color: vec3f) -> vec3f {
+    let c = max(color, vec3f(0.0));
+    return select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
+}
+fn luminance(color: vec3f) -> f32 {
+    return dot(color, vec3f(0.2126, 0.7152, 0.0722));
+}
+
+// Smooth noise from 0 to 1, with about one bump in each square of size 1.
+fn noise_at(p: vec2f, seed: u32) -> f32 {
+    let corner = floor(p);
+    let t = p - corner;
+    let s = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+    let at = vec2i(corner);
+    let a = studio_lattice(at, seed, t);
+    let b = studio_lattice(at + vec2i(1, 0), seed, t - vec2f(1.0, 0.0));
+    let c = studio_lattice(at + vec2i(0, 1), seed, t - vec2f(0.0, 1.0));
+    let d = studio_lattice(at + vec2i(1, 1), seed, t - vec2f(1.0, 1.0));
+    return clamp(0.5 + 0.7071 * mix(mix(a, b, s.x), mix(c, d, s.x), s.y), 0.0, 1.0);
+}
+fn studio_lattice(at: vec2i, seed: u32, away: vec2f) -> f32 {
+    let angle = 6.2831853 * studio_hash(vec2u(bitcast<u32>(at.x) + seed * 7919u, bitcast<u32>(at.y))).x;
+    return dot(vec2f(cos(angle), sin(angle)), away);
+}
+
+fn studio_hash(value: vec2u) -> vec2f {
+    var h = value * 1664525u + 1013904223u;
+    h.x += h.y * 1664525u;
+    h.y += h.x * 1664525u;
+    h ^= h >> vec2u(16u);
+    h.x += h.y * 1664525u;
+    h.y += h.x * 1664525u;
+    h ^= h >> vec2u(16u);
+    return vec2f(h >> vec2u(8u)) / 16777216.0;
+}
+
+// The color of a layer from another frame. Dark parts get the color of the
+// tint, and light parts stay lighter, so that the drawing can still be read.
+fn studio_tinted(color: vec4f, tint: u32) -> vec4f {
+    let to = unpack4x8unorm(tint);
+    let light = 0.8 * clamp(dot(color.rgb, vec3f(0.2126, 0.7152, 0.0722)), 0.0, color.a);
+    return to.a * vec4f(to.rgb * color.a + (1.0 - to.rgb) * light, color.a);
+}
+
+@compute @workgroup_size(8, 8)
+fn studio_main(@builtin(global_invocation_id) invocation: vec3u) {
+    let id = invocation.xy + studio_frame.start;
+    if (any(id >= studio_frame.size)) { return; }
+    let tile = id / studio_frame.tile_size;
+    let tile_index = tile.y * ((studio_frame.size.x - 1u) / studio_frame.tile_size + 1u) + tile.x;
+    let first = studio_tiles[tile_index];
+    let end = studio_tiles[tile_index + 1u];
+    let shift = studio_hash(id);
+    let at = id.y * studio_frame.size.x + id.x;
+    // Samples are added one by one, so the result doesn't depend on how they
+    // are divided into passes.
+    var sum = vec4f(0.0);
+    if (studio_frame.first_sample > 0u) { sum = studio_output[at]; }
+    for (var s = 0u; s < studio_frame.samples; s++) {
+        // An evenly spread sequence, shifted differently for each pixel.
+        let n = f32(studio_frame.first_sample + s);
+        let ctx = Ctx(studio_frame.time, studio_frame.pixel_size, at, studio_frame.first_sample + s);
+        let jitter = fract(shift + n * vec2f(0.7548776662, 0.5698402910));
+        let p = studio_frame.origin + (vec2f(id) + jitter) * studio_frame.pixel_size;
+        var color = vec4f(0.0);
+        for (var i = first; i < end && color.a < studio_opaque; i++) {
+            let layer = studio_layers[studio_tiles[i]];
+            var next = studio_program(layer.program, layer.slot, p, ctx);
+            if (layer.tint != 0u) { next = studio_tinted(next, layer.tint); }
+            color = studio_over(color, next);
+        }
+        sum += color;
+    }
+    studio_output[at] = sum;
+}

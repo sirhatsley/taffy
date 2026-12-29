@@ -1,0 +1,229 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use studio_model::commands as cmd;
+use studio_model::json::{self, Value};
+use studio_model::*;
+
+/// A folder that is removed when the test ends.
+struct Folder(PathBuf);
+impl Folder {
+    fn new() -> Folder {
+        Folder(std::env::temp_dir().join(Id::new("studio-test").as_str()))
+    }
+}
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn sample() -> (Scene, Id) {
+    let mut e = Editor::new(Scene::new("Été \"1\" \\ 🎬\n", 48));
+    let (t, layer) = cmd::add_layer(e.scene(), &Id::root(), "legs").unwrap();
+    e.apply(t).unwrap();
+    for (frame, x) in [(0, 0.1), (1, 1e-7), (2, 16777217.0)] {
+        let point = StrokePoint { path: PathPoint { position: [x, -x], ..Default::default() }, width: 1.0 / 3.0 };
+        let color = Color::Fixed { space: "linear-srgb".into(), rgba: [12.5, 0.0, 0.0, 1.0] };
+        let stroke = Stroke { id: Id::new("s"), color, points: vec![point; 2], pencil: None, extra: vec![] };
+        let t = cmd::draw_stroke(e.scene(), &layer, frame, stroke, true).unwrap();
+        e.apply(t).unwrap();
+    }
+    let (t, _) = cmd::add_graph_node(e.scene(), &Id::root(), Node::new("core.transform"), [0.1, -7.5]).unwrap();
+    e.apply(t).unwrap();
+    let node = e.scene().nodes.iter().find(|(_, n)| n.kind == "core.transform").unwrap().0.clone();
+    for (frame, ease) in [(-3, Ease::Smooth), (4, Ease::Sharp), (9, Ease::Hold)] {
+        let t = cmd::add_keys(e.scene(), &node, &[("x", 0.1), ("rotation", 1.0 / 3.0)], frame).unwrap();
+        e.apply(t).unwrap();
+        let t = cmd::set_ease(e.scene(), &[(node.clone(), frame)], None, ease).unwrap();
+        e.apply(t).unwrap();
+    }
+    let t = cmd::set_positions(e.scene(), &[(layer.clone(), [3.0, 1e6])], Some((&Id::root(), [-2.0, 0.3]))).unwrap();
+    e.apply(t).unwrap();
+    (e.scene().clone(), layer)
+}
+
+fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = vec![];
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() { out.extend(files(&path)) } else { out.push((path.clone(), fs::read(&path).unwrap())) }
+    }
+    out.sort();
+    out
+}
+
+fn scene_file(dir: &Path, scene: &Scene) -> PathBuf {
+    dir.join("scenes").join(scene.info.id.as_str()).join("scene.json")
+}
+fn cel_file(dir: &Path, scene: &Scene, cel: &Id) -> PathBuf {
+    scene_file(dir, scene).with_file_name("cels").join(format!("{cel}.json"))
+}
+
+#[test]
+fn a_scene_survives_saving_and_loading() {
+    let (dir, (scene, _)) = (Folder::new(), sample());
+    store::save_scene(&dir.0, &scene, None).unwrap();
+    let loaded = store::load_scene(&dir.0, &scene.info.id).unwrap();
+    assert_eq!(loaded.problems, []);
+    assert_eq!(loaded.value, scene);
+    // Saving what was loaded gives identical files, and leaves no temporary ones.
+    let before = files(&dir.0);
+    let again = Folder::new();
+    store::save_scene(&again.0, &loaded.value, None).unwrap();
+    let contents = |f: Vec<(PathBuf, Vec<u8>)>| f.into_iter().map(|x| x.1).collect::<Vec<_>>();
+    assert_eq!(contents(before), contents(files(&again.0)));
+}
+
+#[test]
+fn a_project_survives_saving_and_loading() {
+    let dir = Folder::new();
+    let mut p = Project::new("Film");
+    p.frame_rate = [24000, 1001];
+    p.scenes.push(Id::new("sc"));
+    let skin = NamedColor { name: "Skin".into(), space: "linear-srgb".into(), rgba: [1.5, 0.5, 0.25, 1.0], extra: vec![] };
+    let model = ColorModel { name: "Hero".into(), colors: [(Id::new("k"), skin)].into(), extra: vec![] };
+    p.color_models.insert(Id::new("cm"), model);
+    store::save_project(&dir.0, &p).unwrap();
+    let loaded = store::load_project(&dir.0).unwrap();
+    assert_eq!((loaded.value, loaded.problems.len()), (p, 0));
+}
+
+#[test]
+fn unknown_data_and_missing_plugins_are_kept() {
+    let (dir, (scene, _)) = (Folder::new(), sample());
+    store::save_scene(&dir.0, &scene, None).unwrap();
+    let path = scene_file(&dir.0, &scene);
+    let node = r#""nodes": { "n-odd": { "type": "acme.swirl", "typeVersion": 9, "params": { "big": 12345678901234567890123, "x": 1.50 }, "future": [null] },"#;
+    let text = fs::read_to_string(&path).unwrap().replacen(r#""nodes": {"#, node, 1);
+    let text = text.replacen(r#""name""#, r#""notes": { "z": 1, "a": 2 }, "name""#, 1);
+    fs::write(&path, text).unwrap();
+    let loaded = store::load_scene(&dir.0, &scene.info.id).unwrap();
+    assert_eq!(loaded.problems, []);
+    store::save_scene(&dir.0, &loaded.value, Some(&loaded.value)).unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    for kept in ["acme.swirl", "12345678901234567890123", "1.50", r#""future": [null]"#, r#""notes": { "z": 1, "a": 2 }"#] {
+        assert!(text.contains(kept), "lost {kept}");
+    }
+}
+
+#[test]
+fn a_damaged_cel_is_reported_and_never_overwritten() {
+    let (dir, (scene, layer)) = (Folder::new(), sample());
+    store::save_scene(&dir.0, &scene, None).unwrap();
+    let cel = scene.cel_at(&layer, 1).unwrap();
+    let path = cel_file(&dir.0, &scene, cel);
+    fs::write(&path, "{ half a fi").unwrap();
+    let loaded = store::load_scene(&dir.0, &scene.info.id).unwrap();
+    assert_eq!(loaded.problems.len(), 1);
+    let stroke = scene.cels[cel].art.as_ref().unwrap().strokes[0].clone();
+    let refused = cmd::draw_stroke(&loaded.value, &layer, 1, stroke, false);
+    assert_eq!(refused, Err(cmd::Refused::MissingArt));
+    store::save_scene(&dir.0, &loaded.value, None).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{ half a fi");
+}
+
+#[test]
+fn newer_files_are_refused() {
+    let (dir, (scene, _)) = (Folder::new(), sample());
+    store::save_scene(&dir.0, &scene, None).unwrap();
+    let path = scene_file(&dir.0, &scene);
+    let text = fs::read_to_string(&path).unwrap().replacen(r#""version": 5"#, r#""version": 6"#, 1);
+    fs::write(&path, text).unwrap();
+    assert!(matches!(store::load_scene(&dir.0, &scene.info.id), Err(store::Error::TooNew(_, 6))));
+}
+
+#[test]
+fn only_changed_cels_are_written() {
+    let (dir, (scene, layer)) = (Folder::new(), sample());
+    store::save_scene(&dir.0, &scene, None).unwrap();
+    let mut next = scene.clone();
+    let changed = scene.cel_at(&layer, 0).unwrap();
+    let mut cel = Cel::clone(&scene.cels[changed]);
+    cel.art.as_mut().unwrap().strokes.clear();
+    Arc::make_mut(&mut next.cels).insert(changed.clone(), Arc::new(cel));
+    // Mark every file, then see which marks are gone.
+    for cel in scene.cels.keys() {
+        fs::write(cel_file(&dir.0, &scene, cel), "mark").unwrap();
+    }
+    store::save_scene(&dir.0, &next, Some(&scene)).unwrap();
+    for cel in scene.cels.keys() {
+        let marked = fs::read_to_string(cel_file(&dir.0, &scene, cel)).unwrap() == "mark";
+        assert_eq!(marked, cel != changed);
+    }
+}
+
+#[test]
+fn ids_cannot_escape_the_project_folder() {
+    for bad in ["", "../x-y", "a/b-c", "a\\b-c", "A-b", "con", "-a", "a-", "c:-x", "é-a", "a-b.json"] {
+        assert!(Id::parse(bad).is_none(), "{bad}");
+    }
+    assert!(Id::parse("c-1").is_some());
+    let many: std::collections::HashSet<Id> = (0..100_000).map(|_| Id::new("c")).collect();
+    assert_eq!(many.len(), 100_000);
+}
+
+#[test]
+fn json_accepts_valid_text_only() {
+    let good = r#" { "a" : [ 1 , -0.5e+3 , true , null , "\u00e9\ud83c\udfac\n\/" ] , "b" : { } } "#;
+    let value = json::parse(good).unwrap();
+    assert_eq!(json::parse(&json::write(&value)).unwrap(), value);
+    let Value::Object(o) = &value else { panic!() };
+    assert_eq!(o[0].1.as_array().unwrap()[4], Value::text("é🎬\n/"));
+
+    let deep = "[".repeat(100_000);
+    let bad = [
+        "", "{", "[1,]", "{\"a\":1,}", "01", "1.", ".5", "+1", "1e", "--1", "nul", "\"\\x\"", "\"\\ud800\"",
+        "\"\\ud800\\u0041\"", "\"a\nb\"", "\"open", "[1] 2", "{a:1}", "{\"a\":1,\"a\":2}", "NaN", "\"\\", "\"\\u12é\"", "\"\\é\"", &deep,
+    ];
+    for text in bad {
+        assert!(json::parse(text).is_err(), "accepted {}", &text[..text.len().min(20)]);
+    }
+}
+
+#[test]
+fn scenes_from_before_composites_get_them() {
+    let (dir, (scene, layer)) = (Folder::new(), sample());
+    store::save_scene(&dir.0, &scene, None).unwrap();
+    let path = scene_file(&dir.0, &scene);
+    // What the first format looked like: two layers, one with two parts.
+    let old = r#"{
+      "format": "studio.scene", "version": 1, "id": "ID", "name": "Old", "settings": { "length": 9 },
+      "nodes": {
+        "n-s": { "type": "core.stroke", "typeVersion": 1, "drawing": "d-1", "params": {} },
+        "n-f": { "type": "core.fill", "typeVersion": 1, "drawing": "d-1", "params": {} }
+      },
+      "wires": {
+        "w-1": { "from": "l-1", "to": "root", "socket": "image", "automatic": true },
+        "w-2": { "from": "l-2", "to": "root", "socket": "image", "automatic": false },
+        "w-3": { "from": "l-3", "to": "l-2", "socket": "image", "automatic": false },
+        "w-4": { "from": "l-4", "to": "l-2", "socket": "image", "automatic": false }
+      },
+      "groups": {
+        "root": { "name": "Old", "rows": ["l-1", "l-2", "l-3", "l-4"], "nodes": [], "output": "passThrough", "outputPosition": [9, 8] },
+        "g-1": { "name": "one-1", "rows": [], "nodes": ["n-s", "n-f"], "output": "flattened" }
+      },
+      "layers": { "l-1": { "name": "one", "blocks": ["b-1"] }, "l-2": { "name": "two", "blocks": [] }, "l-3": { "name": "three", "blocks": [] }, "l-4": { "name": "four", "blocks": [] } },
+      "blocks": { "b-1": { "places": "g-1", "start": 0, "contentLength": 1, "visibleLength": 1, "loop": false, "cels": [] } },
+      "drawings": { "d-1": { "cels": [] } }, "cels": {}
+    }"#;
+    fs::write(&path, old.replace("ID", scene.info.id.as_str())).unwrap();
+    let loaded = store::load_scene(&dir.0, &scene.info.id).unwrap();
+    assert_eq!(loaded.problems, []);
+    let new = loaded.value;
+    let id = |s: &str| Id::parse(s).unwrap();
+    let (outer, inner) = (cmd::composite(&new, &Id::root()).unwrap(), cmd::composite(&new, &id("g-1")).unwrap());
+    let inputs = |to: &Id| new.wires.values().filter(|w| w.to == *to).map(|w| w.from.clone()).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(inputs(&outer), [id("l-1"), id("l-2")].into());
+    assert_eq!(inputs(&inner), [id("n-s"), id("n-f")].into());
+    assert_eq!((inputs(&Id::root()), inputs(&id("g-1"))), ([outer.clone()].into(), [inner.clone()].into()));
+    assert_eq!((new.nodes[&outer].params.len(), new.nodes[&inner].params.len()), (0, 1));
+    assert_eq!(new.nodes[&outer].position, Some([9.0, 8.0]));
+    // The layer with two inputs gets a composite of its own.
+    let [between] = inputs(&id("l-2")).into_iter().collect::<Vec<_>>().try_into().unwrap();
+    assert!(cmd::is_composite(&new, &between) && inputs(&between) == [id("l-3"), id("l-4")].into());
+    // It is only done once.
+    store::save_scene(&dir.0, &new, None).unwrap();
+    assert_eq!(store::load_scene(&dir.0, &scene.info.id).unwrap().value, new);
+    assert!(!fs::read_to_string(&path).unwrap().contains("passThrough") && scene.layers.contains_key(&layer));
+}

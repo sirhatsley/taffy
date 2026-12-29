@@ -1,0 +1,371 @@
+//! Values in the graph: pegs, numbers and colors, and the tools of drawings.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use studio_compiler::*;
+use studio_model::commands as cmd;
+use studio_model::json::{Object, Value};
+use studio_model::*;
+
+struct Test {
+    e: Editor,
+    c: Compiler,
+}
+
+impl Test {
+    fn new() -> Test {
+        Test { e: Editor::new(Scene::new("Shot", 48)), c: Compiler::new(Registry::builtin()) }
+    }
+    fn run<T>(&mut self, f: impl FnOnce(&Scene) -> Result<(Transaction, T), cmd::Refused>) -> T {
+        let (t, value) = f(self.e.scene()).unwrap();
+        self.e.apply(t).unwrap();
+        value
+    }
+    fn act(&mut self, f: impl FnOnce(&Scene) -> Result<Transaction, cmd::Refused>) {
+        self.run(|s| Ok((f(s)?, ())));
+    }
+    /// A layer with one drawing on each of some frames, held until the next. Each
+    /// has pegs with a name and a position.
+    fn drawings(&mut self, name: &str, all: &[(i32, &[(&str, [f32; 2])])]) -> Id {
+        let layer = self.run(|s| cmd::add_drawing_layer(s, &Id::root(), name, 0));
+        let block = self.e.scene().layers[&layer].blocks[0].clone();
+        self.act(|s| cmd::resize_block(s, &block, 40));
+        for (frame, pegs) in all {
+            let cel = self.run(|s| cmd::cel_for_stroke(s, &layer, *frame, true));
+            let pegs = pegs.iter().map(|(name, at)| Peg { name: name.to_string(), at: *at, extra: vec![] }).collect();
+            self.act(|s| cmd::edit_art(s, &cel, "Pegs", |art| art.pegs = pegs));
+        }
+        layer
+    }
+    /// A node in the graph with some settings.
+    fn node(&mut self, kind: &str, params: &[(&str, Value)]) -> Id {
+        let mut node = Node::new(kind);
+        node.params = params.iter().map(|(name, v)| (name.to_string(), v.clone())).collect();
+        self.run(|s| cmd::add_graph_node(s, &Id::root(), node, [0.0; 2]))
+    }
+    fn wire(&mut self, from: &Id, output: &str, to: &Id, socket: &str) {
+        self.act(|s| cmd::connect_value(s, from, output, to, socket));
+    }
+    fn output(&self, node: &Id, name: &str, frame: i32) -> Option<Data> {
+        let scene = self.e.scene();
+        self.c.output(&Use::new(scene), &scene.effect_at(node, frame).unwrap(), name)
+    }
+    fn number(&self, node: &Id, name: &str, frame: i32) -> f32 {
+        match self.output(node, name, frame) {
+            Some(Data::Number(n)) => n,
+            other => panic!("{other:?}"),
+        }
+    }
+    /// Where a point on a layer's drawing shows.
+    fn shows(&self, layer: &Id, at: [f32; 2], frame: i32) -> [f32; 2] {
+        let route = self.c.route(self.e.scene(), layer, frame).unwrap();
+        self.c.to_picture(&route, at).unwrap()
+    }
+    fn problems(&mut self, frame: i32) -> Vec<String> {
+        self.c.compile(self.e.scene(), &BTreeMap::new(), frame).problems.iter().map(|p| p.message.clone()).collect()
+    }
+}
+
+fn float(n: f32) -> Value {
+    Value::float(n)
+}
+fn near(a: [f32; 2], b: [f32; 2]) {
+    assert!((a[0] - b[0]).hypot(a[1] - b[1]) < 0.01, "{a:?} should be {b:?}");
+}
+
+#[test]
+fn numbers_go_through_the_graph_into_settings() {
+    let mut t = Test::new();
+    let layer = t.drawings("a", &[]);
+    let move_it = t.node("core.transform", &[("x", float(5.0))]);
+    t.act(|s| Ok(cmd::connect(s, &layer, &move_it, "image")));
+    near(t.shows(&layer, [0.0; 2], 3), [5.0, 0.0]);
+    // Twice the number of the frame, through a point and back.
+    let time = t.node("core.time", &[]);
+    let double = t.node("core.math", &[("does", Value::text("Multiply")), ("b", float(2.0))]);
+    let point = t.node("core.point", &[("y", float(7.0))]);
+    let split = t.node("core.splitPoint", &[]);
+    t.wire(&time, "frame", &double, "a");
+    t.wire(&double, "result", &point, "x");
+    t.wire(&point, "point", &split, "point");
+    t.wire(&split, "x", &move_it, "x");
+    t.wire(&split, "y", &move_it, "y");
+    near(t.shows(&layer, [0.0; 2], 3), [8.0, 7.0]);
+    assert_eq!(t.problems(3), [""; 0]);
+    // The picture still goes where it went, and values never reach it.
+    assert_eq!(t.c.compile(t.e.scene(), &BTreeMap::new(), 3).layers.len(), 1);
+    // A loop is refused.
+    assert_eq!(cmd::connect_value(t.e.scene(), &split, "x", &double, "b").unwrap_err(), cmd::Refused::Loop);
+    // Without the wire, the setting's own value counts again.
+    let wire = t.e.scene().wires.iter().find(|(_, w)| w.socket == "y").unwrap().0.clone();
+    t.act(|s| cmd::disconnect(s, &wire));
+    near(t.shows(&layer, [0.0; 2], 3), [8.0, 0.0]);
+    // Wires of the wrong type do nothing, and are reported.
+    let mut scene = t.e.scene().clone();
+    let bad = Wire { from: point, to: move_it, output: "point".into(), socket: "rotation".into(), automatic: false, extra: vec![] };
+    Arc::make_mut(&mut scene.wires).insert(Id::new("w"), bad.into());
+    let frame = t.c.compile(&scene, &BTreeMap::new(), 3);
+    assert!(frame.problems.iter().any(|p| p.message.contains("can't be connected")), "{:?}", frame.problems);
+    // Dividing by nothing falls back to the setting.
+    let zero = t.node("core.math", &[("does", Value::text("Divide")), ("a", float(1.0))]);
+    assert_eq!(t.output(&zero, "result", 0).map(|d| matches!(d, Data::Number(n) if n.is_finite())), Some(false));
+}
+
+#[test]
+fn a_peg_can_be_read_anywhere_and_follows_what_moves_its_drawing() {
+    let mut t = Test::new();
+    // The drawing on frame 6 has no peg, so it stays where it was.
+    let arm = t.drawings("arm", &[(0, &[("hand", [10.0, 0.0])]), (4, &[("hand", [20.0, 0.0])]), (6, &[])]);
+    let turn = t.node("core.transform", &[("rotation", float(90.0)), ("scaleX", float(2.0)), ("scaleY", float(2.0))]);
+    let slide = t.node("core.transform", &[("x", float(100.0))]);
+    t.act(|s| Ok(cmd::connect(s, &arm, &turn, "image")));
+    t.act(|s| Ok(cmd::connect(s, &turn, &slide, "image")));
+    let get = t.node("core.getPeg", &[("peg", cmd::peg_reference(&arm, "hand"))]);
+    let read = |t: &Test, frame| ["x", "y", "angle", "scale"].map(|n| t.number(&get, n, frame).round() as i32);
+    assert_eq!(read(&t, 0), [100, 20, 90, 2]);
+    assert_eq!((read(&t, 4), read(&t, 9)), ([100, 40, 90, 2], [100, 40, 90, 2]));
+    // Seen from the middle of the way.
+    t.wire(&turn, "image", &get, "from");
+    assert_eq!(read(&t, 4), [0, 40, 90, 2]);
+    t.wire(&arm, "image", &get, "from");
+    assert_eq!(read(&t, 4), [20, 0, 0, 1]);
+    assert_eq!(t.problems(4), [""; 0]);
+
+    // Renaming changes the drawings and the nodes that use it.
+    t.act(|s| cmd::rename_peg(s, &arm, "hand", "wrist"));
+    assert_eq!((read(&t, 4), cmd::pegs_on(t.e.scene(), &arm)), ([20, 0, 0, 1], vec!["wrist".to_string()]));
+    assert_eq!(cmd::rename_peg(t.e.scene(), &arm, "wrist", " "), Err(cmd::Refused::BadPegName));
+    t.act(|s| cmd::set_param(s, &get, "peg", cmd::peg_reference(&arm, "elbow")));
+    let user = t.node("core.point", &[("x", float(3.0))]);
+    t.wire(&get, "x", &user, "x");
+    assert_eq!(t.output(&user, "point", 0), Some(Data::Point([3.0, 0.0])));
+    // Where the drawing isn't shown, there is no peg.
+    assert_eq!(t.output(&get, "peg", 45), None);
+}
+
+#[test]
+fn something_can_follow_a_peg_from_where_it_was_drawn() {
+    let mut t = Test::new();
+    let arm = t.drawings("arm", &[(0, &[("hand", [10.0, 0.0])]), (4, &[("hand", [30.0, 5.0])])]);
+    let sword = t.drawings("sword", &[]);
+    let turn = t.node("core.transform", &[]);
+    t.act(|s| Ok(cmd::connect(s, &arm, &turn, "image")));
+    t.act(|s| cmd::add_keys(s, &turn, &[("rotation", 0.0)], 4));
+    t.act(|s| cmd::add_keys(s, &turn, &[("rotation", 90.0)], 8));
+    let mut node = Node::new(cmd::FOLLOW_PEG);
+    node.params = vec![("rest".into(), float(1.0))];
+    let peg = cmd::peg_reference(&arm, "hand");
+    let follow = t.run(|s| cmd::follow_peg(s, &sword, node.clone(), "peg", peg.clone()));
+    near(t.shows(&sword, [12.0, 1.0], 0), [12.0, 1.0]);
+    near(t.shows(&sword, [12.0, 1.0], 4), [32.0, 6.0]);
+    // The hand has turned to (-5, 30), and what was right of it is now below.
+    near(t.shows(&sword, [12.0, 1.0], 8), [-6.0, 32.0]);
+    t.act(|s| cmd::set_param(s, &follow, "rotation", Value::Bool(false)));
+    near(t.shows(&sword, [12.0, 1.0], 8), [-3.0, 31.0]);
+    t.act(|s| cmd::set_values(s, &follow, &[("active", 50.0)], None));
+    near(t.shows(&sword, [10.0, 0.0], 4), [20.0, 2.5]);
+    assert_eq!(t.problems(8), [""; 0]);
+    // It still goes to the picture, in one step.
+    assert_eq!(t.c.compile(t.e.scene(), &BTreeMap::new(), 0).layers.len(), 2);
+
+    // A drawing can follow its own peg. That ends in front of the node itself.
+    let own = t.run(|s| cmd::follow_peg(s, &arm, node, "peg", peg));
+    near(t.shows(&arm, [30.0, 5.0], 4), t.c.to_picture(&t.c.route(t.e.scene(), &own, 4).unwrap(), [50.0, 10.0]).unwrap());
+    assert_eq!(t.problems(4), [""; 0]);
+}
+
+#[test]
+fn a_spring_overshoots_and_comes_to_rest() {
+    let mut t = Test::new();
+    let head = t.drawings("head", &[(0, &[("ear", [0.0, 0.0])]), (5, &[("ear", [100.0, 0.0])])]);
+    let ear = t.drawings("ear", &[]);
+    let spring = t.run(|s| cmd::follow_peg(s, &ear, Node::new("core.spring"), "peg", cmd::peg_reference(&head, "ear")));
+    let x: Vec<f32> = (0..40).map(|f| t.shows(&ear, [0.0; 2], f)[0]).collect();
+    assert_eq!(x[..5], [0.0; 5]);
+    assert!(x[5] > 5.0 && x[5] < 40.0 && x[6] > x[5], "it starts late: {x:?}");
+    assert!(x.iter().any(|x| *x > 110.0), "it goes too far: {x:?}");
+    // The same in any order, and by its output.
+    let again = Test { e: Editor::new(t.e.scene().clone()), c: Compiler::new(Registry::builtin()) };
+    for f in [30, 7, 12] {
+        assert_eq!(again.shows(&ear, [0.0; 2], f)[0], x[f as usize]);
+    }
+    let Some(Data::Peg(peg)) = t.output(&spring, "springy", 12) else { panic!() };
+    assert_eq!(peg.at[0], x[12]);
+    // Without inertia it only follows late, and without tension not at all.
+    t.act(|s| cmd::set_values(s, &spring, &[("inertia", 0.0), ("tension", 50.0)], None));
+    near(t.shows(&ear, [0.0; 2], 5), [50.0, 0.0]);
+    near(t.shows(&ear, [0.0; 2], 6), [75.0, 0.0]);
+    t.act(|s| cmd::set_values(s, &spring, &[("active", 0.0)], None));
+    near(t.shows(&ear, [0.0; 2], 6), [100.0, 0.0]);
+}
+
+#[test]
+fn a_two_point_constraint_stays_on_both_pegs() {
+    let mut t = Test::new();
+    let body = t.drawings("body", &[(0, &[("hip", [0.0, 0.0]), ("foot", [0.0, 100.0])]), (5, &[("hip", [50.0, 10.0]), ("foot", [250.0, 10.0])])]);
+    let leg = t.drawings("leg", &[]);
+    let hold = t.run(|s| cmd::follow_peg(s, &leg, Node::new("core.twoPoints"), "first", cmd::peg_reference(&body, "hip")));
+    t.act(|s| cmd::set_param(s, &hold, "second", cmd::peg_reference(&body, "foot")));
+    near(t.shows(&leg, [7.0, 50.0], 0), [7.0, 50.0]);
+    for (from, to) in [([0.0, 0.0], [50.0, 10.0]), ([0.0, 100.0], [250.0, 10.0]), ([0.0, 50.0], [150.0, 10.0])] {
+        near(t.shows(&leg, from, 5), to);
+    }
+    // Twice as long, so half as wide.
+    near(t.shows(&leg, [10.0, 0.0], 5), [50.0, 5.0]);
+    t.act(|s| cmd::set_values(s, &hold, &[("volume", 0.0)], None));
+    near(t.shows(&leg, [10.0, 0.0], 5), [50.0, 0.0]);
+    // Tools go back the same way.
+    let route = t.c.route(t.e.scene(), &leg, 5).unwrap();
+    near(t.c.to_drawing(&route, [150.0, 0.0]).unwrap(), [10.0, 50.0]);
+    assert_eq!(t.problems(5), [""; 0]);
+}
+
+fn png(size: [u32; 2], pixels: &[[u8; 4]]) -> Vec<u8> {
+    let mut out = vec![];
+    let mut encoder = png::Encoder::new(&mut out, size[0], size[1]);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.write_header().unwrap().write_image_data(&pixels.concat()).unwrap();
+    out
+}
+
+#[test]
+fn colors_follow_the_picture_of_a_color_model() {
+    let dir = std::env::temp_dir().join(format!("studio-colors-{}", Id::new("t")));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (red, blue, green) = ([255, 0, 0, 255], [0, 0, 255, 255], [0, 255, 0, 255]);
+    let file = dir.join("Hero Day.png");
+    std::fs::write(&file, png([2, 1], &[red, blue])).unwrap();
+    let mut images = Images::load(&dir);
+    let id = images.add(&dir, &file).unwrap();
+    assert_eq!((id.as_str(), images.add(&dir, &file).unwrap() == id, images.all().len()), ("model-hero-day", true, 1));
+
+    let mut t = Test::new();
+    t.c.set_images(images.all().clone());
+    let models = BTreeMap::new();
+    let swatches = t.c.swatches(&models);
+    let picker = t.c.registry().picker("core.model", 1).unwrap();
+    // Changing to it finds the closest color, and a click picks another one.
+    let params = picker.start([0.9, 0.0, 0.1, 1.0], &swatches);
+    assert_eq!(picker.resolve(&params, &swatches).unwrap(), [1.0, 0.0, 0.0, 1.0]);
+    let params = picker.input(&params, &PickerInput::Point { id: 1, at: [1.7, 0.2] }, &swatches).unwrap();
+    let color = Color::Picked { picker: "core.model".into(), version: 1, params };
+    assert_eq!(swatches.resolve(&color).unwrap(), [0.0, 0.0, 1.0, 1.0]);
+    // It survives being saved.
+    assert_eq!(Color::read(color.write()).unwrap(), color);
+
+    let layer = t.drawings("a", &[]);
+    let point = StrokePoint { path: PathPoint::default(), width: 2.0 };
+    t.act(|s| cmd::draw_stroke(s, &layer, 0, Stroke { id: Id::new("s"), color: color.clone(), points: vec![point], pencil: None, extra: vec![] }, false));
+    let solid = t.node("core.solid", &[("color", color.write())]);
+    t.act(|s| Ok(cmd::connect(s, &solid, &cmd::composite(s, &Id::root()).unwrap(), "image")));
+    let shown = |t: &mut Test| {
+        let frame = t.c.compile(t.e.scene(), &BTreeMap::new(), 0);
+        let slot = frame.slots[frame.layers.iter().find(|l| f32::from_bits(frame.params[frame.slots[l.slot as usize] as usize + 3]) == 1.0).unwrap().slot as usize] as usize;
+        (frame.shapes[0].color, [0, 1, 2, 3].map(|i| f32::from_bits(frame.params[slot + i])), frame.problems.len())
+    };
+    assert_eq!(shown(&mut t), ([0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0], 0));
+    // Painting over the picture changes everything that uses it.
+    assert!(!images.refresh(&dir));
+    std::fs::write(dir.join("color-models/model-hero-day.png"), png([3, 1], &[red, green, red])).unwrap();
+    assert!(images.refresh(&dir));
+    t.c.set_images(images.all().clone());
+    assert_eq!(shown(&mut t), ([0.0, 1.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], 0));
+    // Without the picture it is reported, and hard to overlook.
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(images.refresh(&dir));
+    t.c.set_images(images.all().clone());
+    let (stroke, _, problems) = shown(&mut t);
+    assert_eq!((stroke, problems), ([1.0, 0.0, 1.0, 1.0], 1));
+}
+
+#[test]
+fn drawing_tools_work_through_the_node_api() {
+    let mut t = Test::new();
+    let layer = t.drawings("a", &[(0, &[]), (5, &[])]);
+    let part = |t: &Test, kind: &str| {
+        let scene = t.e.scene();
+        let block = &scene.blocks[&scene.layers[&layer].blocks[0]];
+        scene.groups[&block.places].nodes.iter().find(|n| scene.nodes[*n].kind == kind).unwrap().clone()
+    };
+    let values: Object = vec![("size".into(), float(10.0)), ("lightest".into(), float(50.0))];
+    let apply = |t: &mut Test, frame: i32, kind: &str, tool: &str, f: &dyn Fn(&Compiler, &Use, &Effect) -> Changes| {
+        let node = part(t, kind);
+        t.c.set_tool(Some((node.clone(), tool.into())));
+        let scene = t.e.scene().clone();
+        let effect = scene.effect_inside(&layer, &node, frame).unwrap();
+        let cel = effect.cel.unwrap().clone();
+        let changes = f(&t.c, &Use { tool_values: &values, ..Use::new(&scene) }, &effect);
+        if let Some(art) = changes.art.clone() {
+            t.act(|s| cmd::edit_art(s, &cel, changes.label.unwrap(), |a| *a = art));
+        }
+        (t.e.scene().cels[&cel].art.clone().unwrap(), changes)
+    };
+    let at = |x: f32, y: f32, pressure| Pointer { action: Action::Drag, at: [x, y], pressure, shift: false, ctrl: false };
+    // Pressure reaches the brush.
+    let (art, _) = apply(&mut t, 0, "core.stroke", "brush", &|c, u, e| {
+        let mut gesture = c.gesture(u, e).unwrap();
+        let line: Vec<Pointer> = (0..50).map(|i| at(i as f32 * 4.0, 0.0, Some(1.0))).collect();
+        c.gesture_pen(u, e, &mut *gesture, &line);
+        assert!(c.gesture_preview(u, e, &mut *gesture).stroke.is_some());
+        c.gesture_finish(u, e, gesture)
+    });
+    assert_eq!((art.strokes.len(), art.strokes[0].points[0].width), (1, 10.0));
+    // The first peg gets a name. On the next drawing, the same one comes first.
+    let press = |c: &Compiler, u: &Use, e: &Effect| c.pointer(u, e, &Pointer { action: Action::Press, ..at(3.0, 4.0, None) });
+    let names = |art: &Art| art.pegs.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&apply(&mut t, 0, "core.stroke", "peg", &press).0), ["peg-1"]);
+    t.act(|s| cmd::rename_peg(s, &layer, "peg-1", "hand"));
+    assert_eq!(names(&apply(&mut t, 0, "core.stroke", "peg", &press).0), ["hand", "peg-1"]);
+    assert_eq!(names(&apply(&mut t, 5, "core.stroke", "peg", &press).0), ["hand"]);
+    let (art, _) = apply(&mut t, 0, "core.stroke", "peg", &|c, u, e| {
+        assert_eq!(c.overlay(u, e).handles.iter().map(|h| &*h.name).collect::<Vec<_>>(), ["hand", "peg-1"]);
+        c.drag(u, e, &Drag { handle: 1, to: [50.0, 60.0], shift: false, ctrl: false })
+    });
+    assert_eq!(art.pegs[1].at, [50.0, 60.0]);
+    let (_, changes) = apply(&mut t, 0, "core.stroke", "peg", &|c, u, e| c.field(u, e, "name 1", &FieldInput::Text("elbow".into())));
+    assert_eq!(changes.rename_peg, Some(("peg-1".into(), "elbow".into())));
+    // Copying takes what the node holds, and each node only takes its own.
+    let node = part(&t, "core.stroke");
+    let copied = t.c.copy(&Use::new(t.e.scene()), &t.e.scene().effect_inside(&layer, &node, 0).unwrap()).unwrap();
+    let (art, _) = apply(&mut t, 5, "core.stroke", "brush", &|c, u, e| c.paste(u, e, &copied));
+    assert_eq!((art.strokes.len(), names(&art)), (1, vec!["hand".to_string(), "peg-1".into()]));
+    assert!(apply(&mut t, 5, "core.fill", "fill", &|c, u, e| c.paste(u, e, &copied)).1.say.is_some());
+    let (art, _) = apply(&mut t, 5, "core.stroke", "brush", &|c, u, e| c.clear(u, e));
+    assert!(art.strokes.is_empty() && art.pegs.is_empty());
+}
+
+#[test]
+fn a_pencil_uses_pressure_for_opacity_and_has_its_own_eraser() {
+    let mut t = Test::new();
+    let layer = t.drawings("a", &[(0, &[])]);
+    t.act(|s| cmd::add_part_to_layer(s, &layer, &Node::new("core.sketch")));
+    let (node, _) = t.e.scene().nodes.iter().find(|(_, n)| n.kind == "core.sketch").map(|(id, n)| (id.clone(), n.clone())).unwrap();
+    let values: Object = vec![("size".into(), float(6.0)), ("opacity".into(), float(50.0)), ("lightest".into(), float(0.0)), ("eraser".into(), float(20.0))];
+    let run = |t: &mut Test, tool: &str, path: &[(f32, f32, Option<f32>)]| {
+        t.c.set_tool(Some((node.clone(), tool.into())));
+        let scene = t.e.scene().clone();
+        let effect = scene.effect_inside(&layer, &node, 0).unwrap();
+        let with = Use { tool_values: &values, scale: 2.0, ..Use::new(&scene) };
+        let mut gesture = t.c.gesture(&with, &effect).unwrap();
+        let pen: Vec<Pointer> = path.iter().map(|(x, y, pressure)| Pointer { action: Action::Drag, at: [*x, *y], pressure: *pressure, shift: false, ctrl: false }).collect();
+        t.c.gesture_pen(&with, &effect, &mut *gesture, &pen);
+        let art = t.c.gesture_finish(&with, &effect, gesture).art.unwrap();
+        let cel = effect.cel.unwrap().clone();
+        t.act(|s| cmd::edit_art(s, &cel, "", |a| *a = art));
+        t.e.scene().cels[&cel].art.clone().unwrap()
+    };
+    let line: Vec<_> = (0..=100).map(|i| (i as f32 * 4.0, 0.0, Some(i as f32 / 100.0))).collect();
+    let art = run(&mut t, "pencil", &line);
+    let stroke = &art.sketches[0];
+    assert!(art.strokes.is_empty());
+    // The size is that of the picture, where the drawing shows at half its size.
+    assert_eq!(stroke.pencil, Some(12.0));
+    let (first, last) = (stroke.points[0].width, stroke.points.last().unwrap().width);
+    assert!(first < 0.01 && (last - 0.5).abs() < 0.01, "{first} {last}");
+    // The eraser cuts it in two, and leaves the opacity of the rest alone.
+    let art = run(&mut t, "eraser", &[(200.0, -50.0, None), (200.0, 50.0, None)]);
+    assert_eq!(art.sketches.len(), 2);
+    let end = art.sketches[0].points.last().unwrap();
+    assert!((end.path.position[0] - 174.0).abs() < 0.5 && (end.width - 174.0 / 800.0).abs() < 0.02, "{end:?}");
+    assert!(art.sketches.iter().all(|s| s.pencil == Some(12.0)));
+}

@@ -1,0 +1,18 @@
+[package]
+name = "studio-render"
+description = "Draws compiled frames on the GPU."
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+bytemuck = "1.25.2"
+png = "0.18.1"
+pollster = "1.0.3"
+studio-compiler = { path = "../studio-compiler" }
+wgpu = "30"
+
+[dev-dependencies]
+studio-model = { path = "../studio-model" }

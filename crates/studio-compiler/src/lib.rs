@@ -1,0 +1,37 @@
+//! The graph compiler described in `COMPILER.md`.
+//!
+//! [`Compiler::compile`] turns one frame of a scene into a list of layers and
+//! the data they use. [`Compiler::shader`] is the WGSL that draws them. The
+//! shader changes only when a new chain of nodes appears.
+
+mod affine;
+mod area;
+mod builtin;
+pub mod color;
+mod compile;
+mod drawing;
+mod effects;
+mod geometry;
+mod graph;
+pub mod lipsync;
+mod grid;
+pub mod icons;
+pub mod kernel;
+pub mod node;
+mod pegs;
+pub mod pickers;
+pub mod shape;
+mod shader;
+mod tiles;
+mod values;
+
+pub use area::Area;
+pub use color::{ColorPicker, Image, Images, PickerInput, Swatches, Widget};
+pub use compile::{Compiler, Frame, Ghost, GpuLayer, GpuShape, Onion, Route, Use};
+pub use geometry::Geometry;
+pub use graph::inputs;
+pub use node::{
+    Done, Job,
+    Action, Changes, Control, Data, Drag, Eval, Field, FieldInput, FieldKind, Gesture, GpuType, GpuValue, Handle, Icon, Input,
+    Line, Look, MapResult, NodeType, Overlay, PegValue, Pointer, Preview, Registry, Role, Setting, Socket, Style, Tool, ValueType, ViewOption,
+};

@@ -1,0 +1,152 @@
+//! Nodes that already exist, as blocks on the timeline.
+
+use super::{Builder, Refused, Result, get, layers_with, parent};
+use crate::edit::{Edit, Transaction};
+use crate::record::*;
+use crate::scene::Scene;
+use crate::Id;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+impl Builder {
+    /// Moves every wire of one thing to another.
+    fn move_wires(&mut self, from: &Id, to: &Id) {
+        for w in self.unwire(|w| w.from == *from || w.to == *from) {
+            let new = |id: &Id| if id == from { to.clone() } else { id.clone() };
+            let wire = Wire { from: new(&w.from), to: new(&w.to), ..Wire::clone(&w) };
+            self.push(Edit::Wire(Id::new("w"), Some(Arc::new(wire))));
+        }
+    }
+
+    /// An effect that is always active stays when its last block is deleted. It
+    /// takes the layer's place in the graph.
+    pub(super) fn return_to_graph(&mut self, block: &Block, layer: &Id) -> Result<()> {
+        let empty = self.scene.layers.get(layer).is_some_and(|l| l.blocks.is_empty());
+        let Some(home) = parent(&self.scene, layer).filter(|_| empty && self.scene.is_always_active(&block.places)) else { return Ok(()) };
+        if !layers_with(&self.scene, &block.places).is_empty() {
+            return Ok(());
+        }
+        let position = self.scene.layers[layer].position;
+        self.move_wires(layer, &block.places);
+        self.edit_node(&block.places, |n| {
+            n.position = position;
+            n.keys.values_mut().flatten().for_each(|k| k.frame = k.frame.saturating_add(block.start));
+        })?;
+        self.edit_group(&home, |g| g.nodes.push(block.places.clone()))?;
+        self.edit_layer(layer, |l| l.position = None)?;
+        self.restore_automatic(layer);
+        Ok(())
+    }
+
+    /// The frontmost row that feeds something, or else the front.
+    fn row_before(&self, home: &Group, id: &Id) -> usize {
+        let (mut seen, mut stack) = (BTreeSet::new(), vec![id]);
+        let mut found = home.rows.len();
+        while let Some(id) = stack.pop().filter(|_| seen.len() < 100_000) {
+            if !seen.insert(id) {
+                continue;
+            }
+            match home.rows.iter().position(|r| r == id) {
+                Some(i) => found = found.min(i),
+                None => stack.extend(self.scene.wires.values().filter(|w| w.is_image() && w.to == *id).map(|w| &w.from)),
+            }
+        }
+        if found == home.rows.len() { 0 } else { found }
+    }
+}
+
+/// Adds a block at a frame with something that exists: an effect or a drawing
+/// that already has blocks, or an effect that is only in the graph. The first
+/// kind goes on the layer it is on, since nothing can be on two. The second kind
+/// goes on `layer` if that is empty, or else on a new one called `name`, and is
+/// `length` frames long. Returns the layer.
+pub fn place(scene: &Scene, item: &Id, layer: Option<&Id>, name: &str, frame: i32, length: i32) -> Result<(Transaction, Id)> {
+    if length < 1 || frame < 0 {
+        return Err(Refused::TooShort);
+    }
+    let mut b = Builder::new(scene);
+    let id = Id::new("b");
+    if let Some(on) = layers_with(scene, item).first() {
+        let blocks = || scene.layers[on].blocks.iter().filter_map(|b| scene.blocks.get(b));
+        // Like the block before it.
+        let like = |b: &&Arc<Block>| b.places == *item;
+        let before = blocks().filter(like).filter(|b| b.start <= frame).max_by_key(|b| b.start);
+        let mut block = Block::clone(before.or(blocks().find(like)).ok_or(Refused::NotHere)?);
+        let next = blocks().map(|b| b.start).filter(|s| *s > frame).min().unwrap_or(i32::MAX);
+        let next = if frame < scene.info.length { next.min(scene.info.length) } else { next };
+        block.start = frame;
+        block.visible_length = block.visible_length.min(next - frame);
+        if !block.looping {
+            block.content_length = block.visible_length;
+            block.cels.retain(|(frame, _)| *frame < block.content_length);
+        }
+        b.attach(&id, block, on)?;
+        return Ok((b.done("Place node"), on.clone()));
+    }
+
+    let home = parent(scene, item).ok_or(Refused::NotHere)?;
+    let node = get(&scene.nodes, item)?;
+    // The parts of a drawing are placed together, and composites hold a group
+    // together.
+    if node.drawing.is_some() || node.kind == super::COMPOSITE || !super::holds_rows(scene, &home) {
+        return Err(Refused::NotHere);
+    }
+    let empty = |l: &&Id| scene.layers.get(*l).is_some_and(|r| r.blocks.is_empty()) && parent(scene, l).as_ref() == Some(&home);
+    let on = match layer.filter(empty) {
+        Some(layer) => {
+            b.unwire(|w| w.from == *layer || w.to == *layer);
+            layer.clone()
+        }
+        None => {
+            let new = Id::new("l");
+            b.push(Edit::Layer(new.clone(), Some(Arc::new(Layer::new(name)))));
+            let group = get(&scene.groups, &home)?;
+            // What is in front stays the same.
+            let at = b.row_before(&group, item);
+            b.edit_group(&home, |g| g.rows.insert(at, new.clone()))?;
+            new
+        }
+    };
+    b.edit_group(&home, |g| g.nodes.retain(|n| n != item))?;
+    b.move_wires(item, &on);
+    b.edit_layer(&on, |l| l.position = node.position)?;
+    // Its keyframes count from the block, and stay on the same frames.
+    let first = node.keys.values().flatten().map(|k| k.frame).min().unwrap_or(frame);
+    let start = frame.min(first).max(0);
+    b.edit_node(item, |n| {
+        n.position = None;
+        n.always_active.get_or_insert(true);
+        n.keys.values_mut().flatten().for_each(|k| k.frame -= start);
+    })?;
+    b.attach(&id, Block::new(item.clone(), start, (frame - start).saturating_add(length)), &on)?;
+    Ok((b.done("Place node"), on))
+}
+
+/// Whether an effect works on frames where no block shows it. For a layer, this
+/// is for every effect on it.
+pub fn set_always_active(scene: &Scene, id: &Id, on: bool) -> Result<Transaction> {
+    let mut b = Builder::new(scene);
+    let nodes: BTreeSet<Id> = match scene.layers.get(id) {
+        Some(layer) => layer.blocks.iter().filter_map(|b| Some(scene.blocks.get(b)?.places.clone())).collect(),
+        None => [id.clone()].into(),
+    };
+    let nodes: Vec<Id> = nodes.into_iter().filter(|n| scene.nodes.get(n).is_some_and(|n| n.drawing.is_none())).collect();
+    if nodes.is_empty() {
+        return Err(Refused::NotHere);
+    }
+    for node in nodes {
+        b.edit_node(&node, |n| n.always_active = Some(on))?;
+    }
+    Ok(b.done(if on { "Always active" } else { "Only active in blocks" }))
+}
+
+/// The value of that setting. `None` if there is no effect to have it.
+pub fn always_active(scene: &Scene, id: &Id) -> Option<bool> {
+    if let Some(node) = scene.nodes.get(id).filter(|n| n.drawing.is_none()) {
+        return Some(node.always_active.unwrap_or(layers_with(scene, id).is_empty()));
+    }
+    let blocks = scene.layers.get(id)?.blocks.iter().filter_map(|b| scene.blocks.get(b));
+    let mut nodes = blocks.filter(|b| scene.nodes.get(&b.places).is_some_and(|n| n.drawing.is_none())).peekable();
+    nodes.peek()?;
+    Some(nodes.any(|b| scene.is_always_active(&b.places)))
+}

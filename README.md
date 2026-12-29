@@ -1,0 +1,52 @@
+<p align="center">
+  <img src="crates/studio-app/assets/logo-pink.png" alt="Taffy" width="420">
+</p>
+
+<p align="center">Hand-drawn animation with some stretch.</p>
+
+Taffy is a free, open-source 2D animation program for people who like to play. Draw frame by frame, then bend, push and tween your drawings between the frames. Everything is made of vector shapes and connected nodes.
+
+![The Taffy window with a walking character, its node graph and its timeline](docs/screenshot.png)
+
+> **Taffy is at an early stage.** Expect bugs and changes, and keep copies of your work. It has mostly been tried on Windows.
+
+## What it does
+
+- **Drawing** with pen pressure, an eraser, onion skin, sketch layers, and fills that close small gaps
+- **Bending drawings** with curves, a mesh, or brushes that push the picture around
+- **A timeline** with keyframes, looping blocks, and drawing on twos or threes
+- **A node graph** for effects, colors, pegs and constraints
+- **Sound**, with lip-sync through [Rhubarb](https://github.com/DanielSWolf/rhubarb-lip-sync) (a separate download)
+- **Rendering** to MP4 (needs [ffmpeg](https://ffmpeg.org)), AVI or PNG pictures
+
+## Trying it
+
+There are no downloads yet, so you build it yourself. Install Rust 1.95 or newer from [rustup.rs](https://rustup.rs). On Linux, also install the ALSA development files (`libasound2-dev` on Debian and Ubuntu). Then:
+
+```
+git clone https://github.com/sirhatsley/taffy.git
+cd taffy
+cargo run --release -p studio-app
+```
+
+To start with a sample project:
+
+```
+cargo run -p studio-cli -- demo my-demo
+cargo run --release -p studio-app -- my-demo
+```
+
+## How it works
+
+| File | About |
+|---|---|
+| [DESIGN.md](DESIGN.md) | Goals and decisions |
+| [PLAN.md](PLAN.md) | What is built, how to use it, and what is missing |
+| [NODES.md](NODES.md) | The nodes, and ideas for more |
+| [COMPILER.md](COMPILER.md) | How nodes become shaders, and how to write a node |
+| [TIMELINE.md](TIMELINE.md) | How the timeline works |
+| [DATA_MODEL.md](DATA_MODEL.md) | The project files |
+
+## License
+
+Taffy is under the [GNU General Public License, version 3](LICENSE). The interface uses the font [Inter](https://rsms.me/inter/), under the [SIL Open Font License](crates/studio-app/fonts/Inter-LICENSE.txt).

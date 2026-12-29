@@ -1,0 +1,154 @@
+//! Settings of the program itself, kept between sessions.
+
+use crate::brand::NAME;
+use crate::onion;
+use crate::timeline::Shows;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use studio_model::json::{self, Fields, Object, Value};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Prefs {
+    pub show_graph: bool,
+    /// Always arrange the graph automatically.
+    pub organize: bool,
+    /// Leave things out of the graph that show nothing on the current frame.
+    pub hide_inactive: bool,
+    /// Play the sound of a frame when moving to it.
+    pub scrub: bool,
+    /// Show the name of the node and the drawing over the picture.
+    pub info: bool,
+    /// Folders of projects, the last one first.
+    pub recent: Vec<PathBuf>,
+    /// Where Rhubarb is, for lip-sync.
+    pub rhubarb: Option<PathBuf>,
+    /// What the timeline shows.
+    pub timeline: Shows,
+    pub onion: onion::Settings,
+    /// What the user shows and hides, by the names of nodes' view options.
+    pub options: BTreeMap<String, bool>,
+}
+
+impl Default for Prefs {
+    fn default() -> Prefs {
+        Prefs { show_graph: true, organize: false, hide_inactive: false, scrub: true, info: true, recent: vec![], rhubarb: None, timeline: Shows::default(), onion: onion::Settings::default(), options: BTreeMap::new() }
+    }
+}
+
+/// The settings file, in the folder named after the program.
+fn path(program: &str) -> Option<PathBuf> {
+    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let dir = if cfg!(windows) {
+        var("APPDATA")
+    } else if cfg!(target_os = "macos") {
+        var("HOME").map(|h| h.join("Library/Application Support"))
+    } else {
+        var("XDG_CONFIG_HOME").or(var("HOME").map(|h| h.join(".config")))
+    };
+    Some(dir?.join(program).join("settings.json"))
+}
+
+impl Prefs {
+    /// Anything missing or unreadable is the default.
+    pub fn load() -> Prefs {
+        let text = |program| path(program).and_then(|p| std::fs::read_to_string(p).ok());
+        // The program used to be called Animation Studio.
+        text(NAME).or_else(|| text("Animation Studio")).and_then(|text| Prefs::read(&text).ok()).unwrap_or_default()
+    }
+
+    /// Not being able to save these isn't worth interrupting anyone for.
+    pub fn save(&self) {
+        if let Some(path) = path(NAME)
+            && let Some(dir) = path.parent()
+            && std::fs::create_dir_all(dir).is_ok()
+        {
+            let _ = std::fs::write(&path, self.write());
+        }
+    }
+
+    fn read(text: &str) -> json::Result<Prefs> {
+        let mut f = Fields::new(json::parse(text)?)?;
+        let old = Prefs::default();
+        Ok(Prefs {
+            show_graph: f.read_or("showGraph", old.show_graph, |v| v.as_bool())?,
+            organize: f.read_or("organizeGraph", old.organize, |v| v.as_bool())?,
+            hide_inactive: f.read_or("hideInactive", old.hide_inactive, |v| v.as_bool())?,
+            scrub: f.read_or("scrubSound", old.scrub, |v| v.as_bool())?,
+            info: f.read_or("drawingName", old.info, |v| v.as_bool())?,
+            recent: f.read_or("recent", vec![], |v| json::list(&v, |p| p.as_str().map(PathBuf::from)))?,
+            rhubarb: f.read_or("rhubarb", None, |v| v.as_str().map(|p| Some(p.into())))?,
+            timeline: f.read_or("timeline", old.timeline, read_shows)?,
+            onion: f.read_or("onionSkin", old.onion, read_onion)?,
+            options: f.read_or("show", old.options, |v| Fields::new(v)?.rest().into_iter().map(|(name, on)| Ok((name, on.as_bool()?))).collect())?,
+        })
+    }
+
+    fn write(&self) -> String {
+        let all = [("showGraph", self.show_graph), ("organizeGraph", self.organize), ("hideInactive", self.hide_inactive), ("scrubSound", self.scrub), ("drawingName", self.info)];
+        let mut all = switches(&all);
+        all.push(("recent".into(), Value::Array(self.recent.iter().filter_map(|p| p.to_str()).map(Value::text).collect())));
+        all.extend(self.rhubarb.as_ref().and_then(|p| Some(("rhubarb".into(), Value::text(p.to_str()?)))));
+        let Shows { rates, markers, layer_onion } = self.timeline;
+        let shows = switches(&[("frameRates", rates), ("onionMarkers", markers), ("onionOnLayers", layer_onion)]);
+        all.push(("timeline".into(), Value::Object(shows)));
+        let o = &self.onion;
+        let mut onion = switches(&[("on", o.on), ("onlyLayer", o.only_layer)]);
+        let numbers = |list: &[i32]| Value::Array(list.iter().map(|n| Value::int((*n).into())).collect());
+        onion.push(("relative".into(), numbers(&o.relative)));
+        onion.push(("opacity".into(), Value::float(o.opacity)));
+        onion.push(("before".into(), numbers(&o.before.map(i32::from))));
+        onion.push(("after".into(), numbers(&o.after.map(i32::from))));
+        all.push(("onionSkin".into(), Value::Object(onion)));
+        all.push(("show".into(), Value::Object(self.options.iter().map(|(name, on)| (name.clone(), Value::Bool(*on))).collect())));
+        json::write(&Value::Object(all))
+    }
+}
+
+fn switches(all: &[(&str, bool)]) -> Object {
+    all.iter().map(|(name, on)| (name.to_string(), Value::Bool(*on))).collect()
+}
+
+fn read_shows(v: Value) -> json::Result<Shows> {
+    let (mut f, old) = (Fields::new(v)?, Shows::default());
+    Ok(Shows {
+        rates: f.read_or("frameRates", old.rates, |v| v.as_bool())?,
+        markers: f.read_or("onionMarkers", old.markers, |v| v.as_bool())?,
+        layer_onion: f.read_or("onionOnLayers", old.layer_onion, |v| v.as_bool())?,
+    })
+}
+
+fn read_onion(v: Value) -> json::Result<onion::Settings> {
+    let (mut f, old) = (Fields::new(v)?, onion::Settings::default());
+    let color = |v: Value| -> json::Result<[u8; 3]> {
+        let all: Vec<i32> = json::list(&v, |n| n.as_int())?;
+        all.iter().map(|n| (*n).clamp(0, 255) as u8).collect::<Vec<_>>().try_into().or_else(|_| json::err("expected three numbers"))
+    };
+    let mut relative = f.read_or("relative", old.relative, |v| json::list(&v, |n| n.as_int()))?;
+    relative.retain(|n| *n != 0 && n.abs() <= onion::FAR);
+    relative.sort_unstable();
+    relative.dedup();
+    Ok(onion::Settings {
+        on: f.read_or("on", old.on, |v| v.as_bool())?,
+        only_layer: f.read_or("onlyLayer", old.only_layer, |v| v.as_bool())?,
+        relative,
+        opacity: f.read_or("opacity", old.opacity, |v| v.as_float())?.clamp(0.0, 100.0),
+        before: f.read_or("before", old.before, color)?,
+        after: f.read_or("after", old.after, color)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_survive_and_missing_ones_are_the_default() {
+        let onion = onion::Settings { on: true, only_layer: true, relative: vec![-5, 2], opacity: 30.0, before: [1, 2, 3], after: [4, 5, 255] };
+        let timeline = Shows { rates: true, markers: false, layer_onion: false };
+        let options = [("acme.guides".to_string(), false)].into();
+        let prefs = Prefs { show_graph: false, organize: true, hide_inactive: true, scrub: false, info: false, recent: vec!["/a/b".into()], rhubarb: Some("/r/rhubarb".into()), timeline, onion, options };
+        assert_eq!(Prefs::read(&prefs.write()), Ok(prefs));
+        assert_eq!(Prefs::read("{ \"organizeGraph\": true }"), Ok(Prefs { organize: true, ..Prefs::default() }));
+        assert!(Prefs::read("nonsense").is_err());
+    }
+}

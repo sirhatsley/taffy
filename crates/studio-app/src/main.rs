@@ -1,0 +1,47 @@
+//! The desktop program: a viewport, a timeline and playback.
+//! `taffy [project folder]`
+
+// Without this, Windows also opens a console window.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod audio;
+mod brand;
+mod controls;
+mod fields;
+mod graph;
+mod info;
+mod layout;
+mod menu;
+mod onion;
+mod picker;
+mod player;
+mod prefs;
+mod presets;
+mod render;
+mod scenes;
+mod search;
+mod sounds;
+mod speech;
+mod theme;
+mod timeline;
+mod viewport;
+
+use eframe::egui;
+use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+fn main() -> eframe::Result {
+    let dir = std::env::args_os().nth(1).map(PathBuf::from);
+    let mut options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 860.0]).with_min_inner_size([480.0, 360.0]).with_app_id("taffy").with_icon(brand::icon()),
+        ..Default::default()
+    };
+    let mut gpu = WgpuConfiguration::default();
+    if let WgpuSetup::CreateNew(setup) = &mut gpu.wgpu_setup {
+        setup.device_descriptor = Arc::new(studio_render::Renderer::device);
+    }
+    options.wgpu_options = gpu;
+    eframe::run_native(brand::NAME, options, Box::new(|cc| Ok(Box::new(app::App::new(cc, dir)))))
+}

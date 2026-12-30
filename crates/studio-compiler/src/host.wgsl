@@ -9,6 +9,9 @@ struct Ctx {
     // For `random`.
     pixel: u32,
     sample: u32,
+    // How far the texture of brushes is moved, in bumps of their grain. A node can
+    // add to this before it passes it to its input, as Line boil does.
+    grain: vec2f,
 }
 
 // A list of numbers that a node worked out for this frame.
@@ -259,7 +262,7 @@ fn studio_in_tip(first: u32, count: u32, p: vec2f) -> bool {
 }
 
 // The color of a stroke that has a brush. `ink.rs` tells what is in its rows.
-fn studio_brush_color(shape: studio_Shape, at: u32, count: u32, p: vec2f) -> vec4f {
+fn studio_brush_color(shape: studio_Shape, at: u32, count: u32, p: vec2f, moved: vec2f) -> vec4f {
     let more = shape.first + shape.count;
     let head = 2u * (more + shape.count);
     let nib = studio_curves[head];
@@ -274,8 +277,8 @@ fn studio_brush_color(shape: studio_Shape, at: u32, count: u32, p: vec2f) -> vec
     let own = last.w;
     let kind = u32(grain.x);
     var high = 1.0;
-    if (kind > 0u && kind != 9u || kind == 9u && nib.w > 0.0) { high = studio_surface(kind, p * grain.y + hairs.xy); }
-    let bump = p * edge.z + vec2f(own, -own);
+    if (kind > 0u && kind != 9u || kind == 9u && nib.w > 0.0) { high = studio_surface(kind, p * grain.y + hairs.xy + moved); }
+    let bump = p * edge.z + vec2f(own, -own) + moved;
     var ragged = 0.5;
     if (rough > 0.0) { ragged = noise_at(bump, 26u); }
 
@@ -351,8 +354,8 @@ fn studio_brush_color(shape: studio_Shape, at: u32, count: u32, p: vec2f) -> vec
         }
         if (strongest <= 0.0) { return vec4f(0.0); }
         if (directed) {
-            if (hairs.z > 0.0) { strongest *= studio_bristle(vec4f(hairs.zw, mixed.x, own), 0.5 + 0.5 * nearest.y / thick, nearest.x, nearest.z); }
-            if (kind == 9u) { high = studio_surface(kind, vec2f(nearest.x * last.z * grain.y, nearest.y * grain.y + own)); }
+            if (hairs.z > 0.0) { strongest *= studio_bristle(vec4f(hairs.zw, mixed.x, own), 0.5 + 0.5 * nearest.y / thick, nearest.x + moved.x, nearest.z); }
+            if (kind == 9u) { high = studio_surface(kind, vec2f(nearest.x * last.z * grain.y, nearest.y * grain.y + own) + moved); }
             if (kind > 0u) { strongest *= studio_grain(high, grain.z, grain.w, nearest.z); }
         }
         if (wet > 0.0) { strongest *= 1.0 - 0.75 * wet * (1.0 - smoothstep(0.55, 1.0, inside)); }
@@ -423,7 +426,7 @@ fn shapes_color(shapes: Shapes, p: vec2f) -> vec4f {
                 case 0u: { color = studio_over(color, f32(studio_in_fill(shape.first, at + 3u, count, bitcast<i32>(studio_grids[at + 2u]), p)) * shape.color); }
                 case 1u: { color = studio_over(color, f32(studio_in_stroke(shape.first, at + 3u, count, p)) * shape.color); }
                 case 2u: { color = studio_over(color, studio_in_pencil(shape.first, at + 3u, count, shape.radius, p) * shape.color); }
-                default: { color = studio_over(color, studio_brush_color(shape, at + 3u, count, p)); }
+                default: { color = studio_over(color, studio_brush_color(shape, at + 3u, count, p, vec2f(0.0))); }
             }
             at += 3u + count;
             if (color.a >= studio_opaque) { return color; }
@@ -433,7 +436,7 @@ fn shapes_color(shapes: Shapes, p: vec2f) -> vec4f {
 }
 
 // The color of some lists of strokes, with and without brushes, at a point.
-fn strokes_color(shapes: Shapes, p: vec2f) -> vec4f {
+fn strokes_color(shapes: Shapes, p: vec2f, ctx: Ctx) -> vec4f {
     var color = vec4f(0.0);
     for (var i = 0u; i < shapes.count; i++) {
         let grid = studio_params[shapes.first + 2u * i];
@@ -444,7 +447,7 @@ fn strokes_color(shapes: Shapes, p: vec2f) -> vec4f {
             let shape = studio_shapes[first + studio_grids[at]];
             let count = studio_grids[at + 1u];
             if (shape.kind == 3u) {
-                color = studio_over(color, studio_brush_color(shape, at + 3u, count, p));
+                color = studio_over(color, studio_brush_color(shape, at + 3u, count, p, ctx.grain));
             } else {
                 color = studio_over(color, f32(studio_in_stroke(shape.first, at + 3u, count, p)) * shape.color);
             }
@@ -607,7 +610,7 @@ fn studio_main(@builtin(global_invocation_id) invocation: vec3u) {
     for (var s = 0u; s < studio_frame.samples; s++) {
         // An evenly spread sequence, shifted differently for each pixel.
         let n = f32(studio_frame.first_sample + s);
-        let ctx = Ctx(studio_frame.time, studio_frame.pixel_size, at, studio_frame.first_sample + s);
+        let ctx = Ctx(studio_frame.time, studio_frame.pixel_size, at, studio_frame.first_sample + s, vec2f(0.0));
         let jitter = fract(shift + n * vec2f(0.7548776662, 0.5698402910));
         let p = studio_frame.origin + (vec2f(id) + jitter) * studio_frame.pixel_size;
         var color = vec4f(0.0);

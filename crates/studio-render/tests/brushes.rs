@@ -109,3 +109,44 @@ fn a_flat_nib_is_wide_in_one_direction_and_flat_ends_are_straight() {
     assert_eq!((columns[0], columns[1], columns[5], columns[6]), (0, 0, 0, 0));
     assert!(columns[2..5].iter().all(|h| (29..=32).contains(h)), "{columns:?}");
 }
+
+#[test]
+fn line_boil_changes_the_texture_and_can_leave_the_line_alone() {
+    let mut renderer = Renderer::new().unwrap();
+    let mut boiled = |brush: Object, texture: f32, frame: i32| {
+        let mut e = Editor::new(Scene::new("Test", 8));
+        let (t, drawing) = cmd::add_layer(e.scene(), &Id::root(), "drawing").unwrap();
+        e.apply(t).unwrap();
+        e.apply(cmd::add_drawing(e.scene(), &drawing, 0).unwrap().0).unwrap();
+        // It holds for the whole scene.
+        let block = e.scene().layers[&drawing].blocks[0].clone();
+        e.apply(cmd::fit_block(e.scene(), &block, 8).unwrap()).unwrap();
+        e.apply(cmd::draw_stroke(e.scene(), &drawing, 0, stroke(brush, 30.0, false), false).unwrap()).unwrap();
+        let (t, boil) = cmd::add_layer(e.scene(), &Id::root(), "boil").unwrap();
+        e.apply(t).unwrap();
+        let mut node = Node::new("core.boil");
+        node.params = vec![("amount".into(), Value::float(0.0)), ("texture".into(), Value::float(texture))];
+        e.apply(cmd::add_node(e.scene(), &boil, node, 0, 8).unwrap().0).unwrap();
+        e.apply(cmd::connect(e.scene(), &drawing, &boil, "image")).unwrap();
+        let mut compiler = Compiler::new(Registry::builtin());
+        let frame = compiler.compile(e.scene(), &BTreeMap::new(), frame);
+        assert_eq!(frame.problems, []);
+        renderer.render(&compiler, &frame, &View { origin: [0.0; 2], pixel_size: 1.0, size: SIZE }, 4).unwrap()
+    };
+    let differ = |a: &Image, b: &Image| a.pixels.iter().zip(&b.pixels).filter(|(a, b)| (a[3] - b[3]).abs() > 0.1).count();
+    let brush = |values: &[(&str, Value)]| ink::save(&values.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(), 30.0, 0.1, 1.0, 3);
+    let textured = [
+        ("grain", brush(&[("grain", Value::text("Paper"))])),
+        ("streaks", brush(&[("grain", Value::text("Streaks"))])),
+        ("edge", brush(&[("rough", Value::float(80.0))])),
+        ("bristles", brush(&[("bristles", Value::float(12.0)), ("dry", Value::float(70.0))])),
+    ];
+    for (name, values) in textured {
+        // By default, every frame is another one, until the four versions repeat.
+        let first = boiled(values.clone(), 100.0, 0);
+        assert!(differ(&first, &boiled(values.clone(), 100.0, 1)) > 100, "{name}");
+        assert!(boiled(values.clone(), 100.0, 4) == first, "{name}");
+        assert!(boiled(values.clone(), 0.0, 0) == boiled(values, 0.0, 1), "{name}");
+    }
+    assert!(boiled(vec![], 100.0, 0) == boiled(vec![], 100.0, 1), "a plain line has no texture");
+}

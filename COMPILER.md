@@ -176,6 +176,7 @@ A stroke being drawn is compiled as its own small list of shapes in front of the
 
 ### What the compiler does with it
 
+- **Passes on `ctx`.** A node can change a copy of it for its input. Line boil adds to `ctx.grain`, which moves the texture of brushes in every stroke behind it.
 - **Renames** every module-level name to include the node's ID and version, because WGSL has no namespaces.
 - **Replaces `input_image`** with a direct call to the next node in the chain.
 - **Asks each node for its area**, so tiles can skip its layers. A node that doesn't say is drawn everywhere, which is correct but slower.

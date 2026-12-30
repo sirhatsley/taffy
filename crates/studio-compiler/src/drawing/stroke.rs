@@ -269,7 +269,7 @@ impl NodeType for Stroke {
     fn kernel(&self) -> &str {
         "
 fn sample(p: vec2f, ctx: Ctx) -> vec4f {
-    return strokes_color(params.shapes, p);
+    return strokes_color(params.shapes, p, ctx);
 }"
     }
 }

@@ -401,7 +401,7 @@ Each keyframe has a type, which says how the value goes on from there. Right-cli
 |---|---|---|
 | Curve deform | Bends a drawing along a curve | Click along the part to bend, then double-click or press Enter. After that, drag the points |
 | Mesh warp | Warps a drawing with a grid of points | Drag a frame around the part to warp, then drag the points. With Shift, nearby points come along |
-| Line boil | Moves lines a little, differently every few frames | Open the drawing in the graph (double-click it), add the effect, and drop it on the wire from Stroke. The fills then stay still |
+| Line boil | Moves lines a little, differently on every frame or every few. "Boil texture" does the same with the grain, rough edges and dry spots of brushes; with an Amount of 0, only those move. Stamps stay in their places | Open the drawing in the graph (double-click it), add the effect, and drop it on the wire from Stroke. The fills then stay still |
 | Fast blur | Softens its input | Set the radius |
 | Displacement Brush | Pushes a drawing around with brushes | Paint on the picture. See below |
 

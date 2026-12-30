@@ -26,7 +26,9 @@ Taffy is a free, open-source 2D animation program for people who like to play. D
 
 ## Trying it
 
-There are no downloads yet, so you build it yourself. Install Rust 1.95 or newer from [rustup.rs](https://rustup.rs). On Linux, also install the ALSA development files (`libasound2-dev` on Debian and Ubuntu). Then:
+If the [releases page](https://github.com/sirhatsley/taffy/releases) has a download for your system, unpack it and open Taffy. The programs aren't signed, so Windows and macOS warn about them the first time.
+
+To build it yourself, install Rust 1.95 or newer from [rustup.rs](https://rustup.rs). On Linux, also install the ALSA development files (`libasound2-dev` on Debian and Ubuntu). Then:
 
 ```
 git clone https://github.com/sirhatsley/taffy.git
@@ -51,6 +53,7 @@ cargo run --release -p studio-app -- my-demo
 | [COMPILER.md](COMPILER.md) | How nodes become shaders, and how to write a node |
 | [TIMELINE.md](TIMELINE.md) | How the timeline works |
 | [DATA_MODEL.md](DATA_MODEL.md) | The project files |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Branches, checks and releases |
 
 ## License
 

@@ -1,6 +1,9 @@
 # Rust
 /target/
 
+# Made by .github/scripts/package.sh
+/dist/
+
 # Working files that aren't part of the program
 /Claude outputs/
 /_to_delete/

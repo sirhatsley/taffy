@@ -1,0 +1,144 @@
+# Builds Taffy for every system, then creates the tag and the GitHub release.
+# How to use it: CONTRIBUTING.md, "Making a release".
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish (create the tag and the release). Turn off to only try the builds.
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the version from Cargo.toml
+        id: version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "studio-app").version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Taffy $version" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check that it can be released
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.version.outputs.version }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Releases are made from main. Turn off Publish to try the builds of another branch."
+            exit 1
+          fi
+          tags=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq '.[].ref')
+          if grep -qxF "refs/tags/$TAG" <<< "$tags"; then
+            echo "::error::$TAG already exists. Change the version in Cargo.toml first."
+            exit 1
+          fi
+
+  checks:
+    name: Checks
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Build for ${{ matrix.name }}
+    needs: version
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      matrix:
+        include:
+          - name: Windows
+            os: windows-2025
+            system: windows-x64
+            targets: x86_64-pc-windows-msvc
+            # So that it also runs where the Visual C++ runtime isn't installed.
+            rustflags: -C target-feature=+crt-static
+          - name: macOS
+            os: macos-26
+            system: macos-universal
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+          - name: Linux
+            os: ubuntu-24.04
+            system: linux-x64
+            targets: x86_64-unknown-linux-gnu
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGETS: ${{ matrix.targets }}
+      RUSTFLAGS: ${{ matrix.rustflags }}
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install system packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - name: Install Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add $TARGETS
+      - name: Build
+        run: |
+          for target in $TARGETS; do
+            cargo build --release --locked -p studio-app -p studio-cli --target "$target"
+          done
+      - name: Package
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          SYSTEM: ${{ matrix.system }}
+        run: .github/scripts/package.sh "$VERSION" "$SYSTEM" $TARGETS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: taffy-${{ matrix.system }}
+          path: dist/taffy-*
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    if: inputs.publish
+    needs: [version, checks, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create the tag and the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          cd dist
+          sha256sum taffy-* > SHA256SUMS.txt
+          options=()
+          case "$VERSION" in *-*) options+=(--prerelease) ;; esac
+          # gh uploads the files to a draft and publishes it at the end, which creates the tag.
+          gh release create "v$VERSION" taffy-* SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --title "Taffy $VERSION" --generate-notes "${options[@]}"

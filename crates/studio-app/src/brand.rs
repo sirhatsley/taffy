@@ -21,7 +21,7 @@ pub fn icon() -> IconData {
 pub fn logo(ctx: &egui::Context) -> TextureHandle {
     let IconData { rgba, width, height } = read(include_bytes!("../assets/logo-pink.png"));
     let image = ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &rgba);
-    ctx.load_texture("logo", image, TextureOptions::LINEAR)
+    ctx.load_texture("logo", image, TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR })
 }
 
 /// The icon, drawn at any size: a pulled piece of taffy, as in assets/icon.svg.

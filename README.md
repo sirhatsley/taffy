@@ -24,6 +24,8 @@ Taffy is a free, open-source 2D animation program for people who like to play. D
 - **Sound**, with lip-sync through [Rhubarb](https://github.com/DanielSWolf/rhubarb-lip-sync) (a separate download)
 - **Rendering** to MP4 (needs [ffmpeg](https://ffmpeg.org), as videos do), AVI or PNG pictures
 
+![Eight brushes on a drawing, and the library they come from. All of them are vectors](docs/brushes.png)
+
 ![Bending the scarf with a curve. It is one drawing, moved by four keyframes that repeat](docs/bending.png)
 
 ## Trying it

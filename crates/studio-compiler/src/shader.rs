@@ -106,6 +106,7 @@ impl Programs {
                 GpuType::Vec2 => ("vec2f", format!("vec2f({}, {})", float(0), float(1))),
                 GpuType::Vec4 => ("vec4f", format!("vec4f({}, {}, {}, {})", float(0), float(1), float(2), float(3))),
                 GpuType::Shapes => ("Shapes", format!("Shapes({}, {})", word(0), word(1))),
+                GpuType::Picture => ("Picture", format!("Picture({}, {}, {})", word(0), word(1), word(2))),
                 GpuType::Numbers => ("Numbers", format!("Numbers({}, {})", word(0), word(1))),
             };
             writeln!(fields, "{name}: {wgsl},").unwrap();
@@ -168,6 +169,7 @@ impl GpuType {
         match self {
             GpuType::Float => 1,
             GpuType::Vec2 | GpuType::Shapes | GpuType::Numbers => 2,
+            GpuType::Picture => 3,
             GpuType::Vec4 => 4,
         }
     }

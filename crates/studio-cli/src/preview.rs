@@ -15,6 +15,7 @@ pub fn write(dir: &Path, file: &Path) -> Result<()> {
 
     let mut compiler = Compiler::new(Registry::builtin());
     compiler.set_images(Images::load(dir).all().clone());
+    compiler.set_page(project.resolution, project.frame_rate);
     compiler.prepare(&scene);
     let mut frames = String::new();
     let mut generations = std::collections::BTreeSet::new();
@@ -35,13 +36,20 @@ pub fn write(dir: &Path, file: &Path) -> Result<()> {
         eprintln!("{p}");
     }
 
+    let shader = compiler.shader();
+    // The function itself, and then each use.
+    let pictures = shader.matches("picture_at(").count() > 1;
+    if pictures {
+        eprintln!("Bitmaps and videos don't show in a preview. Use `render` or `movie` to see them");
+    }
+
     let [width, height] = project.resolution;
     let [rate, per] = project.frame_rate;
     let data = format!(
-        "{{\"name\": {}, \"size\": [{width}, {height}], \"rate\": {}, \"shader\": {}, \"geometry\": {geometry}, \"frames\": [\n{}]}}",
+        "{{\"name\": {}, \"size\": [{width}, {height}], \"rate\": {}, \"pictures\": {pictures}, \"shader\": {}, \"geometry\": {geometry}, \"frames\": [\n{}]}}",
         script_text(&scene.info.name),
         f64::from(rate) / f64::from(per),
-        script_text(&compiler.shader()),
+        script_text(&shader),
         frames.trim_end().trim_end_matches(','),
     );
     let page = include_str!("preview.html").replacen("/*DATA*/null", &data, 1);

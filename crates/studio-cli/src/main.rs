@@ -7,7 +7,8 @@ mod runner;
 
 use std::path::Path;
 use std::process::ExitCode;
-use studio_model::{Id, Scene, store};
+use studio_compiler::Saved;
+use studio_model::{Id, Scene, commands as cmd, files, store};
 
 const USAGE: &str = "\
 Usage:
@@ -61,7 +62,10 @@ fn check(dir: &Path) -> Result<bool> {
     let mut problems: Vec<String> = project.problems.iter().map(|p| p.to_string()).collect();
     for id in &project.value.scenes {
         match store::load_scene(dir, id) {
-            Ok(scene) => problems.extend(scene.problems.iter().map(|p| p.to_string())),
+            Ok(scene) => {
+                problems.extend(scene.problems.iter().map(|p| p.to_string()));
+                problems.extend(missing_files(dir, &scene.value));
+            }
             Err(e) => problems.push(e.to_string()),
         }
     }
@@ -70,6 +74,21 @@ fn check(dir: &Path) -> Result<bool> {
     }
     println!("{} scene(s), {} problem(s)", project.value.scenes.len(), problems.len());
     Ok(problems.is_empty())
+}
+
+/// The files that a scene uses and that aren't there.
+fn missing_files(dir: &Path, scene: &Scene) -> Vec<String> {
+    let mut all: std::collections::BTreeSet<String> = cmd::pictures_in(scene).into_iter().map(String::from).collect();
+    all.extend(scene.layers.values().flat_map(|l| &l.sounds).map(|s| s.file.clone()));
+    for (_, value) in scene.nodes.values().flat_map(|n| &n.params).filter(|(key, _)| key == cmd::FILES) {
+        match Saved::read(value) {
+            Some(Saved::Series { folder, files }) => all.extend(files.iter().map(|f| format!("{folder}/{f}"))),
+            Some(Saved::Video { file, .. }) => drop(all.insert(file.into())),
+            None => {}
+        }
+    }
+    let gone = |file: &String| !files::resolve(dir, file).is_ok_and(|p| p.is_file());
+    all.into_iter().filter(gone).map(|file| format!("{}: {file} was not found", scene.info.id)).collect()
 }
 
 fn show(dir: &Path) -> Result<()> {

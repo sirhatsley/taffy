@@ -1,9 +1,10 @@
 //! Changes made on the timeline: blocks, rows and keyframes.
 
-use super::{Builder, Refused, Result, get, next_name, parent};
+use super::{Builder, Refused, Result, get, next_name, parent, plays_files};
 use crate::edit::{Edit, Transaction};
 use crate::json::Value;
-use crate::keys::{Ease, Key, write_list};
+use crate::Expression;
+use crate::keys::{Ease, Key, make_curve, split_curve, write_list};
 use crate::record::*;
 use crate::scene::Scene;
 use crate::Id;
@@ -243,6 +244,9 @@ pub fn trim_start(scene: &Scene, id: &Id, start: i32) -> Result<Transaction> {
     block.visible_length = block.visible_length.saturating_sub(by);
     if !block.looping {
         block.content_length = block.visible_length;
+        if plays_files(scene, &block.places) {
+            block.from = block.from.saturating_add(by);
+        }
         block.cels.iter_mut().for_each(|(frame, _)| *frame = frame.saturating_sub(by));
         // The one that was showing holds from the new start.
         let first = block.cels.iter().rposition(|(frame, _)| *frame <= 0).unwrap_or(0);
@@ -387,6 +391,7 @@ pub fn move_row(scene: &Scene, row: &Id, to: &Place) -> Result<Transaction> {
             b.rehome(&id)?;
         }
     }
+    b.forget_order(&super::ends(scene, row))?;
     Ok(b.done("Move row"))
 }
 
@@ -399,15 +404,27 @@ pub fn set_length(scene: &Scene, length: i32) -> Result<Transaction> {
 }
 
 /// Puts a key at a frame, or changes the one that is there.
-fn put(keys: &mut Vec<Key>, mut key: Key) {
+pub(super) fn put(keys: &mut Vec<Key>, mut key: Key) {
     match keys.binary_search_by_key(&key.frame, |k| k.frame) {
         Ok(i) => (keys[i].value, keys[i].list) = (key.value, key.list),
         Err(i) => {
-            // It goes on as the key before does.
-            key.ease = i.checked_sub(1).map_or(Ease::default(), |i| keys[i].ease);
+            // It goes on as the key before does. A formula ends here instead.
+            let ease = i.checked_sub(1).map_or(Ease::default(), |i| keys[i].ease);
+            if !matches!(ease, Ease::Curve | Ease::Expression) {
+                key.ease = ease;
+            }
             keys.insert(i, key);
+            split_curve(keys, i);
+            if ease == Ease::Curve {
+                make_curve(keys, i);
+            }
         }
     }
+}
+
+/// Whether a formula decides a setting on a frame.
+fn is_formula(keys: &[Key], frame: i32) -> bool {
+    keys.iter().rev().find(|k| k.frame <= frame).is_some_and(|k| k.ease == Ease::Expression)
 }
 
 /// Changes a setting outside its keyframes.
@@ -424,6 +441,9 @@ pub fn set_values(scene: &Scene, node: &Id, values: &[(&str, f32)], frame: Optio
     let keys = &get(&scene.nodes, node)?.keys;
     if frame.is_none() && values.iter().any(|(name, _)| keys.contains_key(*name)) {
         return Err(Refused::NotActive);
+    }
+    if values.iter().any(|(name, _)| keys.get(*name).zip(frame).is_some_and(|(keys, frame)| is_formula(keys, frame))) {
+        return Err(Refused::Expression);
     }
     let mut b = Builder::new(scene);
     b.edit_node(node, |n| {
@@ -540,13 +560,31 @@ pub fn move_keys(scene: &Scene, keys: &[(Id, i32)], by: i32, copy: bool) -> Resu
     Ok(b.done(if copy { "Copy keyframes" } else { "Move keyframes" }))
 }
 
+/// Changes the type of one key. A list can't be a curve or have a formula.
+pub(super) fn change_ease(keys: &mut [Key], i: usize, ease: Ease) {
+    if !keys[i].list.is_empty() && !Ease::FOR_LISTS.contains(&ease) {
+        return;
+    }
+    if ease == Ease::Curve {
+        return make_curve(keys, i);
+    }
+    keys[i].set_ease(ease);
+    if ease == Ease::Expression {
+        // The same number as before, until someone types something else.
+        keys[i].expression.get_or_insert_with(|| Expression::new("value"));
+    }
+}
+
 /// Changes the type of the keys at some frames, for one setting or for all.
 pub fn set_ease(scene: &Scene, keys: &[(Id, i32)], setting: Option<&str>, ease: Ease) -> Result<Transaction> {
     let mut b = Builder::new(scene);
     for (node, frame) in keys {
         b.edit_node(node, |n| {
-            let chosen = n.keys.iter_mut().filter(|(name, _)| setting.is_none_or(|s| s == **name));
-            chosen.flat_map(|(_, keys)| keys).filter(|k| k.frame == *frame).for_each(|k| k.ease = ease);
+            for (_, keys) in n.keys.iter_mut().filter(|(name, _)| setting.is_none_or(|s| s == **name)) {
+                if let Some(i) = keys.iter().position(|k| k.frame == *frame) {
+                    change_ease(keys, i, ease);
+                }
+            }
         })?;
     }
     Ok(b.done("Change keyframe type"))

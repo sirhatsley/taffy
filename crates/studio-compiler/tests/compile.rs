@@ -676,7 +676,7 @@ fn chains_that_are_no_longer_used_leave_the_shader() {
 
 fn with_sketch(e: &mut Editor, red: f32, sketch: f32) -> Id {
     let layer = drawing(e, &Id::root(), red);
-    act(e, |s| cmd::add_part_to_layer(s, &layer, &Node::new("core.sketch")));
+    act(e, |s| cmd::add_part_to_layer(s, &layer, &Node::new("core.sketch"), true));
     let cel = e.scene().cel_at(&layer, 0).unwrap().clone();
     act(e, |s| cmd::edit_art(s, &cel, "", |a| a.sketches.push(Stroke { pencil: Some(8.0), ..stroke(sketch) })));
     layer

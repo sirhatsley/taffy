@@ -3,7 +3,8 @@ mod marks;
 mod sound;
 
 use crate::controls::{KEYED, paint_icon, diamond, ease_menu, paint_key};
-use crate::graph::{label, layer_name};
+use crate::graph::{Item, label, layer_name};
+use crate::imports::Choice;
 use crate::onion;
 use crate::player::Player;
 use crate::search::{Answer, Entry, Search, new_node};
@@ -16,7 +17,7 @@ use eframe::egui::{
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
-use studio_compiler::{Icon, NodeType, Registry, Role, ValueType};
+use studio_compiler::{Icon, MediaKind, NodeType, Registry, Role, ValueType};
 use studio_model::commands::{self as cmd, Holds, Place};
 use studio_model::{Block, Ease, Effect, Id, Key as Keyframe, Node, Preset, Scene, Transaction};
 
@@ -37,8 +38,10 @@ pub enum Action {
     Select(Id),
     /// Add a type of node to every drawing on a layer, or remove it.
     Part { layer: Id, kind: String, add: bool },
-    /// Ask for sound files, and put them on a layer. Without one they get a layer.
-    ImportSound { layer: Option<Id>, frame: i32 },
+    /// Ask for files, and put them on a layer. Without one they get a layer.
+    Import { what: Choice, layer: Option<Id>, frame: i32 },
+    /// Whether to refer to files instead of copying them.
+    Refer(bool),
     /// Selects a node inside a drawing on a layer, or one in the graph.
     Inside { layer: Option<Id>, node: Id },
     /// Adds an empty layer above a row, or at the front.
@@ -61,6 +64,8 @@ pub struct Look<'a> {
     /// The sound files that have been read, and the frames per second.
     pub sounds: &'a Sounds,
     pub rate: [u32; 2],
+    /// Whether importing only refers to files.
+    pub refers: bool,
 }
 
 /// What the mouse is doing. Frames are where it started.
@@ -119,6 +124,8 @@ pub struct Timeline {
     frame: i32,
     /// Make the whole scene fit the next time the panel is drawn.
     fit: bool,
+    /// Something from another panel, for then.
+    wanted: Option<Item>,
     mode: Mode,
     /// What the drag has led to so far. It stays at the last change that fits.
     change: Option<Transaction>,
@@ -156,6 +163,29 @@ struct Adding {
     /// Where to put it, unless that is the current frame.
     frame: Option<i32>,
     existing: bool,
+}
+
+/// Something to add.
+enum New {
+    Drawing,
+    Preset(Id),
+    Layer,
+    Group,
+    /// A picture from a file.
+    Bitmap,
+    Sound,
+    Node(Node),
+}
+
+impl New {
+    fn of(item: &Item, look: Look, frame: i32) -> Option<New> {
+        Some(match item {
+            Item::Preset(id) if *id == Preset::drawing_id() => New::Drawing,
+            Item::Preset(id) => New::Preset(id.clone()),
+            Item::Kind(kind) if kind == cmd::BITMAP => New::Bitmap,
+            Item::Kind(kind) => New::Node(new_node(look.registry.types().find(|t| t.id() == kind)?, look.page, look.scene.shown_frame(frame))),
+        })
+    }
 }
 
 /// Commands that have both a shortcut and a place in a menu.
@@ -253,7 +283,7 @@ fn row_name<'a>(scene: &'a Scene, id: &Id) -> Option<&'a str> {
 }
 
 /// The name itself, or with the first number that makes it new.
-fn free_name(scene: &Scene, base: &str) -> String {
+pub fn free_name(scene: &Scene, base: &str) -> String {
     let used = |name: &String| scene.layers.values().any(|l| l.name == *name) || scene.groups.values().any(|g| g.name == *name);
     std::iter::once(base.to_string()).chain((2..).map(|n| format!("{base} {n}"))).find(|n| !used(n)).unwrap_or_default()
 }
@@ -330,13 +360,17 @@ pub fn placed(scene: &Scene, added: (Transaction, Id), place: Option<Place>) -> 
 }
 
 /// The types of nodes that drawings on a layer can have besides strokes and
-/// fills, and whether they do.
+/// fills, and whether they do. Strokes and fills are in the list if the drawings
+/// don't have them, since they show a picture.
 pub fn parts<'a>(registry: &'a Registry, scene: &Scene, layer: &Id) -> Vec<(&'a dyn NodeType, bool)> {
     let Some(record) = scene.layers.get(layer).filter(|_| cmd::layer_holds(scene, layer) != Some(Holds::Effects)) else { return vec![] };
     let groups = || record.blocks.iter().filter_map(|b| scene.groups.get(&scene.blocks.get(b)?.places));
     let has = |kind: &str| groups().flat_map(|g| &g.nodes).any(|n| scene.nodes.get(n).is_some_and(|n| n.kind == kind));
-    let kinds = registry.types().filter(|t| t.in_drawing() && !BASIC.contains(&t.id()));
-    kinds.map(|t| (t, record.parts.iter().any(|p| p == t.id()) || has(t.id()))).collect()
+    let more = |t: &&dyn NodeType| !BASIC.contains(&t.id()) || record.parts.iter().any(|p| p == t.id()) || !record.blocks.is_empty() && !has(t.id());
+    let kinds = registry.types().filter(|t| t.in_drawing() && more(t));
+    // An empty layer goes by what its next drawing will have.
+    let next = if record.blocks.is_empty() { cmd::new_parts(scene, layer) } else { record.parts.clone() };
+    kinds.map(|t| (t, next.iter().any(|p| p == t.id()) || has(t.id()))).collect()
 }
 
 /// The length of the first block of a node from the graph, in frames.
@@ -378,6 +412,9 @@ fn placeable(look: Look, group: &Id) -> Vec<(Entry, Id)> {
     out
 }
 
+/// What the list of things to add calls a layer with pictures.
+const BITMAP: &str = "Bitmap";
+
 /// What every drawing has.
 pub const BASIC: [&str; 2] = [cmd::STROKE, "core.fill"];
 
@@ -408,7 +445,13 @@ impl Timeline {
             marked: 0,
             moved_rate: None,
             hovered: false,
+            wanted: None,
         }
+    }
+
+    /// Adds something on the current frame, the next time this is drawn.
+    pub fn want(&mut self, item: Item) {
+        self.wanted = Some(item);
     }
 
     pub fn fit(&mut self) {
@@ -471,7 +514,7 @@ impl Timeline {
         }
         let from_menu = typed..commands.len();
         self.names(ui, names, look, &shown_rows, &mut commands, &mut actions);
-        self.ruler(ui, ruler, frames.clone(), player);
+        self.ruler(ui, ruler, frames.clone(), scene, player);
         if markers > 0.0 {
             self.markers(ui, across(rect.top(), markers), frames.clone(), scene, player);
         }
@@ -494,6 +537,7 @@ impl Timeline {
             }
         }
         self.add_menu(ui, look, scene.shown_frame(player.frame()), &mut actions);
+        self.take_dropped(ui, look, &shown_rows, tracks, names, &mut actions);
         actions
     }
 
@@ -1018,7 +1062,7 @@ impl Timeline {
         if !keys.is_empty() {
             ui.weak(if keys.len() > 1 { "Keyframe types" } else { "Keyframe type" });
             let types: BTreeSet<Ease> = keys.iter().filter_map(|(node, frame)| ease_at(scene, node, *frame)).collect();
-            if let Some(ease) = ease_menu(ui, types.first().copied().filter(|_| types.len() == 1)) {
+            if let Some(ease) = ease_menu(ui, types.first().copied().filter(|_| types.len() == 1), &Ease::ALL) {
                 change = Some(cmd::set_ease(scene, &keys, None, ease).map_err(|e| e.to_string()));
             }
             ui.separator();
@@ -1086,10 +1130,16 @@ impl Timeline {
         if entry(ui, true, "New layer", "") {
             actions.push(Action::NewLayer { above: row.clone() });
         }
-        if entry(ui, true, "Import sound...", "") {
-            let layer = row.clone().filter(|id| scene.layers.contains_key(id));
-            actions.push(Action::ImportSound { layer, frame });
-        }
+        ui.menu_button("Import", |ui| {
+            let mut refers = look.refers;
+            if let Some(what) = crate::imports::menu(ui, &mut refers) {
+                let layer = row.clone().filter(|id| scene.layers.contains_key(id));
+                actions.push(Action::Import { what, layer, frame });
+            }
+            if refers != look.refers {
+                actions.push(Action::Refer(refers));
+            }
+        });
         for (enabled, name, keys, command) in [
             (true, "Add...", "Shift+A", Command::Add),
             (true, "Place a node...", "Shift+P", Command::Place),
@@ -1130,75 +1180,86 @@ impl Timeline {
         // So do more parts of a drawing, on every drawing of the layer.
         let missing = look.selected.map_or(vec![], |layer| parts(look.registry, look.scene, layer));
         let effects = effects.chain(missing.iter().filter(|p| !p.1).map(|p| p.0));
-        let effects: Vec<(Entry, Node)> = effects.map(|t| (Entry::of(t), new_node(t, look.page, frame))).collect();
-        let presets: Vec<_> = look.scene.presets.iter().filter(|(id, _)| **id != Preset::drawing_id()).collect();
-        let mut names: Vec<Entry> = vec![Entry::new("Presets", "Drawing")];
-        names.extend(presets.iter().map(|(_, p)| Entry::new("Presets", &p.name)));
-        names.extend(["Layer", "Group"].map(|n| Entry::new("Layers", n)));
-        names.push(Entry::new("Sound", "Sound file..."));
-        let before = names.len();
-        names.extend(effects.iter().map(|e| e.0.clone()));
-        let picked = match search.show(ui, &names) {
-            Answer::Waiting => return,
-            Answer::Picked(i) => i,
-            Answer::Closed { click } => {
-                (self.adding, self.ignore) = (None, click);
-                return;
+        let mut choices: Vec<(Entry, New)> = vec![(Entry::new("Presets", "Drawing"), New::Drawing)];
+        let presets = look.scene.presets.iter().filter(|(id, _)| **id != Preset::drawing_id());
+        choices.extend(presets.map(|(id, p)| (Entry::new("Presets", &p.name), New::Preset(id.clone()))));
+        choices.push((Entry::new("Layers", "Layer"), New::Layer));
+        choices.push((Entry::new("Layers", "Group"), New::Group));
+        choices.push((Entry::new("Media", BITMAP), New::Bitmap));
+        choices.push((Entry::new("Sound", "Sound file..."), New::Sound));
+        choices.extend(effects.map(|t| (Entry::of(t), New::Node(new_node(t, look.page, frame)))));
+        let names: Vec<Entry> = choices.iter().map(|c| c.0.clone()).collect();
+        match search.show(ui, &names) {
+            Answer::Waiting => {}
+            Answer::Closed { click } => (self.adding, self.ignore) = (None, click),
+            Answer::Picked(i) => {
+                self.adding = None;
+                self.add(look, choices.swap_remove(i).1, frame, actions);
             }
-        };
-        self.adding = None;
+        }
+    }
+
+    /// Adds something at a frame, on the selected layer or a new one.
+    fn add(&mut self, look: Look, new: New, frame: i32, actions: &mut Vec<Action>) {
         let scene = look.scene;
         let (parent, place) = above(scene, look.selected);
-        let preset = picked.checked_sub(1).and_then(|i| presets.get(i));
-        let effect = picked.checked_sub(before).and_then(|i| effects.into_iter().nth(i));
-        let added = match effect {
-            Some((_, node)) if look.registry.get(&node.kind, node.kind_version).is_some_and(|t| t.in_drawing()) => {
-                actions.extend(look.selected.map(|layer| Action::Part { layer: layer.clone(), kind: node.kind, add: true }));
-                return;
-            }
-            Some((_, node)) if let Some(group) = drawn.filter(|_| crate::graph::times(look.registry, &node)) => {
-                match cmd::add_timing(scene, group, node) {
-                    Ok((t, node)) => {
-                        actions.push(Action::Change(Ok(t)));
-                        actions.extend(look.selected.map(|layer| Action::Inside { layer: Some(layer.clone()), node }));
+        let layer = look.selected.filter(|id| scene.layers.contains_key(*id));
+        let added = match new {
+            New::Node(node) => {
+                let Some(kind) = look.registry.get(&node.kind, node.kind_version) else { return };
+                let drawn = layer.and_then(|id| scene.active_block(id, frame)).map(|a| &a.block.places);
+                let drawn = drawn.filter(|p| scene.groups.contains_key(*p) && scene.drawing_of(p).is_some());
+                if kind.in_drawing() {
+                    match layer.filter(|l| cmd::layer_holds(scene, l) != Some(Holds::Effects)) {
+                        Some(layer) => actions.push(Action::Part { layer: layer.clone(), kind: node.kind, add: true }),
+                        None => actions.push(Action::Say(format!("\"{}\" is part of a drawing. Select a layer with drawings first", kind.label()))),
                     }
-                    Err(e) => actions.push(Action::Change(Err(e.to_string()))),
+                    return;
                 }
-                return;
-            }
-            Some((Entry { name, .. }, node)) => {
+                // These are nothing without files.
+                if kind.imports() {
+                    let kind = if node.kind == "core.video" { MediaKind::Video } else { MediaKind::Series };
+                    return actions.push(Action::Import { what: Choice::Media { kind, folder: false }, layer: look.selected.cloned(), frame });
+                }
+                if crate::graph::times(look.registry, &node) {
+                    match drawn.map(|group| cmd::add_timing(scene, group, node)) {
+                        Some(Ok((t, node))) => {
+                            actions.push(Action::Change(Ok(t)));
+                            actions.extend(layer.map(|layer| Action::Inside { layer: Some(layer.clone()), node }));
+                        }
+                        Some(Err(e)) => actions.push(Action::Change(Err(e.to_string()))),
+                        None => actions.push(Action::Say(format!("\"{}\" goes into a drawing. Select one that is on this frame first", kind.label()))),
+                    }
+                    return;
+                }
+                if matches!(kind.role(), Role::Value | Role::Composite) {
+                    return actions.push(Action::Say(format!("\"{}\" has no place on the timeline. Add it in the graph", kind.label())));
+                }
                 // On the selected layer, unless that is for drawings.
-                let layer = look.selected.filter(|id| scene.layers.contains_key(*id) && cmd::layer_holds(scene, id) != Some(Holds::Drawings));
-                match layer {
+                match layer.filter(|id| cmd::layer_holds(scene, id) != Some(Holds::Drawings)) {
                     Some(layer) => cmd::add_effect(scene, layer, node, frame).map(|(t, _)| (t, layer.clone())),
                     None => {
-                        let new = cmd::add_layer(scene, &parent, &free_name(scene, &name.to_lowercase())).and_then(|new| placed(scene, new, place));
+                        let new = cmd::add_layer(scene, &parent, &free_name(scene, &kind.label().to_lowercase())).and_then(|new| placed(scene, new, place));
                         new.and_then(|(t, id)| Ok((t.then(scene, |s| Ok(cmd::add_effect(s, &id, node, frame)?.0))?, id)))
                     }
                 }
             }
-            None if let Some((id, _)) = preset => {
-                cmd::add_preset(scene, &parent, id, &crate::graph::preset_name(scene, id), frame).and_then(|new| placed(scene, new, place))
+            New::Preset(id) => cmd::add_preset(scene, &parent, &id, &crate::graph::preset_name(scene, &id), frame).and_then(|new| placed(scene, new, place)),
+            New::Sound => return actions.push(Action::Import { what: Choice::Sound, layer: layer.cloned(), frame }),
+            New::Bitmap => {
+                let what = Choice::Media { kind: MediaKind::Picture, folder: false };
+                return actions.push(Action::Import { what, layer: look.selected.cloned(), frame });
             }
-            None => match &*names[picked].name {
-                "Drawing" => {
-                    // On the selected layer, if there is room.
-                    let free = |id: &&Id| cmd::layer_holds(scene, id) != Some(Holds::Effects) && scene.active_block(id, frame).is_none();
-                    if let Some(layer) = look.selected.filter(|id| scene.layers.contains_key(*id)).filter(free) {
-                        actions.push(Action::Change(cmd::add_drawing(scene, layer, frame).map(|new| new.0).map_err(|e| e.to_string())));
-                        return;
-                    }
-                    cmd::add_drawing_layer(scene, &parent, &layer_name(scene), frame)
+            New::Drawing => {
+                // On the selected layer, if there is room.
+                let free = |id: &&Id| cmd::layer_holds(scene, id) != Some(Holds::Effects) && scene.active_block(id, frame).is_none();
+                if let Some(layer) = layer.filter(free) {
+                    return actions.push(Action::Change(cmd::add_drawing(scene, layer, frame).map(|new| new.0).map_err(|e| e.to_string())));
                 }
-                "Sound file..." => {
-                    let layer = look.selected.filter(|id| scene.layers.contains_key(*id)).cloned();
-                    actions.push(Action::ImportSound { layer, frame });
-                    return;
-                }
-                "Layer" => cmd::add_layer(scene, &parent, &layer_name(scene)),
-                _ => cmd::add_group(scene, &parent, &free_name(scene, "group")),
+                cmd::add_drawing_layer(scene, &parent, &layer_name(scene), frame).and_then(|new| placed(scene, new, place))
             }
-            .and_then(|new| placed(scene, new, place)),
+            New::Layer => cmd::add_layer(scene, &parent, &layer_name(scene)).and_then(|new| placed(scene, new, place)),
+            New::Group => cmd::add_group(scene, &parent, &free_name(scene, "group")).and_then(|new| placed(scene, new, place)),
         };
         match added {
             Ok((t, id)) => {
@@ -1207,6 +1268,30 @@ impl Timeline {
                 actions.push(Action::Select(id));
             }
             Err(e) => actions.push(Action::Change(Err(e.to_string()))),
+        }
+    }
+
+    /// Takes something that was dragged here from another panel. It goes above the
+    /// row that it is dropped on.
+    fn take_dropped(&mut self, ui: &Ui, look: Look, rows: &[Row], tracks: Rect, names: Rect, actions: &mut Vec<Action>) {
+        if let Some(new) = self.wanted.take().and_then(|item| New::of(&item, look, self.frame)) {
+            self.add(look, new, look.scene.shown_frame(self.frame), actions);
+        }
+        let over = ui.input(|i| i.pointer.latest_pos()).filter(|p| (tracks.contains(*p) || names.contains(*p)) && ui.rect_contains_pointer(tracks.union(names)));
+        let Some(p) = over.filter(|_| egui::DragAndDrop::has_payload_of_type::<Item>(ui.ctx())) else { return };
+        let row = self.row_at(rows, tracks, p.y).map(|r| r.id);
+        // In front of the names, the current frame counts.
+        let frame = if tracks.contains(p) { self.frame_at(p.x, tracks).max(0) } else { self.frame };
+        let line = Stroke::new(2.0, theme::ACCENT);
+        ui.painter().rect_stroke(tracks.union(names), 0.0, line, StrokeKind::Inside);
+        if tracks.contains(p) {
+            ui.painter_at(tracks).vline(self.x(frame, tracks), tracks.y_range(), line);
+        }
+        if ui.input(|i| i.pointer.any_released())
+            && let Some(item) = egui::DragAndDrop::take_payload::<Item>(ui.ctx())
+        {
+            let Some(new) = New::of(&item, look, frame) else { return };
+            self.add(Look { selected: row.or(look.selected), ..look }, new, look.scene.shown_frame(frame), actions);
         }
     }
 
@@ -1554,7 +1639,7 @@ impl Timeline {
         true
     }
 
-    fn ruler(&mut self, ui: &mut Ui, area: Rect, frames: Range<i32>, player: &mut Player) {
+    fn ruler(&mut self, ui: &mut Ui, area: Rect, frames: Range<i32>, scene: &Scene, player: &mut Player) {
         let response = ui.interact(area, ui.scope_id().with("ruler"), Sense::click_and_drag());
         if let Some(pointer) = response.interact_pointer_pos()
             && (response.dragged_by(PointerButton::Primary)
@@ -1585,6 +1670,18 @@ impl Timeline {
                 painter.text(at, Align2::CENTER_CENTER, frame + 1, FontId::proportional(11.0), color.gamma_multiply(0.8));
             }
         }
+        // Notes that aren't done yet.
+        let mut notes = scene.info.notes();
+        notes.retain(|n| !n.done && frames.contains(&n.frame));
+        for note in &notes {
+            let corner = pos2(self.x(note.frame, area), area.top());
+            painter.add(Shape::convex_polygon(vec![corner, corner + vec2(8.0, 0.0), corner + vec2(0.0, 8.0)], RATE, Stroke::NONE));
+        }
+        if let Some(at) = response.hover_pos().map(|p| self.frame_at(p.x, area))
+            && notes.iter().any(|n| n.frame == at)
+        {
+            response.on_hover_ui_at_pointer(|ui| notes.iter().filter(|n| n.frame == at).for_each(|n| drop(ui.label(&n.text))));
+        }
         let x = self.x(player.frame(), area);
         let number = painter.layout_no_wrap((player.frame() + 1).to_string(), theme::bold(11.0), theme::ON_ACCENT);
         let size = vec2((number.size().x + 8.0).max(self.width), 16.0);
@@ -1606,10 +1703,21 @@ pub const DRAWING: Color32 = theme::DRAWING;
 const CHOSEN: Color32 = theme::ACCENT;
 pub const NODE: Color32 = theme::EFFECT;
 
+/// Whether what a layer shows first comes from files.
+fn shows_files(scene: &Scene, layer: &Id) -> bool {
+    let Some(first) = scene.placed_on(layer).first().copied() else { return false };
+    let bitmap = |g: &std::sync::Arc<studio_model::Group>| g.nodes.iter().filter_map(|n| scene.nodes.get(n)).find(|n| n.drawing.is_some()).is_some_and(|n| n.kind == cmd::BITMAP);
+    cmd::plays_files(scene, first) || scene.groups.get(first).is_some_and(bitmap)
+}
+
 /// What a row is, at a glance.
 fn row_icon(scene: &Scene, id: &Id) -> (&'static Icon, Color32) {
     let Some(layer) = scene.layers.get(id) else { return (&theme::icons::FOLDER, theme::GROUP) };
     match cmd::layer_holds(scene, id) {
+        Some(holds) if shows_files(scene, id) => {
+            let color = if holds == Holds::Drawings { theme::DRAWING } else { theme::EFFECT };
+            (&theme::icons::PICTURE, color.lerp_to_gamma(Color32::WHITE, 0.25))
+        }
         Some(Holds::Drawings) => (&studio_compiler::icons::BRUSH, theme::DRAWING.lerp_to_gamma(Color32::WHITE, 0.25)),
         Some(Holds::Effects) => (&theme::icons::EFFECT, theme::EFFECT.lerp_to_gamma(Color32::WHITE, 0.25)),
         None if !layer.sounds.is_empty() => (&theme::icons::SOUND, theme::SOUND),
@@ -1728,7 +1836,7 @@ mod tests {
             let (scene, bypassed) = (self.editor.scene().clone(), HashSet::new());
             let mut output = self.ctx.clone().run_ui(input, |ui| {
                 egui::CentralPanel::no_frame().show(ui, |ui| {
-                    let look = Look { scene: &scene, registry: &self.registry, selected: self.selected.as_ref(), node: self.inside.as_ref(), bypassed: &bypassed, page: [1920, 1080], sounds: &self.sounds, rate: [24, 1] };
+                    let look = Look { scene: &scene, registry: &self.registry, selected: self.selected.as_ref(), node: self.inside.as_ref(), bypassed: &bypassed, page: [1920, 1080], sounds: &self.sounds, rate: [24, 1], refers: false };
                     actions.extend(self.timeline.ui(ui, look, &mut self.player));
                 });
             });
@@ -1739,7 +1847,7 @@ mod tests {
                     Action::Change(Err(e)) | Action::Say(e) => self.said = Some(e),
                     Action::Select(id) => (self.selected, self.inside) = (Some(id), None),
                     Action::Inside { layer, node } => (self.selected, self.inside) = (layer, Some(node)),
-                    Action::Part { .. } | Action::ImportSound { .. } | Action::NewLayer { .. } => {}
+                    Action::Part { .. } | Action::Import { .. } | Action::Refer(_) | Action::NewLayer { .. } => {}
                 }
             }
         }
@@ -1893,13 +2001,13 @@ mod tests {
         let a = layer(&t, "a");
         let block = t.editor.scene().layers[&a].blocks[0].clone();
         let group = t.editor.scene().blocks[&block].places.clone();
-        let (change, drawn) = cmd::add_part(t.editor.scene(), &group, Node::new("core.drawOn")).unwrap();
+        let (change, drawn) = cmd::add_part(t.editor.scene(), &group, Node::new("core.drawOn"), true).unwrap();
         t.editor.apply(change).unwrap();
         let (change, blur) = cmd::add_graph_node(t.editor.scene(), &root, Node::new("core.blur"), [0.0; 2]).unwrap();
         t.editor.apply(change).unwrap();
         let names = |t: &Test| {
             let (scene, none) = (t.editor.scene().clone(), HashSet::new());
-            let look = Look { scene: &scene, registry: &t.registry, selected: None, node: None, bypassed: &none, page: [1920, 1080], sounds: &t.sounds, rate: [24, 1] };
+            let look = Look { scene: &scene, registry: &t.registry, selected: None, node: None, bypassed: &none, page: [1920, 1080], sounds: &t.sounds, rate: [24, 1], refers: false };
             t.timeline.rows(look).iter().map(|r| format!("{}{}", ">".repeat(r.depth), r.name)).collect::<Vec<_>>().join(", ")
         };
         let key = |t: &mut Test, node: &Id, name: &str, frame: i32| {
@@ -1933,7 +2041,7 @@ mod tests {
         let (change, second) = cmd::add_drawing(t.editor.scene(), &a, 20).unwrap();
         t.editor.apply(change).unwrap();
         let group = t.editor.scene().blocks[&second].places.clone();
-        let (change, other) = cmd::add_part(t.editor.scene(), &group, Node::new("core.drawOn")).unwrap();
+        let (change, other) = cmd::add_part(t.editor.scene(), &group, Node::new("core.drawOn"), true).unwrap();
         t.editor.apply(change).unwrap();
         key(&mut t, &other, "end", 0);
         assert_eq!(names(&t), "a, >Draw On, b, c, Fast blur");
@@ -1960,7 +2068,7 @@ mod tests {
         let mut nodes = vec![];
         for (_, block) in &blocks {
             let group = t.editor.scene().blocks[block].places.clone();
-            let (change, node) = cmd::add_part(t.editor.scene(), &group, Node::new("core.drawOn")).unwrap();
+            let (change, node) = cmd::add_part(t.editor.scene(), &group, Node::new("core.drawOn"), true).unwrap();
             t.editor.apply(change).unwrap();
             nodes.push(node);
         }
@@ -2021,7 +2129,7 @@ mod tests {
         t.editor.apply(change).unwrap();
         let look = |t: &Test, f: &dyn Fn(Look) -> Vec<(Entry, Id)>| {
             let scene = t.editor.scene().clone();
-            f(Look { scene: &scene, registry: &t.registry, selected: None, node: None, bypassed: &HashSet::new(), page: [1920, 1080], sounds: &t.sounds, rate: [24, 1] })
+            f(Look { scene: &scene, registry: &t.registry, selected: None, node: None, bypassed: &HashSet::new(), page: [1920, 1080], sounds: &t.sounds, rate: [24, 1], refers: false })
         };
         let all = look(&t, &|l| placeable(l, &root));
         assert_eq!(all.iter().map(|a| (&*a.0.group, &*a.0.name)).collect::<Vec<_>>(), [("Only in the graph", "Fast blur"), ("On the timeline", "a-1"), ("On the timeline", "b-1"), ("On the timeline", "c-1")]);

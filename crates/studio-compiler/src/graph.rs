@@ -2,11 +2,13 @@
 
 use crate::compile::{CelShapes, Shapes};
 use crate::color::Swatches;
+use crate::media::{Media, Picture};
 use crate::node::{Data, Eval, GpuValue, Input, MapResult, NodeType, PegValue, Registry, Role, ValueType};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use studio_model::json::{Object, Value};
+use studio_model::order::{inputs, layers, timeline_order};
 use studio_model::{Block, Effect, IMAGE, Id, MATTE, Node, Problem, Scene, Wire, commands as cmd};
 
 /// How one layer is drawn. Two layers with the same structure share a program.
@@ -30,6 +32,7 @@ impl Expr {
             // Each cel is converted once.
             (GpuValue::Shapes(a), GpuValue::Shapes(b)) => Arc::ptr_eq(a, b),
             (GpuValue::Numbers(a), GpuValue::Numbers(b)) => a == b,
+            (GpuValue::Picture(a), GpuValue::Picture(b)) => a.image.as_ref().map(Arc::as_ptr) == b.image.as_ref().map(Arc::as_ptr),
             _ => false,
         };
         match (self, other) {
@@ -172,84 +175,16 @@ pub(crate) struct Walker<'a> {
     pub only: Option<&'a HashSet<&'a Id>>,
     /// See `Compiler::set_editing`.
     editing: Option<&'a BTreeMap<String, bool>>,
+    files: Files<'a>,
     pub problems: BTreeSet<Problem>,
 }
 
-/// Every row and node in timeline order, front to back.
-fn timeline_order(scene: &Scene) -> BTreeMap<&Id, usize> {
-    let mut order = BTreeMap::new();
-    let mut stack = scene.groups.get_key_value(&Id::root()).map(|(id, _)| id).into_iter().collect::<Vec<_>>();
-    while let Some(id) = stack.pop() {
-        let next = order.len();
-        if order.insert(id, next).is_some() {
-            continue;
-        }
-        if let Some(group) = scene.groups.get(id) {
-            stack.extend(group.rows.iter().chain(&group.nodes).rev().filter(|i| !order.contains_key(i)));
-        } else if let Some(layer) = scene.layers.get(id) {
-            // The parts of a drawing also have an order.
-            let blocks = layer.blocks.iter().filter_map(|b| scene.blocks.get(b));
-            stack.extend(blocks.map(|b| &b.places).filter(|i| !order.contains_key(i)));
-        }
-    }
-    order
-}
-
-/// Where something comes among other inputs. What is on a layer goes by the timeline. A node
-/// without a row takes the place of whatever feeds it, so adding an effect
-/// doesn't move a layer behind the others. A group goes where the front thing
-/// it shows is, which may not be its first row.
-fn place_in_order<'a>(
-    id: &'a Id,
-    scene: &Scene,
-    order: &BTreeMap<&Id, usize>,
-    inputs: &BTreeMap<&'a Id, Vec<&'a Id>>,
-    layers: &BTreeMap<&'a Id, &'a Id>,
-    known: &mut BTreeMap<&'a Id, usize>,
-) -> usize {
-    if let Some(place) = known.get(id) {
-        return *place;
-    }
-    let own = order.get(id).copied().unwrap_or(usize::MAX);
-    // Also ends the search if there is a loop.
-    known.insert(id, own);
-    if layers.contains_key(id) {
-        return own;
-    }
-    let group = scene.groups.get(id);
-    let counts = |from: &&&Id| match group {
-        Some(group) => group.rows.contains(layers.get(**from).unwrap_or(*from)) || group.nodes.contains(**from),
-        None => scene.nodes.contains_key(id),
-    };
-    let feeding = inputs.get(id).into_iter().flatten().filter(counts);
-    let place = feeding.map(|id| place_in_order(id, scene, order, inputs, layers, known)).min().unwrap_or(own);
-    known.insert(id, place);
-    place
-}
-
-/// The layer of everything that has a block.
-fn layers(scene: &Scene) -> BTreeMap<&Id, &Id> {
-    let on = |(id, layer): (_, &Arc<studio_model::Layer>)| layer.blocks.iter().filter_map(|b| scene.blocks.get(b)).map(|b| (&b.places, id)).collect::<Vec<_>>();
-    // The first one counts, as in `Scene::layer_of`.
-    scene.layers.iter().rev().flat_map(on).collect()
-}
-
-/// What feeds each thing, front to back as far as the order goes. Depth isn't
-/// included, since it can depend on the frame.
-pub fn inputs(scene: &Scene) -> BTreeMap<&Id, Vec<&Id>> {
-    let (order, layers) = (timeline_order(scene), layers(scene));
-    let mut inputs: BTreeMap<&Id, Vec<&Id>> = BTreeMap::new();
-    for wire in scene.wires.values().filter(|w| w.is_image()) {
-        inputs.entry(&wire.to).or_default().push(&wire.from);
-    }
-    let mut places = BTreeMap::new();
-    for id in inputs.values().flatten().copied().collect::<Vec<_>>() {
-        place_in_order(id, scene, &order, &inputs, &layers, &mut places);
-    }
-    for from in inputs.values_mut() {
-        from.sort_by_key(|id| (places[id], order.get(id).copied(), *id));
-    }
-    inputs
+/// What nodes with files need to know.
+#[derive(Clone, Copy)]
+pub(crate) struct Files<'a> {
+    pub media: Option<&'a dyn Media>,
+    pub page: [f32; 2],
+    pub rate: [u32; 2],
 }
 
 /// Everything a walk needs besides the scene.
@@ -261,11 +196,12 @@ pub(crate) struct Tools<'a> {
     pub tool: Option<&'a (Id, String)>,
     pub editing: Option<&'a BTreeMap<String, bool>>,
     pub colors: Swatches<'a>,
+    pub files: Files<'a>,
 }
 
 impl<'a> Walker<'a> {
     pub fn new(scene: &'a Scene, tools: Tools<'a>) -> Walker<'a> {
-        let Tools { registry, shapes, known, bypassed, tool, editing, colors } = tools;
+        let Tools { registry, shapes, known, bypassed, tool, editing, colors, files } = tools;
         let mut values: BTreeMap<&Id, Vec<&Wire>> = BTreeMap::new();
         for wire in scene.wires.values().filter(|w| !w.is_image()) {
             values.entry(&wire.to).or_default().push(wire);
@@ -286,6 +222,7 @@ impl<'a> Walker<'a> {
             live: None,
             only: None,
             editing,
+            files,
             problems: BTreeSet::new(),
         };
         walker.check_values();
@@ -435,6 +372,12 @@ impl<'a> Walker<'a> {
     }
 
     fn node(&mut self, id: &'a Id, place: Place<'a>, input: Vec<Item>, depth: u32) -> Vec<Item> {
+        // Something that is left out shouldn't ask for its files.
+        let drawn = place.layer.filter(|_| self.scene.nodes.get(id).is_some_and(|n| n.drawing.is_some()));
+        let role = self.scene.nodes.get(id).and_then(|n| self.registry.get(&n.kind, n.kind_version)).map(|k| k.role());
+        if role == Some(Role::Source) && self.only.is_some_and(|only| drawn.is_none_or(|l| !only.contains(l))) {
+            return vec![];
+        }
         let Some((kind, values, live)) = self.evaluate(id, place) else { return input };
         let matte = self.registry.types[kind].takes_matte().then(|| Box::new(self.matte(id, place, depth)));
         let with = |values, input| Expr::Node { kind, values, live: live.clone(), input, matte: matte.clone() };
@@ -445,10 +388,6 @@ impl<'a> Walker<'a> {
                 if self.scene.nodes[id].drawing.is_some() && self.shown_elsewhere(id) {
                     // It stays with nothing in it, so that drawing needs no other shader.
                     values.iter_mut().filter(|v| matches!(v, GpuValue::Shapes(_))).for_each(|v| *v = GpuValue::Shapes(Arc::default()));
-                }
-                let drawn = place.layer.filter(|_| self.scene.nodes[id].drawing.is_some());
-                if self.only.is_some_and(|only| drawn.is_none_or(|l| !only.contains(l))) {
-                    return vec![];
                 }
                 vec![Item { z: 0, layer: place.layer.cloned(), expr: with(values, None) }]
             }
@@ -503,6 +442,11 @@ impl<'a> Walker<'a> {
             self.problems.insert(Problem::new(id, format!("{} returned the wrong values", node.kind)));
             return None;
         }
+        for value in &values {
+            if let GpuValue::Picture(Picture { problem: Some(problem), .. }) = value {
+                self.problems.insert(Problem::new(id, problem.clone()));
+            }
+        }
         let live = match (&self.live, cel) {
             (Some(live), Some((id, _))) if live.cel == *id => Some(live.shapes.clone()),
             _ => None,
@@ -528,12 +472,16 @@ impl<'a> Walker<'a> {
         // Only tools need these.
         let pegs = tool.zip(place.layer).map_or(vec![], |(_, layer)| cmd::pegs_on(self.scene, layer));
         let (cel, colors, editing, scene) = (self.cel(node, place).map(|c| c.1), self.colors, self.editing, self.scene);
+        let files = self.files;
         let walker = RefCell::new(self);
         let ask = |name: &str, frame: i32| walker.borrow_mut().input(id, place, name, frame);
         let eval = Eval {
             params: &node.params,
             time: place.local as f32,
             frame: place.frame,
+            from: place.block.map_or(0, |b| b.from),
+            page: files.page,
+            rate: files.rate,
             unit: view.unit,
             scale: view.scale,
             pixel: view.pixel,
@@ -550,6 +498,7 @@ impl<'a> Walker<'a> {
             pegs: &pegs,
             view: editing,
             scene: Some(scene),
+            media: files.media,
         };
         Some(f(kind, &eval))
     }
@@ -645,8 +594,7 @@ impl<'a> Walker<'a> {
             return if cmd::pegs_on(scene, layer).iter().any(|p| p == name) { Ok(None) } else { Err(missing()) };
         };
         let group = &active.block.places;
-        let node = scene.groups.get(group).and_then(|g| g.nodes.iter().find(|n| scene.nodes.get(n).is_some_and(|n| n.drawing.is_some())));
-        let Some(node) = node else { return Ok(None) };
+        let Some(node) = self.drawn_in(group) else { return Ok(None) };
         let here = Place { block: Some(active.block), layer: Some(layer), local: active.local, frame };
 
         let mut avoid: BTreeSet<&Id> = [user].into();
@@ -676,6 +624,19 @@ impl<'a> Walker<'a> {
         Ok(Some(PegValue { at: place, angle, scale }))
     }
 
+    /// Whether a node only gives values, and no picture.
+    fn makes_values(&self, id: &Id) -> bool {
+        self.scene.nodes.get(id).and_then(|n| self.registry.get(&n.kind, n.kind_version)).is_some_and(|k| k.role() == Role::Value)
+    }
+
+    /// The first part of a drawing that shows in the picture, given its group.
+    fn drawn_in(&self, group: &Id) -> Option<&'a Id> {
+        let scene = self.scene;
+        let drawn = || scene.groups.get(group).into_iter().flat_map(|g| &g.nodes).filter(|n| scene.nodes.get(n).is_some_and(|n| n.drawing.is_some()));
+        let shows = |id: &&Id| scene.wires.values().any(|w| w.is_picture() && w.from == **id);
+        drawn().find(shows).or_else(|| drawn().next())
+    }
+
     /// The nodes between a layer's drawing and the scene's output, starting at
     /// the drawing. For an effect, they start after it, and for a node inside
     /// the drawing, after that. Takes the first route that works if there are several.
@@ -693,11 +654,27 @@ impl<'a> Walker<'a> {
             return Err("this layer is bypassed".into());
         }
         let mut steps = vec![];
+        if inside.is_none() && self.makes_values(id) {
+            // Its values count where they are used. Nothing uses the picture
+            // itself, so without that, it is about the finished one.
+            let users: Vec<&Id> = scene.wires.values().filter(|w| w.from == *id && !w.is_picture()).map(|w| &w.to).filter(|to| !self.makes_values(to)).collect();
+            for user in users {
+                if self.climb(user, None, frame, 0, &Stop::default(), &mut steps).is_ok() {
+                    return Ok(steps);
+                }
+                steps.clear();
+            }
+            return Ok(steps);
+        }
         let placed = self.placed(id, frame).and_then(|place| {
-            let node = scene.groups.get(id)?.nodes.iter().find(|id| match inside {
-                Some(node) => node == *id,
-                None => scene.nodes.get(id).is_some_and(|n| n.drawing.is_some()),
-            })?;
+            let node = match inside {
+                Some(node) => {
+                    let node = scene.groups.get(id)?.nodes.iter().find(|id| node == *id)?;
+                    // One without a picture, such as the pegs, works on the drawing.
+                    if self.makes_values(node) { self.drawn_in(id).unwrap_or(node) } else { node }
+                }
+                None => self.drawn_in(id)?,
+            };
             Some((node, Inside { group: id, place }))
         });
         if inside.is_some() && placed.is_none() {

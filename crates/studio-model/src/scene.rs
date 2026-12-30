@@ -1,5 +1,5 @@
 use crate::edit::Transaction;
-use crate::json::Object;
+use crate::json::{Fields, Object, Value};
 use crate::record::*;
 use crate::Id;
 use std::collections::BTreeMap;
@@ -37,6 +37,42 @@ pub struct SceneInfo {
     /// Unknown settings, kept for other versions and plugins.
     pub settings: Object,
     pub extra: Object,
+}
+
+/// Something to remember about a frame, such as what still has to be fixed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    pub frame: i32,
+    pub text: String,
+    pub done: bool,
+}
+
+/// Where notes are saved among the settings of a scene.
+const NOTES: &str = "notes";
+
+impl SceneInfo {
+    /// Anything that isn't a note is left out.
+    pub fn notes(&self) -> Vec<Note> {
+        let saved = self.settings.iter().find(|(key, _)| key == NOTES).and_then(|(_, v)| v.as_array().ok()).unwrap_or_default();
+        let one = |v: &Value| {
+            let mut f = Fields::new(v.clone()).ok()?;
+            Some(Note { frame: f.read("frame", |v| v.as_int()).ok()?, text: f.string("text").ok()?, done: f.read_or("done", false, |v| v.as_bool()).ok()? })
+        };
+        saved.iter().filter_map(one).collect()
+    }
+    pub(crate) fn set_notes(&mut self, notes: &[Note]) {
+        let one = |n: &Note| {
+            let mut out = vec![("frame".to_string(), Value::int(n.frame.into())), ("text".into(), Value::text(&n.text))];
+            if n.done {
+                out.push(("done".into(), Value::Bool(true)));
+            }
+            Value::Object(out)
+        };
+        self.settings.retain(|(key, _)| key != NOTES);
+        if !notes.is_empty() {
+            self.settings.push((NOTES.into(), Value::Array(notes.iter().map(one).collect())));
+        }
+    }
 }
 
 /// What a layer shows on one frame.

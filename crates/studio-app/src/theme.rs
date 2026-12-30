@@ -172,6 +172,16 @@ pub fn paint_button(ui: &Ui, rect: Rect, response: &Response, on: bool) -> Color
     plain.lerp_to_gamma(ON_ACCENT, chosen)
 }
 
+/// The back of a row in a list, which is a little lighter while it is chosen or
+/// under the pointer.
+pub fn paint_row(ui: &Ui, rect: Rect, response: &Response, chosen: bool) {
+    if chosen {
+        ui.painter().rect_filled(rect, 4.0, RAISED);
+    } else if response.hovered() || ui.rect_contains_pointer(rect) {
+        ui.painter().rect_filled(rect, 4.0, BAR);
+    }
+}
+
 /// A window that waits for an answer.
 pub fn modal(id: egui::Id) -> egui::Modal {
     let shadow = Shadow { offset: [0, 16], blur: 48, spread: 0, color: Color32::from_black_alpha(170) };
@@ -216,6 +226,10 @@ pub mod icons {
     pub const SOUND: Icon = Icon {
         lines: &[&[[4.0, 10.0], [4.0, 14.0]], &[[8.0, 7.0], [8.0, 17.0]], &[[12.0, 4.0], [12.0, 20.0]], &[[16.0, 8.0], [16.0, 16.0]], &[[20.0, 10.5], [20.0, 13.5]]],
         filled: &[],
+    };
+    pub const PICTURE: Icon = Icon {
+        lines: &[&[[3.5, 5.0], [20.5, 5.0], [20.5, 19.0], [3.5, 19.0], [3.5, 5.0]], &[[5.5, 16.5], [9.5, 11.5], [12.5, 14.5], [15.5, 10.0], [18.5, 14.0]]],
+        filled: &[&[[7.0, 8.0], [8.5, 7.0], [10.0, 8.0], [8.5, 9.5]]],
     };
     pub const EMPTY: Icon = Icon {
         lines: &[&[[5.0, 5.0], [9.0, 5.0]], &[[15.0, 5.0], [19.0, 5.0], [19.0, 9.0]], &[[19.0, 15.0], [19.0, 19.0], [15.0, 19.0]], &[[9.0, 19.0], [5.0, 19.0], [5.0, 15.0]], &[[5.0, 9.0], [5.0, 5.0]]],

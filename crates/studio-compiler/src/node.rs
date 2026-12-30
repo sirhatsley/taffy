@@ -4,13 +4,14 @@ use crate::area::Area;
 use crate::compile::CelShapes;
 use crate::color::{ColorPicker, Swatches};
 use crate::kernel::Kernel;
+use crate::media::{Found, Media, MediaFile, MediaKind, Picture, Want};
 use crate::shape::ShapeSet;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use studio_model::json::{Object, Value};
 use studio_model::commands::NodeChange;
-use studio_model::{Art, Cel, Color, Effect, Id, Key, MATTE, Record, Scene, Stroke, list_at, read_list, timing_at, value_at};
+use studio_model::{Art, Cel, Color, Effect, Id, Key, MATTE, Record, Scene, Stroke, When, list_at, read_list, timing_at, value_at};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -145,6 +146,8 @@ pub enum GpuType {
     Shapes,
     /// A list of any length. Read it with `number_at` or `point_at`.
     Numbers,
+    /// A picture from a file. Read it with `picture_at`.
+    Picture,
 }
 
 #[derive(Clone, Debug)]
@@ -154,6 +157,8 @@ pub enum GpuValue {
     Vec4([f32; 4]),
     Shapes(Arc<ShapeSet>),
     Numbers(Arc<[f32]>),
+    /// What `Eval::picture` returned.
+    Picture(Picture),
 }
 
 impl GpuValue {
@@ -164,6 +169,7 @@ impl GpuValue {
             GpuValue::Vec4(_) => GpuType::Vec4,
             GpuValue::Shapes(_) => GpuType::Shapes,
             GpuValue::Numbers(_) => GpuType::Numbers,
+            GpuValue::Picture(_) => GpuType::Picture,
         }
     }
 }
@@ -462,6 +468,8 @@ pub enum FieldKind {
     Button { enabled: bool, warn: bool },
     /// Text to edit.
     Text { value: String },
+    /// A whole number to change.
+    Number { value: f32, min: f32, max: f32 },
     /// Only the label, to tell the user something.
     Note,
 }
@@ -471,6 +479,7 @@ pub enum FieldKind {
 pub enum FieldInput {
     Pressed,
     Text(String),
+    Number(f32),
 }
 
 /// Something the user did with a node's tool.
@@ -546,6 +555,15 @@ pub struct Changes {
     pub label: Option<&'static str>,
     /// Something to tell the user, such as why nothing happened.
     pub say: Option<String>,
+    /// Pictures from files, for the drawing that shows on this frame and the ones on
+    /// the frames after it. One that was only held gets a drawing of its own.
+    pub pictures: Vec<String>,
+    /// Makes the block this long, or as long as there is room for.
+    pub length: Option<i32>,
+    /// How many frames of its files the block skips.
+    pub from: Option<i32>,
+    /// Names the node, if nobody has.
+    pub name: Option<String>,
     /// Something that takes a while, for the program to do in the background.
     /// `NodeType::done` gets the result.
     pub job: Option<Job>,
@@ -564,6 +582,19 @@ pub enum Job {
         /// Whether to use the mouths G, H and X too.
         extra: bool,
     },
+    /// Ask the user for files, and copy them into the project unless the user
+    /// wants something else.
+    Files {
+        /// Comes back with the result.
+        id: &'static str,
+        kind: MediaKind,
+        /// Whether to ask for a folder instead.
+        folder: bool,
+        /// Whether the user can pick more than one.
+        several: bool,
+        /// Doesn't ask, and copies these files into the project.
+        keep: Vec<String>,
+    },
 }
 
 /// What came of a [`Job`].
@@ -572,6 +603,8 @@ pub enum Done {
     /// When each mouth starts, in seconds from the start of the scene, and its
     /// name. `rate` is how many frames there are in a second.
     Mouths { mouths: Vec<(f32, String)>, rate: f32 },
+    /// The files that the user picked, for the job with this ID.
+    Files { id: String, files: Vec<MediaFile> },
 }
 
 impl Changes {
@@ -646,6 +679,10 @@ pub trait NodeType: Send + Sync {
     fn group(&self) -> &str {
         "Other"
     }
+    /// What it does, in a sentence, for the list of nodes. May be empty.
+    fn about(&self) -> &str {
+        crate::about::about(self.id())
+    }
     /// Whether it shows part of a drawing, as Stroke and Fill do. The user can add
     /// it to drawings, where it shows on the same frames as the strokes, and
     /// `Eval::art` has what is on the drawing.
@@ -656,6 +693,11 @@ pub trait NodeType: Send + Sync {
     /// node they come from then leaves that to this one, except for a stroke that
     /// is still being drawn.
     fn shows_strokes(&self) -> bool {
+        false
+    }
+    /// Whether its fields ask the user for files. The program then shows the choice
+    /// to refer to them instead of copying them.
+    fn imports(&self) -> bool {
         false
     }
     /// Whether it only shows in the editor, like a sketch. It is left out of
@@ -810,7 +852,8 @@ pub trait NodeType: Send + Sync {
 
     /// WGSL that defines `fn sample(p: vec2f, ctx: Ctx) -> vec4f` and returns
     /// premultiplied linear color. It can use `params`, `ctx`, `shapes_color`,
-    /// `number_at(list, i)`, `point_at(list, i)`, `random(ctx, n)` and, unless the
+    /// `number_at(list, i)`, `point_at(list, i)`, `picture_at(picture, pixel, blend)`,
+    /// `random(ctx, n)` and, unless the
     /// node is a source, `input_image(point, ctx)`. There are also
     /// `to_display(color)` and `from_display(color)` between linear light and what
     /// a screen gets, `luminance(color)`, and `noise_at(point, seed)`, which is
@@ -833,6 +876,12 @@ pub struct Eval<'a> {
     pub time: f32,
     /// The frame of the scene, starting with 0.
     pub frame: i32,
+    /// How many frames of its files the block skips. Below 0, they start later.
+    pub from: i32,
+    /// The size of the page.
+    pub page: [f32; 2],
+    /// Frames per second in the project, as a fraction.
+    pub rate: [u32; 2],
     /// For handles: about the size of a point on the screen, in the picture.
     pub unit: f32,
     /// For tools: how much larger things are in the node's output than in the
@@ -858,6 +907,7 @@ pub struct Eval<'a> {
     pub(crate) pegs: &'a [String],
     pub(crate) view: Option<&'a BTreeMap<String, bool>>,
     pub(crate) scene: Option<&'a Scene>,
+    pub(crate) media: Option<&'a dyn Media>,
 }
 
 fn find<'a>(values: &'a Object, name: &str) -> Option<&'a Value> {
@@ -878,6 +928,17 @@ impl<'a> Eval<'a> {
     pub fn input_on(&self, name: &str, frame: i32) -> Option<Data> {
         // Most inputs have nothing, so this is quick.
         self.ask.filter(|_| self.wired.contains(&name)).and_then(|ask| ask(name, frame))
+    }
+    /// Finds a picture or a frame of a video. While it is being read, there may be
+    /// none yet, and then `evaluate` runs again later. For a file that isn't there,
+    /// this has a picture that says so.
+    pub fn picture(&self, want: &Want) -> Picture {
+        match self.media.map(|m| m.picture(want)) {
+            None => Picture::default(),
+            Some(Found::Ready(image)) => Picture { image: Some(image), problem: None },
+            Some(Found::Waiting(image)) => Picture { image, problem: None },
+            Some(Found::Missing(problem)) => Picture { image: Some(crate::media::not_found().clone()), problem: Some(problem) },
+        }
     }
     /// The sounds of the layer picked for a setting, as text that changes when
     /// they do. `None` without a layer, or if it has no sounds.
@@ -907,7 +968,7 @@ impl<'a> Eval<'a> {
             return n;
         }
         let time = self.time + (i64::from(frame) - i64::from(self.frame)) as f32;
-        if let Some(value) = self.keys.get(name).and_then(|keys| value_at(keys, time, self.looped)) {
+        if let Some(value) = self.keys.get(name).and_then(|keys| value_at(keys, When { time, now: frame as f32, looped: self.looped })) {
             return value;
         }
         self.value(name).and_then(|v| v.as_float().ok()).unwrap_or(default)
@@ -1029,6 +1090,9 @@ impl Registry {
             params: &node.params,
             time: frame as f32,
             frame: effect.now,
+            from: 0,
+            page: [1920.0, 1080.0],
+            rate: [24, 1],
             unit: 1.0,
             scale: 1.0,
             pixel: 1.0,
@@ -1045,6 +1109,7 @@ impl Registry {
             pegs: &[],
             view: None,
             scene: None,
+            media: None,
         };
         Some((kind, eval))
     }

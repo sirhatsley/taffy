@@ -3,30 +3,10 @@
 use crate::{Writer, problem};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
+use studio_media::command;
 use studio_render::Image;
 use studio_sound::write_wav;
-
-fn command(program: &Path) -> Command {
-    let mut command = Command::new(program);
-    // Windows would open a console window for it.
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    command
-}
-
-/// Looks for ffmpeg beside this program, and where programs usually are.
-pub fn find_ffmpeg() -> Option<PathBuf> {
-    let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
-    let beside = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join(name)));
-    let paths = std::env::var_os("PATH").unwrap_or_default();
-    let mut all = beside.into_iter().chain(std::env::split_paths(&paths).map(|dir| dir.join(name)));
-    all.find(|p| p.is_file() && command(p).arg("-version").status().is_ok_and(|s| s.success()))
-}
 
 /// The pictures go to ffmpeg as they are made, and the sound at the end.
 pub struct Mp4 {

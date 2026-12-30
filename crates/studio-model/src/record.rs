@@ -52,8 +52,8 @@ impl Node {
 
 impl Node {
     /// The value of an animated setting. See [`value_at`](crate::value_at).
-    pub fn animated(&self, setting: &str, time: f32, looped: Option<i32>) -> Option<f32> {
-        keys::value_at(self.keys.get(setting)?, time, looped)
+    pub fn animated(&self, setting: &str, when: keys::When) -> Option<f32> {
+        keys::value_at(self.keys.get(setting)?, when)
     }
 
     /// For a node that is connected to the `timing` of a drawing: the name of the
@@ -254,6 +254,8 @@ pub struct Layer {
     pub preset: Option<Id>,
     /// Types of nodes that new drawings get besides those, such as a sketch.
     pub parts: Vec<String>,
+    /// Types of nodes that new drawings leave out, although their preset has them.
+    pub without: Vec<String>,
     /// Whether its drawings on other frames can show in the onion skin.
     pub onion_skin: bool,
     /// Sounds don't depend on the blocks, so any layer can have them.
@@ -263,7 +265,7 @@ pub struct Layer {
 
 impl Layer {
     pub fn new(name: &str) -> Layer {
-        Layer { name: name.into(), blocks: vec![], z: 0, position: None, preset: None, parts: vec![], onion_skin: true, sounds: vec![], extra: vec![] }
+        Layer { name: name.into(), blocks: vec![], z: 0, position: None, preset: None, parts: vec![], without: vec![], onion_skin: true, sounds: vec![], extra: vec![] }
     }
 }
 
@@ -277,6 +279,7 @@ impl Record for Layer {
             position: read_position(&mut f, "position")?,
             preset: f.read_or("preset", None, |v| v.as_id().map(Some))?,
             parts: f.read_or("parts", vec![], |v| json::list(&v, |p| p.as_str().map(String::from)))?,
+            without: f.read_or("without", vec![], |v| json::list(&v, |p| p.as_str().map(String::from)))?,
             onion_skin: f.read_or("onionSkin", true, |v| v.as_bool())?,
             sounds: f.read_or("sounds", vec![], |v| json::list(&v, |s| Sound::read(s.clone())))?,
             extra: f.rest(),
@@ -287,6 +290,9 @@ impl Record for Layer {
         known.extend(self.preset.as_ref().map(|p| ("preset", Value::id(p))));
         if !self.parts.is_empty() {
             known.push(("parts", Value::Array(self.parts.iter().map(Value::text).collect())));
+        }
+        if !self.without.is_empty() {
+            known.push(("without", Value::Array(self.without.iter().map(Value::text).collect())));
         }
         if !self.onion_skin {
             known.push(("onionSkin", Value::Bool(false)));
@@ -367,6 +373,9 @@ pub struct Block {
     /// Frames shown on the timeline.
     pub visible_length: i32,
     pub looping: bool,
+    /// How many frames are skipped of a video or a series of pictures. Below 0,
+    /// it starts later.
+    pub from: i32,
     /// Which cel starts on which frame, counted from the start of the block.
     pub cels: Vec<(i32, Id)>,
     pub extra: Object,
@@ -380,6 +389,7 @@ impl Block {
             content_length: length,
             visible_length: length,
             looping: false,
+            from: 0,
             cels: vec![],
             extra: vec![],
         }
@@ -419,6 +429,7 @@ impl Record for Block {
             content_length: f.read("contentLength", |v| v.as_int())?,
             visible_length: f.read("visibleLength", |v| v.as_int())?,
             looping: f.read_or("loop", false, |v| v.as_bool())?,
+            from: f.read_or("from", 0, |v| v.as_int())?,
             cels: f.read_or("cels", vec![], |v| {
                 json::list(&v, |pair| match pair.as_array()? {
                     [frame, cel] => Ok((frame.as_int()?, cel.as_id()?)),
@@ -430,7 +441,7 @@ impl Record for Block {
     }
     fn write(&self) -> Value {
         let cels = self.cels.iter().map(|(frame, id)| Value::Array(vec![Value::int((*frame).into()), Value::id(id)]));
-        let known = vec![
+        let mut known = vec![
             ("places", Value::id(&self.places)),
             ("start", Value::int(self.start.into())),
             ("contentLength", Value::int(self.content_length.into())),
@@ -438,6 +449,9 @@ impl Record for Block {
             ("loop", Value::Bool(self.looping)),
             ("cels", Value::Array(cels.collect())),
         ];
+        if self.from != 0 {
+            known.push(("from", Value::int(self.from.into())));
+        }
         object(known, &self.extra)
     }
 }
@@ -495,6 +509,8 @@ pub struct Art {
     pub pegs: Vec<Peg>,
     /// Rough strokes that only show while editing.
     pub sketches: Vec<Stroke>,
+    /// The file with a picture that belongs to the drawing. See [`files`](crate::files).
+    pub picture: Option<String>,
     pub extra: Object,
 }
 
@@ -565,6 +581,7 @@ impl Record for Art {
             fills: f.read_or("fills", vec![], |v| json::list_owned(v, Fill::read))?,
             sketches: f.read_or("sketches", vec![], strokes)?,
             pegs: f.read_or("pegs", vec![], |v| json::list_owned(v, Peg::read))?,
+            picture: f.read_or("picture", None, |v| Ok(Some(v.as_str()?.to_string())))?,
             extra: f.rest(),
         })
     }
@@ -581,6 +598,7 @@ impl Record for Art {
         if !self.sketches.is_empty() {
             known.push(("sketches", strokes(&self.sketches)));
         }
+        known.extend(self.picture.as_ref().map(|p| ("picture", Value::text(p))));
         object(known, &self.extra)
     }
 }

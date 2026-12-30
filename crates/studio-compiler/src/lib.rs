@@ -4,6 +4,7 @@
 //! the data they use. [`Compiler::shader`] is the WGSL that draws them. The
 //! shader changes only when a new chain of nodes appears.
 
+mod about;
 mod affine;
 mod area;
 mod builtin;
@@ -15,10 +16,13 @@ mod effects;
 mod geometry;
 mod graph;
 pub mod lipsync;
+mod media;
+mod pictures;
 mod grid;
 pub mod icons;
 pub mod kernel;
 pub mod node;
+mod path;
 mod pegs;
 pub mod pickers;
 pub mod shape;
@@ -30,7 +34,7 @@ pub use area::Area;
 pub use color::{ColorPicker, Image, Images, PickerInput, Swatches, Widget};
 pub use compile::{Compiler, Frame, Ghost, GpuLayer, GpuShape, Onion, Route, Use};
 pub use geometry::Geometry;
-pub use graph::inputs;
+pub use media::{Clip, Found, Media, MediaFile, MediaIs, MediaKind, Picture, Saved, Want, not_found};
 pub use node::{
     Done, Job,
     Action, Changes, Control, Data, Drag, Eval, Field, FieldInput, FieldKind, Gesture, GpuType, GpuValue, Handle, Icon, Input,

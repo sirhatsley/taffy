@@ -14,17 +14,13 @@ pub const FOLLOW_PEG: &str = "core.followPeg";
 
 /// The preset that drawings are made from. The project can replace the usual one.
 pub fn drawing_preset(scene: &Scene, id: Option<&Id>) -> Arc<Preset> {
-    let find = |id: &Id| scene.presets.get(id).filter(|p| p.is_drawing()).cloned();
+    let find = |id: &Id| scene.presets.get(id).cloned().or_else(|| Preset::builtin(id).map(Arc::new)).filter(|p| p.is_drawing());
     id.and_then(find).or_else(|| find(&Preset::drawing_id())).unwrap_or_else(|| Arc::new(Preset::drawing()))
 }
 
 /// Adds what a preset holds: a layer with a drawing, or a group. Returns the row.
 pub fn add_preset(scene: &Scene, parent: &Id, id: &Id, name: &str, frame: i32) -> Result<(Transaction, Id)> {
-    let preset = match scene.presets.get(id) {
-        Some(preset) => preset.clone(),
-        None if *id == Preset::drawing_id() => Arc::new(Preset::drawing()),
-        None => return Err(Refused::NotFound(id.clone())),
-    };
+    let preset = scene.presets.get(id).cloned().or_else(|| Preset::builtin(id).map(Arc::new)).ok_or_else(|| Refused::NotFound(id.clone()))?;
     if preset.is_drawing() {
         let own = Some(id).filter(|id| **id != Preset::drawing_id());
         return super::add_preset_layer(scene, parent, name, frame, own);

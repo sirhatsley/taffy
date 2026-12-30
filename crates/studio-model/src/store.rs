@@ -14,8 +14,9 @@ use std::{fmt, fs, io};
 /// The newest file version this program can read and write.
 /// Format 2 added composite nodes, and format 3 gave effects one input. In format
 /// 6, wires go from node to node instead of from layer to layer. See [`upgrade`](crate::commands::upgrade).
-/// Format 4 added pegs, color pickers, and wires for values.
-pub const VERSION: u32 = 6;
+/// Format 4 added pegs, color pickers, and wires for values. Format 7 added
+/// keyframes with handles or a formula, and an order for a composite's inputs.
+pub const VERSION: u32 = 7;
 
 #[derive(Debug)]
 pub enum Error {

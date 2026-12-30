@@ -70,7 +70,7 @@ fn read_sounds(job: &mut Job, dir: &Path) {
     let files = job.scenes.iter().flat_map(|s| s.layers.values()).flat_map(|l| &l.sounds).map(|s| s.file.clone());
     for file in files.collect::<std::collections::BTreeSet<_>>() {
         if !job.sounds.contains_key(&file)
-            && let Ok(audio) = Audio::open(&dir.join(&file))
+            && let Ok(audio) = studio_model::files::resolve(dir, &file).and_then(|path| Audio::open(&path))
         {
             job.sounds.insert(file, Arc::new(audio));
         }
@@ -279,6 +279,7 @@ impl Open {
             frame_rate: self.project.frame_rate,
             color_models: self.project.color_models.clone(),
             images: self.images.all().clone(),
+            media: Some(Arc::new(studio_media::Library::waiting(&self.dir))),
             sounds: self.sounds.all(),
             scale: SIZES[self.render.size].1,
             samples: QUALITIES[self.render.quality].1,

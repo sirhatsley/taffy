@@ -17,6 +17,8 @@ pub type Presets = BTreeMap<Id, Arc<Preset>>;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Preset {
     pub name: String,
+    /// The heading it is under in lists. May be empty.
+    pub folder: String,
     /// The group that all of this is in.
     pub root: Id,
     pub nodes: BTreeMap<Id, Node>,
@@ -35,34 +37,68 @@ impl Preset {
         Id::parse("preset-drawing").expect("a valid ID")
     }
 
-    /// The drawing that the program comes with: strokes in front of fills,
-    /// flattened so that a drawing acts as one layer.
+    /// The drawing that the program comes with: strokes in front of a sketch and
+    /// fills, flattened so that a drawing acts as one layer, and its pegs. The
+    /// other parts take the strokes as an input, which is where their timing is
+    /// from.
     pub fn drawing() -> Preset {
+        use crate::commands::{COMPOSITE, DRAWING_PEG, SKETCH, STROKE, STROKES};
         let id = |name: &str| Id::parse(&format!("p-{name}")).expect("a valid ID");
-        let (stroke, fill, mix, root) = (id("stroke"), id("fill"), id("composite"), id("group"));
+        let [stroke, sketch, fill, peg, mix, root] = ["stroke", "sketch", "fill", "peg", "composite", "group"].map(id);
         let part = |kind| Node { drawing: Some(id("art")), ..Node::new(kind) };
         let flat = vec![("flatten".to_string(), Value::Bool(true))];
-        let composite = Node { params: flat, ..Node::new(crate::commands::COMPOSITE) };
-        let wire = |from: &Id, to: &Id| Wire {
+        let composite = Node { params: flat, ..Node::new(COMPOSITE) };
+        let wire = |from: &Id, to: &Id, name: &str, automatic: bool| Wire {
             from: from.clone(),
             to: to.clone(),
-            output: IMAGE.into(),
-            socket: IMAGE.into(),
-            automatic: true,
+            output: name.into(),
+            socket: name.into(),
+            automatic,
             extra: vec![],
         };
+        let pictures = [(&stroke, &mix), (&sketch, &mix), (&fill, &mix), (&mix, &root)].map(|(from, to)| wire(from, to, IMAGE, true));
+        let strokes = [&sketch, &fill, &peg].map(|to| wire(&stroke, to, STROKES, false));
+        let wires = pictures.into_iter().chain(strokes).enumerate().map(|(i, w)| (id(&format!("w{}", i + 1)), w)).collect();
         let mut group = Group::new("Drawing");
-        group.nodes = vec![stroke.clone(), fill.clone(), mix.clone()];
+        group.nodes = [&stroke, &sketch, &fill, &peg, &mix].map(Id::clone).to_vec();
         Preset {
             name: "Drawing".into(),
-            wires: [(id("w1"), wire(&stroke, &mix)), (id("w2"), wire(&fill, &mix)), (id("w3"), wire(&mix, &root))].into(),
-            nodes: [(stroke, part("core.stroke")), (fill, part("core.fill")), (mix, composite)].into(),
+            folder: String::new(),
+            wires,
+            nodes: [(stroke, part(STROKE)), (sketch, part(SKETCH)), (fill, part("core.fill")), (peg, part(DRAWING_PEG)), (mix, composite)].into(),
             groups: [(root.clone(), group)].into(),
             root,
             layers: BTreeMap::new(),
             places: BTreeMap::new(),
             extra: vec![],
         }
+    }
+
+    /// The ID of the preset for drawings with a picture from a file.
+    pub fn bitmap_id() -> Id {
+        Id::parse("preset-bitmap").expect("a valid ID")
+    }
+
+    /// A drawing that only has a picture from a file.
+    pub fn bitmap() -> Preset {
+        let id = |name: &str| Id::parse(&format!("p-{name}")).expect("a valid ID");
+        let (bitmap, mut out) = (id("bitmap"), Preset::drawing());
+        out.name = "Bitmap".into();
+        let part = Node { drawing: Some(id("art")), ..Node::new(crate::commands::BITMAP) };
+        out.nodes.retain(|_, node| node.drawing.is_none());
+        out.wires.get_mut(&id("w1")).expect("it goes to the composite").from = bitmap.clone();
+        out.nodes.insert(bitmap.clone(), part);
+        out.wires.retain(|_, w| out.nodes.contains_key(&w.from));
+        let group = out.groups.get_mut(&id("group")).expect("every preset has one");
+        group.nodes = vec![bitmap, id("composite")];
+        out
+    }
+
+    /// A preset that the program comes with. The project's own ones with the same
+    /// ID replace these.
+    pub fn builtin(id: &Id) -> Option<Preset> {
+        let known = [(Preset::drawing_id(), Preset::drawing as fn() -> Preset), (Preset::bitmap_id(), Preset::bitmap)];
+        known.into_iter().find(|(name, _)| name == id).map(|(_, make)| make())
     }
 
     /// Whether this is what one drawing is made of, so that it goes on a layer.
@@ -84,6 +120,7 @@ impl Preset {
         };
         let mut out = Preset {
             name: name.into(),
+            folder: String::new(),
             root: root.clone(),
             nodes: BTreeMap::new(),
             wires: BTreeMap::new(),
@@ -146,6 +183,7 @@ impl Record for Preset {
         let mut f = Fields::new(value)?;
         let preset = Preset {
             name: f.string("name")?,
+            folder: f.read_or("folder", String::new(), |v| v.as_str().map(String::from))?,
             root: f.read("root", |v| v.as_id())?,
             nodes: table(&mut f, "nodes")?,
             wires: table(&mut f, "wires")?,
@@ -173,6 +211,9 @@ impl Record for Preset {
             ("layers".into(), table(&self.layers)),
             ("places".into(), Value::Object(places)),
         ];
+        if !self.folder.is_empty() {
+            out.insert(1, ("folder".into(), Value::text(&self.folder)));
+        }
         out.extend(self.extra.iter().cloned());
         Value::Object(out)
     }

@@ -23,12 +23,30 @@ pub enum Panel {
     Timeline,
     Graph,
     Color,
+    Functions,
+    Library,
+    Groups,
+    Properties,
+    Exposure,
+    Drawings,
+    Notes,
+    History,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 6] = [Panel::Picture, Panel::Tools, Panel::Playback, Panel::Timeline, Panel::Graph, Panel::Color];
-    /// The ones that can be closed, float, and share a place.
-    pub const FREE: [Panel; 3] = [Panel::Timeline, Panel::Graph, Panel::Color];
+    #[cfg(test)]
+    pub const ALL: [Panel; 14] = {
+        use Panel::*;
+        [Picture, Tools, Playback, Timeline, Graph, Color, Functions, Library, Groups, Properties, Exposure, Drawings, Notes, History]
+    };
+    /// The ones that are always there.
+    const ALWAYS: [Panel; 3] = [Panel::Picture, Panel::Tools, Panel::Playback];
+    /// The ones that can be closed, float, and share a place. In the order of the
+    /// Window menu.
+    pub const FREE: [Panel; 11] = {
+        use Panel::*;
+        [Timeline, Functions, Exposure, Graph, Library, Groups, Properties, Color, Drawings, Notes, History]
+    };
 
     /// The name in files.
     pub fn name(self) -> &'static str {
@@ -39,6 +57,14 @@ impl Panel {
             Panel::Timeline => "timeline",
             Panel::Graph => "graph",
             Panel::Color => "color",
+            Panel::Functions => "functions",
+            Panel::Library => "library",
+            Panel::Groups => "groups",
+            Panel::Properties => "properties",
+            Panel::Exposure => "exposure",
+            Panel::Drawings => "drawings",
+            Panel::Notes => "notes",
+            Panel::History => "history",
         }
     }
     pub fn label(self) -> &'static str {
@@ -49,6 +75,31 @@ impl Panel {
             Panel::Timeline => "Timeline",
             Panel::Graph => "Graph",
             Panel::Color => "Color",
+            Panel::Functions => "Function Editor",
+            Panel::Library => "Node Library",
+            Panel::Groups => "Node Groups",
+            Panel::Properties => "Properties",
+            Panel::Exposure => "X-Sheet",
+            Panel::Drawings => "Drawings",
+            Panel::Notes => "Notes",
+            Panel::History => "History",
+        }
+    }
+    /// What it is for, in the Window menu.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Panel::Picture | Panel::Tools | Panel::Playback => "",
+            Panel::Timeline => "Layers, blocks and keyframes",
+            Panel::Graph => "How nodes are connected",
+            Panel::Color => "The color of the tool in use",
+            Panel::Functions => "Animated settings as curves, and formulas",
+            Panel::Library => "Every node there is. Drag one into the graph or onto the timeline",
+            Panel::Groups => "Presets and the groups of this scene, to add, update and organize",
+            Panel::Properties => "The settings of the selected node",
+            Panel::Exposure => "Which drawing shows on each frame, from top to bottom",
+            Panel::Drawings => "The drawings of the selected layer, to use them again, copy or rename them",
+            Panel::Notes => "What still has to be done, and on which frame",
+            Panel::History => "What was done, to go back to any step",
         }
     }
     pub fn is_bar(self) -> bool {
@@ -64,11 +115,24 @@ impl Panel {
     fn least(self) -> Vec2 {
         if self == Panel::Picture { vec2(160.0, 120.0) } else { vec2(180.0, 110.0) }
     }
+    /// The panels that it opens beside, as another tab, if one of them is there.
+    fn friends(self) -> &'static [Panel] {
+        use Panel::*;
+        match self {
+            Functions => &[Timeline],
+            // Not with the graph, since things are dragged there.
+            Library => &[Groups],
+            Groups => &[Library],
+            Properties | Exposure | Drawings | Notes | History | Color => &[Color, Properties, Drawings, Exposure, Notes, History],
+            Picture | Tools | Playback | Timeline | Graph => &[],
+        }
+    }
     /// How large it starts when it floats.
     pub fn floating_size(self) -> Vec2 {
         match self {
             Panel::Timeline => vec2(760.0, 280.0),
             Panel::Graph => vec2(560.0, 420.0),
+            Panel::Functions => vec2(780.0, 340.0),
             _ => vec2(280.0, 460.0),
         }
     }
@@ -393,7 +457,7 @@ fn share(room: f32, parts: &[(f32, f32)]) -> Vec<f32> {
 fn read_group(f: &mut Fields) -> json::Result<Group> {
     // Panels that a newer version has are left out.
     let names = f.read("panels", |v| json::list(&v, |n| n.as_str().map(String::from)))?;
-    let panels: Vec<Panel> = names.iter().filter_map(|n| Panel::ALL.into_iter().find(|p| p.name() == n)).collect();
+    let panels: Vec<Panel> = names.iter().filter_map(|n| Panel::ALWAYS.into_iter().chain(Panel::FREE).find(|p| p.name() == n)).collect();
     let shown: usize = f.read_or("shown", 0, |v| v.as_int())?;
     Ok(Group { shown: shown.min(panels.len().saturating_sub(1)), panels })
 }
@@ -414,16 +478,28 @@ impl Layout {
     fn built_in(name: &str) -> Option<Layout> {
         use Panel::*;
         let rows = |rest: Vec<(f32, Place)>| Layout { main: split(false, [(0.0, one(Tools))].into_iter().chain(rest).collect()), floats: vec![] };
+        let several = |panels: &[Panel]| Place::Group(Group { panels: panels.to_vec(), shown: 0 });
         Some(match name {
-            "Animation" => rows(vec![(0.65, split(true, vec![(0.58, one(Picture)), (0.42, one(Graph))])), (0.0, one(Playback)), (0.35, one(Timeline))]),
+            "Animation" => rows(vec![
+                (0.65, split(true, vec![(0.58, one(Picture)), (0.42, several(&[Graph, Properties, Notes]))])),
+                (0.0, one(Playback)),
+                (0.35, several(&[Timeline, Functions, Exposure])),
+            ]),
             "Drawing" => {
-                let below = Group { panels: vec![Timeline, Graph], shown: 0 };
-                rows(vec![(0.74, split(true, vec![(0.78, one(Picture)), (0.22, one(Color))])), (0.0, one(Playback)), (0.26, Place::Group(below))])
+                let side = several(&[Color, Drawings, Exposure]);
+                rows(vec![(0.74, split(true, vec![(0.78, one(Picture)), (0.22, side)])), (0.0, one(Playback)), (0.26, several(&[Timeline, Graph]))])
             }
             "Nodes" => {
-                let side = split(false, vec![(0.45, one(Picture)), (0.55, one(Color))]);
-                rows(vec![(0.74, split(true, vec![(0.66, one(Graph)), (0.34, side)])), (0.0, one(Playback)), (0.26, one(Timeline))])
+                let side = split(false, vec![(0.45, one(Picture)), (0.55, several(&[Properties, Color]))]);
+                let library = several(&[Library, Groups]);
+                rows(vec![(0.74, split(true, vec![(0.17, library), (0.52, one(Graph)), (0.31, side)])), (0.0, one(Playback)), (0.26, several(&[Timeline, Functions]))])
             }
+            "Motion" => rows(vec![
+                (0.48, split(true, vec![(0.62, one(Picture)), (0.38, several(&[Properties, Graph]))])),
+                (0.0, one(Playback)),
+                (0.32, one(Functions)),
+                (0.2, one(Timeline)),
+            ]),
             _ => return None,
         })
     }
@@ -447,6 +523,13 @@ impl Layout {
     }
     pub fn shows(&self, panel: Panel) -> bool {
         self.groups().iter().any(|g| g.panel() == panel)
+    }
+    /// Only a few panels, without any tabs behind others.
+    #[cfg(test)]
+    pub fn simple() -> Layout {
+        use Panel::*;
+        let main = vec![(0.0, one(Tools)), (0.65, split(true, vec![(0.58, one(Picture)), (0.42, one(Graph))])), (0.0, one(Playback)), (0.35, one(Timeline))];
+        Layout { main: split(false, main), floats: vec![] }
     }
     #[cfg(test)]
     pub fn floats(&self, panel: Panel) -> bool {
@@ -482,7 +565,14 @@ impl Layout {
         if !panel.is_free() || self.has(panel) {
             return self.show(panel);
         }
-        self.put(Group::of(panel), if panel == Panel::Timeline { Target::Edge(Side::Bottom) } else { Target::Beside(Panel::Picture, Side::Right) });
+        let friend = panel.friends().iter().copied().find(|p| *p != panel && self.has(*p));
+        let target = match (friend, panel) {
+            (Some(friend), _) => Target::Into(friend, None),
+            (_, Panel::Timeline | Panel::Functions) => Target::Edge(Side::Bottom),
+            (_, Panel::Library | Panel::Groups) => Target::Beside(Panel::Picture, Side::Left),
+            _ => Target::Beside(Panel::Picture, Side::Right),
+        };
+        self.put(Group::of(panel), target);
     }
 
     /// Opens a panel where it was before it was closed. Returns false if things
@@ -618,7 +708,7 @@ impl Layout {
         let mut docked = vec![];
         self.main.groups(&mut docked);
         let always = |p: Panel| docked.iter().any(|g| g.panels == [p]);
-        Panel::ALL.into_iter().all(|p| if p.is_free() { count(p) <= 1 } else { count(p) == 1 && always(p) })
+        Panel::ALWAYS.into_iter().chain(Panel::FREE).all(|p| if p.is_free() { count(p) <= 1 } else { count(p) == 1 && always(p) })
             && self.floats.iter().all(|f| [f.at.x, f.at.y, f.size.x, f.size.y].iter().all(|n| n.is_finite()))
     }
 
@@ -648,7 +738,7 @@ impl Layout {
     }
 }
 
-const BUILT_IN: [&str; 3] = ["Animation", "Drawing", "Nodes"];
+const BUILT_IN: [&str; 4] = ["Animation", "Drawing", "Nodes", "Motion"];
 
 /// A named arrangement of panels. Changes stay with it until it is reset.
 #[derive(Clone, Debug, PartialEq)]
@@ -781,7 +871,7 @@ mod tests {
         layout.arrange(ROOM).groups.into_iter().find(|(g, _)| g.panels.contains(&panel)).unwrap().1
     }
     fn start() -> Layout {
-        Layout::built_in("Animation").unwrap()
+        Layout::simple()
     }
 
     /// The parts fill the room, and never overlap.
@@ -814,7 +904,7 @@ mod tests {
         for name in BUILT_IN {
             check(&Layout::built_in(name).unwrap());
         }
-        let layout = start();
+        let layout = Layout::built_in("Animation").unwrap();
         assert!(rect(&layout, Picture).right() < rect(&layout, Graph).left());
         assert!(rect(&layout, Playback).bottom() < rect(&layout, Timeline).top());
         assert_eq!(rect(&layout, Tools).top(), 0.0);
@@ -916,6 +1006,22 @@ mod tests {
     }
 
     #[test]
+    fn panels_open_beside_the_ones_they_belong_to() {
+        let mut layout = start();
+        layout.open(Functions);
+        let shares = |layout: &Layout, a: Panel, b: Panel| layout.groups().iter().any(|g| g.panels.contains(&a) && g.panels.contains(&b));
+        assert!(shares(&layout, Functions, Timeline) && layout.shows(Functions));
+        // Nodes are dragged from the library into the graph, so both show.
+        layout.open(Library);
+        assert!(layout.shows(Library) && layout.shows(Graph) && rect(&layout, Library).right() < rect(&layout, Picture).left());
+        layout.open(Groups);
+        layout.open(Drawings);
+        layout.open(History);
+        assert!(shares(&layout, Groups, Library) && shares(&layout, History, Drawings) && !shares(&layout, Drawings, Graph));
+        check(&layout);
+    }
+
+    #[test]
     fn any_order_of_moves_keeps_everything_in_place() {
         let mut seed = 11u64;
         let mut random = |n: usize| {
@@ -924,8 +1030,8 @@ mod tests {
         };
         let mut layout = start();
         for _ in 0..5000 {
-            let panel = Panel::ALL[random(6)];
-            let (near, side) = (Panel::ALL[random(6)], [Side::Left, Side::Right, Side::Top, Side::Bottom][random(4)]);
+            let panel = Panel::ALL[random(14)];
+            let (near, side) = (Panel::ALL[random(14)], [Side::Left, Side::Right, Side::Top, Side::Bottom][random(4)]);
             let group = layout.groups().into_iter().find(|g| g.panels.contains(&panel)).cloned();
             match random(8) {
                 0 => layout.close(&[panel]),
@@ -983,7 +1089,7 @@ mod tests {
         assert_eq!(all.current().name, "Yours");
         all.delete();
         all.delete();
-        assert_eq!((all.index(), all.all().len()), (0, 3));
+        assert_eq!((all.index(), all.all().len()), (0, 4));
     }
 
     #[test]

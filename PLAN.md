@@ -1,6 +1,6 @@
 # Taffy: First Version Plan
 
-Status: 2026-12-29. The goal is one thin path through the whole program: **draw a stroke, fill it, place it on the timeline, play it back, save and reopen it.**
+Status: 2026-12-30. The goal is one thin path through the whole program: **draw a stroke, fill it, place it on the timeline, play it back, save and reopen it.**
 
 ## Steps
 
@@ -26,6 +26,9 @@ Status: 2026-12-29. The goal is one thin path through the whole program: **draw 
 | 17. Nodes apart from layers | Every node in the graph under its own name, with its own wires, also if it shares a layer | **Built**; to be tried. See "Graph" and `TIMELINE.md`, section 3 |
 | 18. Color, Matte and Generate nodes | Patterns, shapes and light from nothing, more ways to change colors, and nodes for where a picture shows | **Built**; to be tried. See `NODES.md` |
 | 19. Movable panels and workspaces | Panels that can be docked anywhere, share tabs or float, and named workspaces. A Color panel, and color models that zoom | **Built**; to be tried. See "Panels and workspaces" and "Colors" |
+| 20. Pictures and videos | Bitmaps on drawings, picture sequences and videos, copied into the project or referred to | **Built**; to be tried. See "Pictures and videos" |
+| 21. Drawing Peg, Path Peg, inputs in any order | Pegs as a node of their own in every drawing, a peg that travels along a path, and composites whose inputs can be dragged into order | **Built**; to be tried. See "Pegs", "Path Peg" and "Graph view" |
+| 22. Function Editor and more panels | Curves with handles, formulas, a Node Library, Node Groups, Properties, an X-Sheet, Drawings, Notes and History | **Built**; to be tried. See "Function Editor" and "The other panels" |
 
 Left out of the first version: installing external plugins. The built-in stroke, fill and composite nodes will still use the public node API, so it gets tested early.
 
@@ -37,6 +40,7 @@ Left out of the first version: installing external plugins. The built-in stroke,
 | `studio-compiler` | Graph to WGSL and GPU data, and the node API | `studio-model` |
 | `studio-render` | GPU work, and saving images | compiler, wgpu, png |
 | `studio-sound` | Reading and mixing sound files | model, symphonia |
+| `studio-media` | Reading and importing pictures and videos | model, compiler, image |
 | `studio-export` | Pictures and videos of whole scenes | all of the above, jpeg-encoder |
 | `studio-cli` | The `taffy-cli` command | all of the above |
 | `studio-app` | The desktop program, `taffy` | all of the above, egui, cpal |
@@ -66,9 +70,11 @@ cargo run --release -p studio-render --example speed
 | Left, Right | Previous or next frame |
 | Home, End | First or last frame |
 | Drag on the ruler | Scrub |
-| B, E, P | Brush, eraser and peg, which belong to the Stroke node. E again goes back to the tool before, so a pen button set to E switches between the two |
+| B, E | Brush and eraser, which belong to the Stroke node. E again goes back to the tool before, so a pen button set to E switches between the two |
 | [, ] | Smaller or larger brush or eraser. With a tool that has no size, this changes the Brush |
 | G, L | Fill, and lines that close gaps, which belong to the Fill node. Shift+click removes a fill |
+| P | Peg, which belongs to the Drawing Peg node |
+| S | Sketch |
 | H | Move the view |
 | Right click on the picture, or the side button of a pen. It can slip or take long; the menu opens where you pressed | Select another node, cut and paste, or follow a peg |
 | Ctrl+C, Ctrl+X, Ctrl+V on the picture | Copy, cut or paste what the selected node holds |
@@ -99,9 +105,43 @@ The tests in `studio-render` need a graphics driver.
 
 The picture always shows, and everything else is arranged around it. Floating panels stay inside the window.
 
-**Workspaces** are arrangements with a name. The list is at the right end of the menu bar, and in the Window menu. Animation, Drawing and Nodes are always there. Changes stay with a workspace, also after closing the program, until "Reset to saved layout". "Save as new workspace" keeps your own, which can be saved over, renamed and deleted. They belong to the program and not to a project.
+**Workspaces** are arrangements with a name. The list is at the right end of the menu bar, and in the Window menu. Animation, Drawing, Nodes and Motion are always there. Changes stay with a workspace, also after closing the program, until "Reset to saved layout". So a workspace from before there were new panels shows them after that, or one by one from the Window menu. "Save as new workspace" keeps your own, which can be saved over, renamed and deleted. They belong to the program and not to a project.
 
 In the code, `workspace.rs` has the places of the panels and `dock.rs` shows and moves them.
+
+## The other panels
+
+All of them are in the Window menu. One that isn't open yet comes up as a tab beside a panel that it goes with.
+
+| Panel | For |
+|---|---|
+| Function Editor | Keyframes as curves, and formulas. See below |
+| Node Library | Every node, with what it does. Drag one into the graph, onto a wire, or onto the timeline; a double click adds it too. The star keeps it at the top. The search also looks through the descriptions |
+| Node Groups | Presets, and the groups in the scene. See "Presets" |
+| Properties | The settings of the selected node. While this shows, they aren't over the picture |
+| X-Sheet | Layers side by side, with the frames from top to bottom. A right click shows another drawing, or copies or removes one |
+| Drawings | Small pictures of what is on the selected layer. A click shows a drawing from this frame on, so that it can be used again. A right click renames it, or goes to where it shows |
+| Notes | What still has to be done, and on which frame. A corner on the frame numbers marks a note until it is ticked off. Notes are saved with the scene |
+| History | Every step since the scene was opened. A click goes back or forward to it |
+
+## Function Editor
+
+The one in Toon Boom Harmony is the reference. It shows the numbers of the selected node over time. The name of one makes it the active curve, and the dot shows or hides it. "Other animated nodes" can be shown behind it to compare them. Keys belong to it while the pointer is over it.
+
+| In the graph | Does |
+|---|---|
+| Drag a keyframe | Move it, or everything that is selected. Shift keeps to one direction, and Ctrl to whole numbers |
+| Double-click the curve | Add a keyframe there |
+| Drag a handle | Shape the curve. With Ctrl, the other side stays, which makes a corner |
+| Drag on an empty place, A | Select several, or all |
+| X or Delete | Delete them |
+| Drag on the frame numbers | Scrub |
+| Wheel, middle drag | Zoom and move. With Ctrl or Shift, the wheel zooms in one direction only |
+| Home, period | Show all curves, or what is selected |
+
+The buttons above it set the type of the selected keyframes. The frame and the value can be typed there as well.
+
+**Formulas.** A keyframe of the type Expression follows a formula until the next one, such as `value + wave(24, 10)`. The panel lists all names and functions behind the "?" button, with examples to start from. `value` is the number of the keyframe itself, `t` counts frames from the start of the block, and `frame` is the frame of the scene. Angles are in degrees. A formula with a mistake says what is wrong, and leaves the keyframe's own number.
 
 ## Tools
 
@@ -110,6 +150,8 @@ Tools belong to the selected node, and the bar at the top shows them with their 
 **Right-clicking the picture** opens two lists. On the right are commands. On the left are the nodes beside the selected one, such as Stroke and Fill, and below them what is one level up, such as other layers in the group. Typing searches both.
 
 ## Pegs
+
+Pegs belong to the **Drawing Peg** node, which every new drawing has. It takes the strokes as an input, like Fill and Sketch, so all of them change on the same frames. On older drawings, P adds it.
 
 1. Select a drawing, press P, and click to place a peg. Drag it to move it. Its name is in the bar at the top.
 2. On the layer's other drawings, the first click places the same peg again.
@@ -123,6 +165,15 @@ Tools belong to the selected node, and the bar at the top shows them with their 
 
 "Rest frame" is the frame on which everything stays where it was drawn. The constraints are modeled on the ones in Toon Boom Harmony. **Get Peg** gives a peg's place to any other node, as a point or as numbers.
 
+## Path Peg
+
+A peg that travels along a path. Right-click the picture and choose "Follow a path" to make what is selected follow a new one, or add **Path Peg** in the graph and connect its peg.
+
+1. Click to add points, or drag to pull out handles. Shift+click makes a corner. A click on the first point closes the path, and Enter or a double-click finishes it.
+2. Animate **Progress** from 0 to 100, with keyframes or in the Function Editor.
+
+Afterwards, drag the points and their handles in the picture. "Add or remove points" is a second tool. **Even speed** makes the same progress cover the same distance everywhere. **Turn along** gives the peg the direction of the path. A closed path goes round, also past 100.
+
 ## Colors
 
 Click a color to open its picker. For a color model, choose "Color model", add PNG files, and click on the picture. The files are copied to `color-models` in the project folder. After a change in a paint program, everything that uses them follows within about a second.
@@ -132,11 +183,19 @@ Click a color to open its picker. For a color model, choose "Color model", add P
 
 ## Presets
 
-Right-click a group or a drawing in the graph and choose "Save as preset". Presets are in the lists of things to add. View > Node presets lists them all, to change, rename or delete them. Saving one as "Drawing" changes what all new drawings are made of. Presets are stored per project, by decision, so that a project stays portable.
+Right-click a group or a drawing in the graph and choose "Save as preset". Presets are in the lists of things to add. The Node Groups panel lists them all.
+
+- **Add** one with a double click, or drag it into the graph or onto the timeline.
+- **Organize** them in folders: drag a preset onto a heading, or use the menu behind the three dots.
+- **Update** one from the selected group or drawing, or open it in the graph to edit it. What was made from it before stays as it is.
+- Rename, duplicate and delete are in the same menu.
+- **Groups in this scene** are below. They can be opened, renamed, ungrouped, deleted, or saved as a preset.
+
+Saving one as "Drawing" changes what all new drawings are made of. Presets are stored per project, by decision, so that a project stays portable.
 
 ## Sketches
 
-Press **S** on a layer with drawings to sketch on it. The first time, this adds a **Sketch** node to every drawing on the layer, including ones made later. Right-clicking the layer's name adds or removes it too.
+Press **S** on a layer with drawings to sketch on it. New drawings have a **Sketch** node. On older ones, S adds it to every drawing on the layer. Right-clicking the layer's name adds or removes it too.
 
 - The pencil has one width. Pressure changes its opacity, up to the Opacity slider, and Lightest is the opacity of the lightest touch. Its eraser only erases sketch lines.
 - The sketch is part of the drawing, so it has the timing of the strokes. It shows under the strokes and over the fills.
@@ -172,6 +231,28 @@ The menu with the scene's name, beside View, lists the scenes of the project. It
 - **Any layer** can have sounds, also beside drawings or effects, where they get the lower part of the row. Two sounds can't overlap on one layer, so a second one gets a layer of its own.
 - Drag a sound to move it, drag its ends to trim it, and right-click it for its volume. Hiding a layer with M silences it while editing.
 - **Scrub sound**, below the picture, plays a short piece whenever the current frame changes. Playback itself always has sound.
+
+## Pictures and videos
+
+File > Import, "Import" in the timeline's right-click menu, Shift+A, or dropping files on the window.
+
+| Import | Becomes |
+|---|---|
+| A picture | A layer with a **Bitmap** drawing, which stays until the end of the scene. If the selected layer has bitmaps already, it goes there, on the current frame |
+| Several pictures, the first of a numbered series, or a folder | A **Bitmap Sequence**, one picture for each frame. Picked with "Picture...", they are single drawings on a Bitmap layer instead |
+| A video | A **Video**, at its own speed whatever the frame rate of the project is. This needs [ffmpeg](https://ffmpeg.org), installed or beside the program |
+
+- **A Bitmap layer works like one with strokes:** N makes a new drawing, blocks can be moved, held, copied and looped, and the onion skin and Lip-Sync work too. "Load picture..." puts a file on the current frame, and "Replace..." changes it everywhere that the drawing shows.
+- **Pictures and strokes together:** press B on a Bitmap layer to draw over the picture, on the same drawings. Bitmap can also be added to a layer with strokes, where it is at the back.
+- **Offset** says how many frames of a sequence or a video are skipped. Trimming the start of a block changes it, so that the rest stays where it is. Each copy of a block has its own.
+- Sequences have **Hold** for animating on twos and so on, and videos have **Speed**. Both can stop, repeat or disappear at the end.
+- Drag the middle of a picture to move it, and a corner to scale it. **Smooth** can be turned off for pixel art.
+
+**Copied or referred to.** Files are copied into `media` in the project folder. With "Refer to files instead of copying", which is in the Import menu and beside the buttons of these nodes, the project only knows where they are. That also counts for sounds, and is off again when the project is opened. "Copy into project" on the node does it later.
+
+**Media not found.** A picture that says so shows instead of a file that is missing or can't be read, also in rendered files, and the status bar has the name. When the file is back, or was changed in another program, the picture follows within about a second.
+
+PNG, JPEG, WebP, GIF, BMP, TIFF and TGA files can be used, up to 16384 pixels wide. They are read with 8 bits per color.
 
 ## Rendering
 
@@ -258,8 +339,8 @@ Each keyframe has a type, which says how the value goes on from there. Right-cli
 | Smooth | Round | Goes to the next keyframe gently, and never past either value |
 | Sharp | Diamond | Goes there in a straight line |
 | Hold | Square | Stays until the next keyframe |
-
-Expressions are meant to become another type later.
+| Curve | Round, with handles | Follows the handles in the Function Editor, and may go past either value |
+| Expression | Triangle | Follows a formula, see "Function Editor" |
 
 **Controls over the picture** show for the selected effect while it is active. They come from the node type (`COMPILER.md`, section 6), so effects in plugins get them too.
 
@@ -346,7 +427,11 @@ The panel to the right of the picture. Blender's node editor is the reference fo
 
 **What it shows.** One level at a time: the nodes and groups in one group, and that group's output. The path at the top shows where you are. Double-click or Tab opens a group, or a drawing to show its strokes and fill. Blue makes a picture, purple changes one, green is a group, and gray-blue makes values. Sockets have a color for each type: yellow for pictures, gray for numbers, violet for points, pink for colors, orange for pegs, teal for strokes and light blue for timing.
 
-**Composites.** Every group, and every drawing, has a composite node that puts its inputs on top of each other, and the group's output shows the result. The first drawing on a new layer goes to the composite by itself. An effect between the composite and the output changes the whole group. More composites can be added with Shift+A, to join only some layers. "Flatten" makes the result one layer, so that nothing outside can go between its inputs. It is on for drawings. The output itself has one input, so connecting something else replaces what was there.
+**Composites.** Every group, and every drawing, has a composite node that puts its inputs on top of each other, and the group's output shows the result. The first drawing on a new layer goes to the composite by itself. An effect between the composite and the output changes the whole group. More composites can be added with Shift+A, to join only some layers. "Flatten" makes the result one layer, so that nothing outside can go between its inputs. It is on for drawings.
+
+**The order of the inputs** is a list on the composite, with the front one on top. Drag a row to another place, or use its arrows; with Shift they go all the way. A wire can also be dropped between two rows. The rows on the timeline follow where they can. Where they can't, such as for an effect that has no row, the composite keeps an order of its own. Moving a row on the timeline later puts it back in charge of that row.
+
+The output itself has one input, so connecting something else replaces what was there.
 
 **Keys go to the panel under the pointer**, so B, F, G and H keep their meaning over the picture. The "?" button lists all of these:
 
@@ -403,16 +488,22 @@ The panel to the right of the picture. Blender's node editor is the reference fo
 
 - Recovering when the GPU is reset. Work is sent in small batches to avoid it, and a reset is reported as an error
 - Keeping built shaders on disk, so opening a project is quicker
+- Pictures from files with more than 8 bits per color
 - Transparent and HDR image files. PNGs are drawn over white, like the preview
 
 ## Not done yet in the window
 
 - Looping groups, and blocks that are always active
-- Keyframes that are expressions, a curve editor for keyframes, and rows for each animated setting
+- Rows on the timeline for each animated setting, and copying keyframes in the Function Editor
+- Formulas that read other nodes. Wires can do that for now
+- Typing drawing names into the X-Sheet
 - Selecting and changing strokes, and a smoothing setting for the pen
 - Erasing only part of a line's width, and erasing boundary lines one at a time. The eraser cuts strokes along their length
 - Adding named colors
 - Lip-sync for several voices on one layer, and changing single mouths by hand
+- The sound of videos. Import it as a sound for now
+- Dragging a video inside its block, and small pictures on blocks
+- Bitmaps in the web page that `preview` makes
 - Copying sounds, fading them, and selecting them with a box
 - Keeping the settings of tools between sessions
 - Showing where the pegs of the drawing before were, while placing new ones
@@ -425,7 +516,7 @@ The panel to the right of the picture. Blender's node editor is the reference fo
 
 ## Not done yet in the data model
 
-- Shared node groups, pinning and "Remove unused"
+- Shared node groups that stay linked to where they were made from, pinning and "Remove unused"
 - Undo for project-level changes such as color models
 - Looping groups
 - The recovery log, packing to one file, and noticing changes made by other programs

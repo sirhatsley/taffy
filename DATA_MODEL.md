@@ -20,6 +20,7 @@ my-film/
   presets/
     <id>.json               one node group preset
   sounds/                   imported sound files
+  media/                    imported pictures and videos, and a folder for each sequence
   node-groups/
     <id>/
       group.json            one shared node group
@@ -68,7 +69,7 @@ One file per cel means a scene can load only the cels it needs and save only tho
 ### Shared items
 
 - **Colors:** strokes, fills and nodes save a color picker and its values, such as a place on a picture or the ID of "Hero / skin". Changing the color model updates every scene. See below.
-- **Presets:** node groups to start from. They are copied when used, not linked. The one with the ID `preset-drawing` replaces the usual drawing.
+- **Presets:** node groups to start from. They are copied when used, not linked. `folder` is the heading that one is under, if it has one. The one with the ID `preset-drawing` replaces the usual drawing.
 - **Node groups:** a scene places a *linked* instance and may override its exposed parameters. Changing the shared group updates every scene that uses it.
 - **Drawings:** scenes share a drawing, such as a walk cycle, by putting it in a shared node group. Editing its cels from any scene changes them everywhere, so the app must make that clear before the edit.
 - **Pinning:** a scene can pin a shared item so later changes don't affect it. Pinning stores a frozen copy in the scene's `pinned/` folder and remembers the original, so it can be unpinned later. A finished scene can pin everything it uses at once, including color models.
@@ -82,11 +83,11 @@ Inside a scene, everything is a flat table of records. Records refer to each oth
 | Record | Holds |
 |---|---|
 | Node | Its name, if someone gave it one, type and version, parameters, keyframes, and `alwaysActive`. Without that, only nodes that aren't on the timeline are active on every frame |
-| Wire | From and to, which are nodes or groups and never layers, output and input name, and whether it is automatic. Without an output name it carries the image. Order comes from the timeline rows |
+| Wire | From and to, which are nodes or groups and never layers, output and input name, and whether it is automatic. Without an output name it carries the image. Order comes from the timeline rows, unless the composite has its own |
 | Group | Child rows, depth (z), exposed sockets and parameters, looping |
-| Layer | Its blocks, depth (z), the preset for its new drawings, if it isn't the usual one, other `parts` that its drawings have, such as a sketch, `onionSkin: false` if it is left out of the onion skin, and its sounds |
+| Layer | Its blocks, depth (z), the preset for its new drawings, if it isn't the usual one, other `parts` that its drawings have, and parts of the preset that they go `without`, `onionSkin: false` if it is left out of the onion skin, and its sounds |
 | Block | Node or node group placed, start, content length, visible length, looping, cel list |
-| Drawing | Its cels. Used by both a stroke node and a fill node |
+| Drawing | Its cels. Used by the stroke node and the other parts, such as fills and pegs |
 | Cel | Name and file |
 
 One cel file holds the strokes, boundary lines, fills and pegs together, so stroke and fill names cannot differ.
@@ -96,7 +97,7 @@ One cel file holds the strokes, boundary lines, fills and pegs together, so stro
 ```json
 {
   "format": "studio.scene",
-  "version": 6,
+  "version": 7,
   "id": "sc-7k2m",
   "name": "Hero walks in",
   "settings": { "length": 48 },
@@ -143,7 +144,7 @@ One cel file holds the strokes, boundary lines, fills and pegs together, so stro
 }
 ```
 
-Animated settings are saved in the node under `keyframes`, as `[frame, value]` or `[frame, value, type]`, where the type is `sharp` or `hold`, and smooth if there is none. The value is a number, or a list of numbers that move together. Frames count from the start of the block. An effect can also save other data in `params`, such as the points of a drawn curve:
+Animated settings are saved in the node under `keyframes`, as `[frame, value]` or `[frame, value, type]`, where the type is `sharp` or `hold`, and smooth if there is none. Two types have more to say: `{ "curve": [x, y, x, y] }` has the ways to the handles before and after the keyframe, in frames and in value, with `"corner": true` if they don't have to be in line, and `{ "expression": "value + wave(24, 10)" }` has a formula. The value is a number, or a list of numbers that move together. Frames count from the start of the block. An effect can also save other data in `params`, such as the points of a drawn curve:
 
 ```json
 "n-bend1": {
@@ -153,11 +154,11 @@ Animated settings are saved in the node under `keyframes`, as `[frame, value]` o
 }
 ```
 
-A group shows whatever is wired to its own ID, normally a composite node inside it. Version 2 of the format added these nodes, and version 3 gave every input one wire, except a composite's. Version 4 added pegs, color pickers, presets and wires for values. Version 5 added lists in keyframes, and called the type `linear` `sharp`. In version 6, wires go between nodes instead of layers: each wire of a layer went to everything on it, and a drawing on two layers became two that share their cels. Older scenes are changed to match when they are opened.
+A group shows whatever is wired to its own ID, normally a composite node inside it. Version 2 of the format added these nodes, and version 3 gave every input one wire, except a composite's. Version 4 added pegs, color pickers, presets and wires for values. Version 5 added lists in keyframes, and called the type `linear` `sharp`. In version 6, wires go between nodes instead of layers: each wire of a layer went to everything on it, and a drawing on two layers became two that share their cels. Version 7 added keyframes with handles or a formula, and composites with an order of their own: `order` in their `params` is a list of the nodes and groups that are connected, the front one first. Older scenes are changed to match when they are opened.
 
 **Timing.** A wire to the input `timing` of a node with a drawing hands the choice of cels to another node. That one saves `timing` in its `params`: a list of `[frame, name]` in frame order, counted from the start of the scene, where each name is that of a cel and stays until the next. The block's own list of cels is kept, but not used. A name without a cel shows nothing, and drawing there makes the cel. A wire to the input `matte` carries a second picture, which only that node uses.
 
-Every scene has a group called `root` that holds its top-level rows. Frames count from 0 in files. The UI can show them from 1.
+Every scene has a group called `root` that holds its top-level rows. Notes are saved in the scene as `notes`, each with its `frame`, its `text`, and `done` if it is. Frames count from 0 in files. The UI can show them from 1.
 
 Nodes and groups can have a `position`, `[x, y]`, which is where they are in the graph view. A group can also have an `outputPosition` for its output. Without them, the graph is arranged automatically.
 
@@ -185,6 +186,23 @@ A sound on a layer has a `file` in the project folder, such as `sounds/steps.wav
 A cel can also have `sketches`. Those strokes have a width of their own, `pencil`, and the last number of each point is an opacity from 0 to 1 instead.
 
 The scene's settings can have `rates`, such as `[[0, 2], [24, 3]]`: from frame 0 each picture stays for 2 frames, and from frame 24 for 3.
+
+### Pictures and videos
+
+A cel can have a `picture`, such as `"media/tree.png"`, which the Bitmap node of its drawing shows.
+
+Bitmap Sequence and Video nodes save their files in `params`, under `media`:
+
+```json
+{ "folder": "media/run", "files": ["run_01.png", "run_02.png"] }
+{ "file": "media/clip.mp4", "frames": 45, "rate": [30, 1], "size": [640, 360] }
+```
+
+- A sequence lists every file, so one that is gone doesn't move the others to other frames.
+- What is known about a video is saved as well, so its timing stays the same without the file.
+- A block can have a `from`, which is how many frames of the files it skips. It is negative if they start later. Copies of a block have their own.
+- **Files outside the project** have a whole path instead, such as `C:/art/tree.png` or `/art/tree.png`. The same goes for sounds. Paths inside the project never start with a slash or a drive.
+- A file that is missing never stops a scene from opening. `taffy-cli check` lists all of them.
 
 ### Colors
 

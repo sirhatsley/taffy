@@ -7,6 +7,7 @@
 use super::{Builder, Refused, Result, get};
 use crate::edit::{Edit, Transaction};
 use crate::json::Value;
+use crate::order::{self, ORDER};
 use crate::record::*;
 use crate::scene::Scene;
 use crate::Id;
@@ -661,4 +662,130 @@ pub fn ungroup(scene: &Scene, id: &Id) -> Result<(Transaction, Vec<Id>)> {
     }
     b.push(Edit::Group(id.clone(), None));
     Ok((b.done("Ungroup"), inside))
+}
+
+/// Where something is on the timeline, for moving it in front of something else.
+#[derive(Debug, PartialEq)]
+enum Spot {
+    /// A row of the group.
+    Row(Id),
+    /// One of the group's own nodes, which feed the same composite.
+    Node(Id),
+}
+
+impl Builder {
+    /// Things that were moved go by the timeline again, wherever a composite had
+    /// an order of its own.
+    pub(super) fn forget_order(&mut self, moved: &[Id]) -> Result<()> {
+        let with: Vec<Id> = self.scene.nodes.iter().filter(|(_, n)| n.params.iter().any(|p| p.0 == ORDER)).map(|(id, _)| id.clone()).collect();
+        for id in with {
+            let left: Vec<Id> = order::chosen(&self.scene.nodes[&id]).into_iter().filter(|i| !moved.contains(i)).collect();
+            self.set_order(&id, &left)?;
+        }
+        Ok(())
+    }
+
+    fn set_order(&mut self, composite: &Id, all: &[Id]) -> Result<()> {
+        if order::chosen(&get(&self.scene.nodes, composite)?) == all {
+            return Ok(());
+        }
+        self.edit_node(composite, |n| {
+            n.params.retain(|(key, _)| key != ORDER);
+            if all.len() > 1 {
+                n.params.push((ORDER.into(), Value::Array(all.iter().map(Value::id).collect())));
+            }
+        })
+    }
+
+    /// What decides the place of an input among the others of its group.
+    fn spot(&self, inputs: &BTreeMap<&Id, Vec<&Id>>, home: &Group, id: &Id, depth: u32) -> Option<Spot> {
+        let row = self.scene.layer_of(id).unwrap_or(id);
+        if home.rows.contains(row) {
+            return Some(Spot::Row(row.clone()));
+        }
+        // A node goes where the front thing that feeds it is.
+        match inputs.get(id).and_then(|from| from.first()) {
+            Some(first) if depth < 100 => self.spot(inputs, home, first, depth + 1),
+            _ => home.nodes.contains(id).then(|| Spot::Node(id.clone())),
+        }
+    }
+}
+
+/// Moves an input of a composite just in front of another one, or behind the last
+/// one without `before`. Everything on one layer goes together.
+///
+/// If the rows of the timeline can be moved to get this order, they are, so that
+/// both go on saying the same. Otherwise the composite gets an order of its own.
+pub fn reorder_input(scene: &Scene, composite: &Id, moved: &Id, before: Option<&Id>) -> Result<Transaction> {
+    let now: Vec<Id> = order::inputs(scene).get(composite).into_iter().flatten().map(|id| (*id).clone()).collect();
+    if !now.contains(moved) || !is_composite(scene, composite) {
+        return Err(Refused::NotHere);
+    }
+    let layer = |id: &Id| scene.layer_of(id);
+    let together = |id: &Id| id == moved || layer(id).is_some() && layer(id) == layer(moved);
+    let (own, mut wanted): (Vec<Id>, Vec<Id>) = now.iter().cloned().partition(together);
+    // In front of all that shares a layer with the other one.
+    let at = before.and_then(|b| wanted.iter().position(|id| id == b || layer(id).is_some() && layer(id) == layer(b))).unwrap_or(wanted.len());
+    if before.is_some_and(together) {
+        return Ok(Transaction::new("Reorder", vec![]));
+    }
+    let beside = wanted.get(at).map(|id| (id.clone(), true)).or(at.checked_sub(1).map(|i| (wanted[i].clone(), false)));
+    wanted.splice(at..at, own);
+    if wanted == now {
+        return Ok(Transaction::new("Reorder", vec![]));
+    }
+    let named = |t: Transaction| Transaction { label: "Reorder".into(), ..t };
+    let by_timeline = || -> Option<Transaction> {
+        let mut b = Builder::new(scene);
+        b.set_order(composite, &[]).ok()?;
+        let home = parent(scene, composite)?;
+        let record = scene.groups.get(&home)?;
+        let inputs = order::inputs(scene);
+        let (other, front) = beside?;
+        let spots = [moved, &other].map(|id| b.spot(&inputs, record, id, 0));
+        let first = match spots {
+            [Some(Spot::Row(row)), Some(Spot::Row(other))] if row != other => {
+                let place = if front { super::Place::Above(other) } else { super::Place::Below(other) };
+                b.done("").then(scene, |s| super::move_row(s, &row, &place)).ok()?
+            }
+            [Some(Spot::Node(node)), Some(Spot::Node(other))] if node != other => {
+                b.edit_group(&home, |g| {
+                    g.nodes.retain(|n| *n != node);
+                    let at = g.nodes.iter().position(|n| *n == other).unwrap_or(0) + usize::from(!front);
+                    g.nodes.insert(at, node);
+                })
+                .ok()?;
+                b.done("")
+            }
+            _ => return None,
+        };
+        let after = scene.with(&first);
+        let same = order::inputs(&after).get(composite).is_some_and(|all| all.iter().copied().eq(&wanted));
+        same.then_some(first)
+    };
+    if let Some(change) = by_timeline() {
+        return Ok(named(change));
+    }
+    let mut b = Builder::new(scene);
+    b.set_order(composite, &wanted)?;
+    Ok(named(b.done("")))
+}
+
+/// Makes something follow a node that gives a peg, such as one that moves along a
+/// path. `follower` is an effect with a setting called `setting` for the peg, and
+/// `source` gives it by `output`. Returns the source.
+pub fn follow_node(scene: &Scene, item: &Id, follower: Node, setting: &str, mut source: Node, output: &str) -> Result<(Transaction, Id)> {
+    let home = parent(scene, item).ok_or(Refused::NotHere)?;
+    let (first, follower) = super::follow_peg(scene, item, follower, setting, Value::Null)?;
+    let id = Id::new("n");
+    source.always_active.get_or_insert(true);
+    let t = first.then(scene, |s| {
+        let mut b = Builder::new(s);
+        b.edit_node(&follower, |n| n.params.retain(|(key, _)| key != setting))?;
+        b.push(Edit::Node(id.clone(), Some(Arc::new(source))));
+        b.edit_group(&home, |g| g.nodes.push(id.clone()))?;
+        b.wire_output(&id, output, &follower, setting, false);
+        Ok(b.done("Follow a path"))
+    })?;
+    Ok((t, id))
 }

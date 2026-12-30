@@ -1,3 +1,4 @@
+use crate::atlas::Atlas;
 use crate::{Error, Image};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -46,6 +47,7 @@ pub struct Renderer {
     layout: wgpu::BindGroupLayout,
     pipelines: Pipelines,
     stored: Stored,
+    pub(crate) atlas: Atlas,
     failure: Failure,
     /// The width and height of a tile in pixels. Affects speed only.
     pub tile_size: u32,
@@ -142,6 +144,8 @@ pub struct Picture {
     bindings: wgpu::BindGroup,
     pipeline: wgpu::ComputePipeline,
     rows: u32,
+    /// Keeps the pictures that it shows in their place.
+    _pictures: Vec<Arc<()>>,
 }
 
 impl Picture {
@@ -202,22 +206,30 @@ impl Renderer {
         // otherwise get a layout without it.
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
-            entries: &std::array::from_fn::<_, 9, _>(|i| wgpu::BindGroupLayoutEntry {
+            entries: &std::array::from_fn::<_, 10, _>(|i| wgpu::BindGroupLayoutEntry {
                 binding: i as u32,
                 visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: match i {
-                        0 => wgpu::BufferBindingType::Uniform,
-                        _ => wgpu::BufferBindingType::Storage { read_only: i != 8 },
+                ty: match i {
+                    9 => wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
                     },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+                    _ => wgpu::BindingType::Buffer {
+                        ty: match i {
+                            0 => wgpu::BufferBindingType::Uniform,
+                            _ => wgpu::BufferBindingType::Storage { read_only: i != 8 },
+                        },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
                 },
                 count: None,
             }),
         });
         let stored = Stored::new(&device, 0);
-        Renderer { device, queue, adapter, layout, pipelines: Pipelines::default(), stored, failure, tile_size: TILE }
+        let atlas = Atlas::new(&device);
+        Renderer { device, queue, adapter, layout, pipelines: Pipelines::default(), stored, atlas, failure, tile_size: TILE }
     }
 
     /// The name of the GPU and how it is reached.
@@ -245,7 +257,10 @@ impl Renderer {
         view: &View,
         old: Picture,
     ) -> Result<Picture, Error> {
-        self.start_with(compiler, frame, view, Some(old.output))
+        // Its pictures may be needed no longer.
+        let output = old.output.clone();
+        drop(old);
+        self.start_with(compiler, frame, view, Some(output))
     }
 
     fn start_with(
@@ -268,6 +283,18 @@ impl Renderer {
         }
         let pipeline = self.pipeline(&frame.shader)?;
 
+        // Where the pieces of each picture are goes after all other values.
+        let mut params = std::borrow::Cow::Borrowed(&frame.params);
+        let mut pictures = vec![];
+        for (at, image) in &frame.pictures {
+            let placed = self.atlas.place(&self.device, &self.queue, image)?;
+            let (first, at) = (params.len() as u32, *at as usize);
+            let params = params.to_mut();
+            params[at..at + 3].copy_from_slice(&[first, image.size[0] as u32, image.size[1] as u32]);
+            params.extend(placed.places.iter());
+            pictures.push(placed.used);
+        }
+
         let layers: Vec<u32> = frame.layers.iter().flat_map(|l| l.words()).collect();
         let shapes: Vec<u32> = frame
             .shapes
@@ -279,7 +306,7 @@ impl Renderer {
         let data: [&[u8]; 5] = [
             bytemuck::cast_slice(&layers),
             bytemuck::cast_slice(&frame.slots),
-            bytemuck::cast_slice(&frame.params),
+            bytemuck::cast_slice(&params),
             bytemuck::cast_slice(&shapes),
             bytemuck::cast_slice(&tiles),
         ];
@@ -310,8 +337,9 @@ impl Renderer {
         let Stored { curves, grids, .. } = &self.stored;
         let all = [&uniform, layers, slots, params, shapes, &curves.buffer, tiles, &grids.buffer, &output];
         let all = all.into_iter().enumerate();
-        let entries: Vec<_> =
+        let mut entries: Vec<_> =
             all.map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
+        entries.push(wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&self.atlas.view) });
         let bindings = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.layout,
@@ -328,6 +356,7 @@ impl Renderer {
             bindings,
             pipeline,
             rows: u32::MAX,
+            _pictures: pictures,
         })
     }
 

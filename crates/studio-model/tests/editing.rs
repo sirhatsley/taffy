@@ -49,11 +49,11 @@ fn add_drawing_makes_a_stroke_and_fill_that_share_cels() {
     let group = &s.groups[&s.blocks[&block].places];
     assert_eq!(group.name, "legs-1");
     let nodes: Vec<_> = group.nodes.iter().map(|n| &s.nodes[n]).collect();
-    assert_eq!((nodes[0].kind.as_str(), nodes[1].kind.as_str()), ("core.stroke", "core.fill"));
-    assert_eq!(nodes[0].drawing, nodes[1].drawing);
+    assert_eq!((nodes[0].kind.as_str(), nodes[2].kind.as_str()), ("core.stroke", "core.fill"));
+    assert_eq!(nodes[0].drawing, nodes[2].drawing);
     // They meet in a composite that makes them one layer.
-    assert_eq!((nodes[2].kind.as_str(), &nodes[2].params), (cmd::COMPOSITE, &vec![("flatten".to_string(), json::Value::Bool(true))]));
-    assert_eq!(cmd::composite(s, &s.blocks[&block].places).as_ref(), Some(&group.nodes[2]));
+    assert_eq!((nodes[4].kind.as_str(), &nodes[4].params), (cmd::COMPOSITE, &vec![("flatten".to_string(), json::Value::Bool(true))]));
+    assert_eq!(cmd::composite(s, &s.blocks[&block].places).as_ref(), Some(&group.nodes[4]));
 }
 
 #[test]

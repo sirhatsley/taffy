@@ -125,7 +125,7 @@ fn a_unique_block_has_its_own_drawings() {
     assert_eq!(s.groups[&new.places].name, "legs-2");
     // Its parts are wired like the originals.
     let composite = cmd::composite(s, &new.places).unwrap();
-    assert_eq!(s.wires.values().filter(|w| w.to == composite).count(), 2);
+    assert_eq!(s.wires.values().filter(|w| w.to == composite).count(), 3);
 }
 
 #[test]
@@ -167,7 +167,7 @@ fn effects_fill_the_free_space_and_can_be_animated() {
     act(&mut e, |s| cmd::set_values(s, &node, &[("opacity", 0.2)], Some(8)));
     assert_eq!(frames(&e, &node, "opacity"), [(0, 0.8), (8, 0.2)]);
     assert_eq!(cmd::set_values(e.scene(), &node, &[("opacity", 0.2)], None).unwrap_err(), Refused::NotActive);
-    let at = |e: &Editor, f| e.scene().effect_at(&fade, f).unwrap().node.animated("opacity", f as f32, None);
+    let at = |e: &Editor, f| e.scene().effect_at(&fade, f).unwrap().node.animated("opacity", When::plain(f as f32));
     assert!((at(&e, 4).unwrap() - 0.5).abs() < 1e-6);
 
     act(&mut e, |s| cmd::set_ease(s, &[(node.clone(), 0)], None, Ease::Hold));

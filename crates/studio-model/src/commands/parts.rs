@@ -1,6 +1,6 @@
 //! Nodes that show part of a drawing, the onion skin, and frame rates.
 
-use super::{Builder, Refused, Result, get, parent};
+use super::{BITMAP, Builder, Refused, Result, get, parent};
 use crate::edit::{Edit, Transaction};
 use crate::record::*;
 use crate::scene::{Scene, SceneInfo};
@@ -11,14 +11,30 @@ use std::sync::Arc;
 /// The type of the node with a drawing's strokes. Every other part of the
 /// drawing takes these as an input, which is where it gets its timing from.
 pub const STROKE: &str = "core.stroke";
+/// The type of the node with a drawing's fills.
+pub const FILL: &str = "core.fill";
 /// The name of that input, and of the output it is connected to.
 pub const STROKES: &str = "strokes";
+/// The type of the node with a drawing's pegs. It makes no picture.
+pub const DRAWING_PEG: &str = "core.drawingPeg";
+/// The type of the node with a drawing's rough lines.
+pub const SKETCH: &str = "core.sketch";
+
+/// Whether a type of node in drawings makes a picture. The ones that are there
+/// already tell.
+fn makes_picture(scene: &Scene, kind: &str) -> bool {
+    let mut like = scene.nodes.iter().filter(|(_, n)| n.kind == kind && n.drawing.is_some()).peekable();
+    let known = like.peek().is_some();
+    kind != DRAWING_PEG && (!known || like.any(|(id, _)| scene.wires.values().any(|w| w.is_picture() && w.from == *id)))
+}
 
 impl Builder {
     /// Adds a node to a drawing. It uses the drawing's cels, so it shows on the
-    /// same frames as the strokes. It comes right behind them. Returns the node,
+    /// same frames as the strokes. It comes right behind them, but strokes go to
+    /// the front, fills behind any lines, and a picture to the back. Returns the node,
     /// or `None` if the drawing already has one of that type.
-    pub(super) fn add_part(&mut self, group: &Id, mut node: Node) -> Result<Option<Id>> {
+    /// `shows` is whether it makes a picture.
+    pub(super) fn add_part(&mut self, group: &Id, mut node: Node, shows: bool) -> Result<Option<Id>> {
         let record = get(&self.scene.groups, group)?;
         let parts: Vec<(usize, Id, Arc<Node>)> = record.nodes.iter().enumerate().filter_map(|(i, n)| Some((i, n.clone(), self.scene.nodes.get(n)?.clone()))).collect();
         if parts.iter().any(|p| p.2.kind == node.kind) {
@@ -26,24 +42,62 @@ impl Builder {
         }
         let first = parts.iter().find(|p| p.2.kind == STROKE).or(parts.iter().find(|p| p.2.drawing.is_some()));
         let (at, stroke, drawn) = first.cloned().ok_or(Refused::NotADrawing)?;
+        let drawn_at = |found: &dyn Fn(&str) -> bool| -> std::vec::IntoIter<usize> { parts.iter().filter(|p| p.2.drawing.is_some() && found(&p.2.kind)).map(|p| p.0).collect::<Vec<_>>().into_iter() };
+        let at = match &*node.kind {
+            // One without a picture isn't in front of or behind anything.
+            _ if !shows => drawn_at(&|_| true).max().unwrap_or(at) + 1,
+            STROKE => drawn_at(&|_| true).min().unwrap_or(at),
+            FILL => drawn_at(&|kind| kind != BITMAP && kind != DRAWING_PEG).max().map_or(at, |i| i + 1),
+            BITMAP => drawn_at(&|_| true).max().unwrap_or(at) + 1,
+            _ => at + 1,
+        };
         node.drawing = drawn.drawing.clone();
         let id = Id::new("n");
         self.push(Edit::Node(id.clone(), Some(Arc::new(node))));
-        self.edit_group(group, |g| g.nodes.insert(at + 1, id.clone()))?;
+        self.edit_group(group, |g| g.nodes.insert(at, id.clone()))?;
         if drawn.kind == STROKE {
             self.wire_output(&stroke, STROKES, &id, STROKES, false);
         }
-        if let Some(composite) = self.composite(group) {
+        if let Some(composite) = self.composite(group).filter(|_| shows) {
             self.wire_once(&id, &composite, IMAGE, true);
         }
         Ok(Some(id))
     }
+
+    /// The parts that a layer adds to a new drawing, or leaves out.
+    pub(super) fn own_parts(&mut self, group: &Id, layer: &Layer) -> Result<()> {
+        for kind in &layer.parts {
+            let shows = makes_picture(&self.scene, kind);
+            self.add_part(group, Node::new(kind), shows)?;
+        }
+        let nodes = get(&self.scene.groups, group)?.nodes;
+        for id in nodes.iter().filter(|_| !layer.without.is_empty()) {
+            if self.scene.nodes.get(id).is_some_and(|n| n.drawing.is_some() && layer.without.contains(&n.kind)) {
+                self.edit_group(group, |g| g.nodes.retain(|n| n != id))?;
+                self.unwire(|w| w.from == *id || w.to == *id);
+                self.push(Edit::Node(id.clone(), None));
+            }
+        }
+        Ok(())
+    }
 }
 
-/// Adds a node to one drawing, given by its group. Returns the node.
-pub fn add_part(scene: &Scene, group: &Id, node: Node) -> Result<(Transaction, Id)> {
+/// The types of nodes with a drawing that new drawings on a layer have.
+pub fn new_parts(scene: &Scene, layer: &Id) -> Vec<String> {
+    let Some(layer) = scene.layers.get(layer) else { return vec![] };
+    let preset = super::drawing_preset(scene, layer.preset.as_ref());
+    let own = preset.groups[&preset.root].nodes.iter().filter_map(|n| preset.nodes.get(n)).filter(|n| n.drawing.is_some()).map(|n| n.kind.clone());
+    let mut all: Vec<String> = own.chain(layer.parts.iter().cloned()).filter(|k| !layer.without.contains(k)).collect();
+    let mut seen = BTreeSet::new();
+    all.retain(|k| seen.insert(k.clone()));
+    all
+}
+
+/// Adds a node to one drawing, given by its group. `shows` is whether it makes a
+/// picture. Returns the node.
+pub fn add_part(scene: &Scene, group: &Id, node: Node, shows: bool) -> Result<(Transaction, Id)> {
     let mut b = Builder::new(scene);
-    let id = b.add_part(group, node)?.ok_or(Refused::NotHere)?;
+    let id = b.add_part(group, node, shows)?.ok_or(Refused::NotHere)?;
     Ok((b.done("Add node"), id))
 }
 
@@ -66,7 +120,7 @@ pub fn add_timing(scene: &Scene, group: &Id, node: Node) -> Result<(Transaction,
 
 /// Adds a type of node to every drawing on a layer, and to the ones that will be
 /// made there.
-pub fn add_part_to_layer(scene: &Scene, layer: &Id, node: &Node) -> Result<Transaction> {
+pub fn add_part_to_layer(scene: &Scene, layer: &Id, node: &Node, shows: bool) -> Result<Transaction> {
     let mut b = Builder::new(scene);
     let mut record = get(&scene.layers, layer)?;
     let groups: BTreeSet<&Id> = record.blocks.iter().filter_map(|b| Some(&scene.blocks.get(b)?.places)).collect();
@@ -74,10 +128,15 @@ pub fn add_part_to_layer(scene: &Scene, layer: &Id, node: &Node) -> Result<Trans
         return Err(Refused::NotADrawing);
     }
     for group in groups.into_iter().filter(|g| scene.groups.contains_key(g)) {
-        b.add_part(group, node.clone())?;
+        b.add_part(group, node.clone(), shows)?;
     }
-    if !record.parts.contains(&node.kind) {
-        record.parts.push(node.kind.clone());
+    if !new_parts(scene, layer).contains(&node.kind) {
+        record.without.retain(|k| *k != node.kind);
+        // It may be part of the preset, and was only left out.
+        b.push(Edit::Layer(layer.clone(), Some(Arc::new(record.clone()))));
+        if !new_parts(&b.scene, layer).contains(&node.kind) {
+            record.parts.push(node.kind.clone());
+        }
         b.push(Edit::Layer(layer.clone(), Some(Arc::new(record))));
     }
     Ok(b.done("Add to drawings"))
@@ -92,7 +151,11 @@ pub fn remove_part_from_layer(scene: &Scene, layer: &Id, kind: &str) -> Result<T
     let nodes: BTreeSet<Id> = groups.flat_map(|g| &g.nodes).filter(|n| scene.nodes.get(n).is_some_and(|n| n.kind == kind && n.drawing.is_some())).cloned().collect();
     let nodes: Vec<Id> = nodes.into_iter().collect();
     let first = if nodes.is_empty() { Transaction::new("", vec![]) } else { super::remove_items(scene, &nodes, false)? };
+    let preset = super::drawing_preset(scene, record.preset.as_ref());
     record.parts.retain(|p| p != kind);
+    if !record.without.iter().any(|p| p == kind) && preset.nodes.values().any(|n| n.kind == kind && n.drawing.is_some()) {
+        record.without.push(kind.into());
+    }
     let edit = Edit::Layer(layer.clone(), Some(Arc::new(record)));
     let all = first.then(scene, |_| Ok(Transaction::new("", vec![edit])))?;
     Ok(Transaction { label: "Remove from drawings".into(), ..all })

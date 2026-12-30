@@ -44,6 +44,7 @@ fn job(format: Format, to: PathBuf) -> Job {
         frame_rate: [24, 1],
         color_models: BTreeMap::new(),
         images: BTreeMap::new(),
+        media: None,
         sounds: [("beep.wav".to_string(), Arc::new(Audio::new(beep)))].into(),
         scale: 1.0,
         samples: 4,

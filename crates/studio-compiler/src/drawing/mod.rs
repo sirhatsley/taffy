@@ -1,4 +1,4 @@
-//! The nodes that hold a drawing: its strokes, with pegs, its fills, and a sketch. Their
+//! The nodes that hold a drawing: its strokes, its fills, a sketch, and its pegs. Their
 //! tools only use what every plugin can use, like the effects do.
 
 mod brush;
@@ -6,23 +6,25 @@ mod curve;
 mod erase;
 mod fill;
 mod fit;
+mod pegs;
 mod region;
 mod sketch;
 
 use crate::area::Area;
 use crate::color::Swatches;
 use crate::node::{
-    Action, Changes, Data, Drag, Eval, Field, FieldInput, FieldKind, Gesture, GpuType, GpuValue, Handle, Line, Look, NodeType, Overlay,
+    Action, Changes, Data, Eval, Field, FieldInput, FieldKind, Gesture, GpuType, GpuValue, Line, NodeType, Overlay,
     Pointer, Preview, Role, Setting, Socket, Style, Tool, ValueType,
 };
 use crate::icons;
 use crate::pickers;
 use brush::{Brush, shape};
 use erase::Eraser;
+pub use pegs::DrawingPeg;
 pub use sketch::Sketch;
 use std::sync::{Arc, Mutex};
 use studio_model::json::{Object, Value};
-use studio_model::{Art, Id, Peg, Record, Stroke as Line2d, TIMING};
+use studio_model::{Art, Id, Record, Stroke as Line2d, TIMING};
 
 const SHAPES_KERNEL: &str = "
 fn sample(p: vec2f, ctx: Ctx) -> vec4f {
@@ -56,27 +58,11 @@ fn copied(value: &Value) -> Art {
 
 const NO_ART: &str = "There is no drawing on this frame";
 
-/// The strokes of a drawing, and its pegs.
+/// The strokes of a drawing.
 pub struct Stroke;
 
 const BRUSH: &str = "brush";
 const ERASER: &str = "eraser";
-const PEG: &str = "peg";
-
-impl Stroke {
-    /// The pegs' handles are numbered in the order they are saved.
-    fn pegs<'a>(&self, eval: &Eval<'a>) -> &'a [Peg] {
-        eval.art().map_or(&[], |a| &a.pegs)
-    }
-    /// The name for the next peg: one that other drawings on the layer have and
-    /// this one doesn't, or else a new one.
-    fn next_name(&self, eval: &Eval) -> String {
-        let here = |name: &String| self.pegs(eval).iter().any(|p| p.name == *name);
-        let missing = eval.peg_names().iter().find(|n| !here(n)).cloned();
-        let free = |n: &String| !here(n) && !eval.peg_names().contains(n);
-        missing.or_else(|| (1..).map(|n| format!("peg-{n}")).find(free)).expect("there is always another number")
-    }
-}
 
 impl NodeType for Stroke {
     fn id(&self) -> &str {
@@ -130,11 +116,6 @@ impl NodeType for Stroke {
                     returns: true,
                     ..Tool::new(ERASER, "Eraser", "Erase parts of the strokes on this drawing", icons::ERASER)
                 },
-                Tool {
-                    key: Some('P'),
-                    stays: true,
-                    ..Tool::new(PEG, "Peg", "Click to place a peg, and drag pegs to move them. Other things can follow them", icons::PEG)
-                },
             ]
         }
     }
@@ -156,91 +137,22 @@ impl NodeType for Stroke {
         }
     }
 
-    fn pointer(&self, eval: &Eval, pointer: &Pointer) -> Changes {
-        let (Some(PEG), Some(art)) = (eval.tool, eval.art()) else { return Changes::none() };
-        let mut art = art.clone();
-        match pointer.action {
-            Action::Press | Action::DoublePress => {
-                art.pegs.push(Peg { name: self.next_name(eval), at: pointer.at, extra: vec![] });
-            }
-            // The one that the press made.
-            Action::Drag => match art.pegs.last_mut() {
-                Some(peg) => peg.at = pointer.at,
-                None => return Changes::none(),
-            },
-            _ => return Changes::none(),
-        }
-        Changes::draw("Place peg", art)
-    }
-    fn overlay(&self, eval: &Eval) -> Overlay {
-        if eval.tool != Some(PEG) {
-            return Overlay::default();
-        }
-        let handle = |(i, peg): (usize, &Peg)| Handle { name: peg.name.clone(), ..Handle::new(i, peg.at, Look::Peg, "Drag to move this peg") };
-        Overlay { lines: vec![], handles: self.pegs(eval).iter().enumerate().map(handle).collect() }
-    }
-    fn drag(&self, eval: &Eval, drag: &Drag) -> Changes {
-        let Some(mut art) = eval.art().cloned() else { return Changes::none() };
-        let Some(peg) = art.pegs.get_mut(drag.handle) else { return Changes::none() };
-        peg.at = drag.to;
-        Changes::draw("Move peg", art)
-    }
-    fn fields(&self, eval: &Eval) -> Vec<Field> {
-        if eval.tool != Some(PEG) {
-            return vec![];
-        }
-        let fields = self.pegs(eval).iter().enumerate().flat_map(|(i, peg)| {
-            let name = Field {
-                id: format!("name {i}"),
-                label: String::new(),
-                hint: "The peg's name. Drawings on this layer use the same name for the same peg, so renaming it changes all of them".into(),
-                kind: FieldKind::Text { value: peg.name.clone() },
-            };
-            let remove = Field {
-                id: format!("remove {i}"),
-                label: "x".into(),
-                hint: format!("Remove \"{}\" from this drawing", peg.name),
-                kind: FieldKind::Button { enabled: true, warn: false },
-            };
-            [name, remove]
-        });
-        fields.collect()
-    }
-    fn field(&self, eval: &Eval, id: &str, input: &FieldInput) -> Changes {
-        let Some((what, i)) = id.split_once(' ').and_then(|(what, i)| Some((what, i.parse::<usize>().ok()?))) else { return Changes::none() };
-        let (Some(peg), Some(art)) = (self.pegs(eval).get(i), eval.art()) else { return Changes::none() };
-        match (what, input) {
-            ("name", FieldInput::Text(name)) => Changes { rename_peg: Some((peg.name.clone(), name.clone())), ..Changes::none() },
-            ("remove", FieldInput::Pressed) => {
-                let mut art = art.clone();
-                art.pegs.remove(i);
-                Changes::draw("Remove peg", art)
-            }
-            _ => Changes::none(),
-        }
-    }
-
     fn copy(&self, eval: &Eval) -> Option<Value> {
-        let art = eval.art().filter(|a| !a.strokes.is_empty() || !a.pegs.is_empty())?;
-        Some(Art { strokes: art.strokes.clone(), pegs: art.pegs.clone(), ..Art::default() }.write())
+        let art = eval.art().filter(|a| !a.strokes.is_empty())?;
+        Some(Art { strokes: art.strokes.clone(), ..Art::default() }.write())
     }
     fn paste(&self, eval: &Eval, value: &Value) -> Changes {
         let Some(mut art) = eval.art().cloned() else { return Changes::say(NO_ART) };
         let new = copied(value);
-        if new.strokes.is_empty() && new.pegs.is_empty() {
-            return Changes::say("There are no strokes in what was copied. Select the Fill node to paste fills");
+        if new.strokes.is_empty() {
+            return Changes::say("There are no strokes in what was copied. Select the node that it was copied from");
         }
         art.strokes.extend(new.strokes);
-        for peg in new.pegs {
-            if !art.pegs.iter().any(|p| p.name == peg.name) {
-                art.pegs.push(peg);
-            }
-        }
         Changes::draw("Paste strokes", art)
     }
     fn clear(&self, eval: &Eval) -> Changes {
         let Some(mut art) = eval.art().cloned() else { return Changes::say(NO_ART) };
-        (art.strokes, art.pegs) = (vec![], vec![]);
+        art.strokes = vec![];
         Changes::draw("Clear strokes", art)
     }
 

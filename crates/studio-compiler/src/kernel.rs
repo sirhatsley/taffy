@@ -12,9 +12,9 @@ use std::collections::BTreeSet;
 pub(crate) const RESERVED: &str = "studio_";
 
 /// Names the compiler provides to node code.
-const PROVIDED: [&str; 14] = [
+const PROVIDED: [&str; 16] = [
     "Ctx", "Shapes", "shapes_color", "Numbers", "number_at", "point_at", "random", "params", "input_image", "matte_image", "to_display",
-    "from_display", "luminance", "noise_at",
+    "from_display", "luminance", "noise_at", "Picture", "picture_at",
 ];
 /// The functions that read a node's pictures.
 const PICTURES: [&str; 2] = ["input_image", "matte_image"];

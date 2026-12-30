@@ -52,22 +52,34 @@ pub fn ease_name(ease: Ease) -> (&'static str, &'static str) {
         Ease::Smooth => ("Smooth", "Goes to the next keyframe gently, without sudden turns"),
         Ease::Sharp => ("Sharp", "Goes to the next keyframe in a straight line"),
         Ease::Hold => ("Hold", "Stays the same until the next keyframe"),
+        Ease::Curve => ("Curve", "Goes along a curve with handles, which the Function Editor has"),
+        Ease::Expression => ("Expression", "Follows a formula until the next keyframe. Type it in the Function Editor"),
     }
 }
 
-/// Each type has its own shape: round, a diamond, and a square.
+/// Each type has its own shape: round, a diamond, a square, round with handles,
+/// and a triangle.
 pub fn paint_key(painter: &Painter, at: Pos2, size: f32, ease: Ease, fill: Color32, line: Stroke) {
     match ease {
         Ease::Smooth => drop(painter.circle(at, size * 0.86, fill, line)),
         Ease::Sharp => drop(painter.add(diamond(at, size * 1.05, fill, line))),
         Ease::Hold => drop(painter.rect(Rect::from_center_size(at, Vec2::splat(size * 1.55)), 1.0, fill, line, egui::StrokeKind::Middle)),
+        Ease::Curve => {
+            let color = if fill == Color32::TRANSPARENT { line.color } else { fill };
+            painter.hline(at.x - size * 1.6..=at.x + size * 1.6, at.y, Stroke::new((size * 0.3).max(1.0), color));
+            painter.circle(at, size * 0.74, fill, line);
+        }
+        Ease::Expression => {
+            let points = [vec2(-0.95, -0.95), vec2(1.15, 0.0), vec2(-0.95, 0.95)];
+            painter.add(Shape::convex_polygon(points.map(|p| at + p * size).to_vec(), fill, line));
+        }
     }
 }
 
 /// The types to choose from, in a menu. `now` is the one that is chosen.
-pub fn ease_menu(ui: &mut Ui, now: Option<Ease>) -> Option<Ease> {
+pub fn ease_menu(ui: &mut Ui, now: Option<Ease>, all: &[Ease]) -> Option<Ease> {
     let mut picked = None;
-    for ease in Ease::ALL {
+    for ease in all.iter().copied() {
         let (name, hint) = ease_name(ease);
         let button = ui.add(egui::Button::new(format!("      {name}")).selected(now == Some(ease)).min_size(vec2(130.0, 0.0)));
         let at = pos2(button.rect.left() + 14.0, button.rect.center().y);
@@ -99,7 +111,7 @@ pub fn key_clicks(response: &egui::Response, scene: &Scene, effect: &Effect, set
     let mut picked = None;
     response.context_menu(|ui| {
         ui.weak(if on.is_some() { "Keyframe type" } else { "Add a keyframe" });
-        picked = ease_menu(ui, on);
+        picked = ease_menu(ui, on, if matches!(now, Now::List(_)) { &Ease::FOR_LISTS } else { &Ease::ALL });
     });
     let ease = picked?;
     let set = |s: &Scene| cmd::set_ease(s, &[(effect.id.clone(), effect.frame)], Some(setting), ease);
@@ -126,7 +138,7 @@ pub fn state_hint(state: State) -> &'static str {
     match state {
         State::Still => "Add a keyframe here. After that, changing the value on other frames adds more",
         State::Between => "Animated. Click to add a keyframe on this frame. The right button has the types",
-        State::Key(_) => "Click to remove the keyframe on this frame. Right-click to make it smooth, sharp or hold",
+        State::Key(_) => "Click to remove the keyframe on this frame. Right-click to change its type",
     }
 }
 
@@ -221,6 +233,8 @@ pub struct Out {
     pub pressed: bool,
     /// What shows until the gesture ends is different now.
     pub preview: bool,
+    /// Asks for a new drawing on this frame.
+    pub new_drawing: bool,
     /// Work that a node asked for.
     pub job: Option<(Target, Job)>,
 }
@@ -445,6 +459,10 @@ impl Controls {
                 }
             }
         }
+        // Something without tools has no other way to start a drawing here.
+        if effect.is_none() && kind.in_drawing() && kind.tools().is_empty() {
+            out.new_drawing = ui.button("New drawing").on_hover_text("There is no drawing on this frame yet (N)").clicked();
+        }
         self.fields(ui, cx, effect.as_ref(), out);
         picked
     }
@@ -471,6 +489,15 @@ impl Controls {
                     }
                     ui.add_enabled(enabled, egui::Button::new(text)).on_hover_text(&field.hint).clicked().then_some(FieldInput::Pressed)
                 }
+                FieldKind::Number { value, min, max } => {
+                    ui.label(&field.label).on_hover_text(&field.hint);
+                    let mut new = value;
+                    let field = ui.add(egui::DragValue::new(&mut new).range(min..=max).max_decimals(0).speed(0.2).update_while_editing(false)).on_hover_text(&field.hint);
+                    if !field.dragged() && !ui.input(|i| i.pointer.any_down()) {
+                        self.step = None;
+                    }
+                    (new.round() != value).then_some(FieldInput::Number(new.round()))
+                }
                 FieldKind::Text { value } => {
                     let mut text = match &self.editing {
                         Some((id, text)) if *id == field.id => text.clone(),
@@ -488,10 +515,15 @@ impl Controls {
                     }
                 }
             };
+            let step = match input {
+                // Everything until the button is released is one step.
+                Some(FieldInput::Number(_)) if ui.input(|i| i.pointer.any_down()) => self.step.get_or_insert_with(|| Id::new("step")).clone(),
+                _ => Id::new("step"),
+            };
             if let Some(input) = input {
                 let changes = cx.compiler.field(&with, effect, &field.id, &input);
                 let (mut scene, mut new) = (cx.scene.clone(), None);
-                self.take(target, cx.frame, &mut scene, &mut new, changes, &Id::new("step"), out);
+                self.take(target, cx.frame, &mut scene, &mut new, changes, &step, out);
             }
         }
     }
@@ -505,26 +537,35 @@ impl Controls {
         if settings.is_empty() && !points || view.width() < 160.0 {
             return;
         }
-        if !ui.input(|i| i.pointer.any_down()) {
-            self.step = None;
-        }
         let area = egui::Area::new(ui.scope_id().with("controls")).order(egui::Order::Middle).fixed_pos(view.min + vec2(10.0, 10.0));
         area.constrain_to(view).show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 let title = if title.is_empty() || title.eq_ignore_ascii_case(kind.label()) { kind.label().to_string() } else { format!("{title} ({})", kind.label()) };
                 ui.spacing_mut().indent = 0.0;
                 ui.visuals_mut().indent_has_left_vline = false;
-                egui::CollapsingHeader::new(title).id_salt("values").default_open(true).show(ui, |ui| {
-                    egui::Grid::new("values").num_columns(3).min_col_width(0.0).spacing([8.0, 4.0]).show(ui, |ui| {
-                        for setting in settings {
-                            self.row(ui, picker, cx, effect, setting, out);
-                            ui.end_row();
-                        }
-                        self.points_row(ui, cx, effect, out);
-                    });
-                });
+                egui::CollapsingHeader::new(title).id_salt("values").default_open(true).show(ui, |ui| self.settings(ui, picker, cx, effect, out));
             });
         });
+    }
+
+    /// The settings of a node, over the picture or in a panel. Returns whether
+    /// there are any.
+    pub fn settings(&mut self, ui: &mut Ui, picker: &mut Picker, cx: &Context, effect: &Effect, out: &mut Out) -> bool {
+        let Some(kind) = cx.compiler.registry().get(&effect.node.kind, effect.node.kind_version) else { return false };
+        if !ui.input(|i| i.pointer.any_down()) {
+            self.step = None;
+        }
+        let settings: Vec<_> = kind.settings().iter().filter(|s| s.control != Control::Hidden).collect();
+        let points = cx.compiler.registry().numbers(effect).iter().any(|n| n.1.is_none());
+        let any = !settings.is_empty() || points;
+        egui::Grid::new("values").num_columns(3).min_col_width(0.0).spacing([8.0, 4.0]).show(ui, |ui| {
+            for setting in settings {
+                self.row(ui, picker, cx, effect, setting, out);
+                ui.end_row();
+            }
+            self.points_row(ui, cx, effect, out);
+        });
+        any
     }
 
     /// One keyframe button for all the points of an effect.
@@ -542,7 +583,7 @@ impl Controls {
         let here = [(effect.id.clone(), effect.frame)];
         let mut picked = None;
         if state.is_key() {
-            button.context_menu(|ui| picked = ease_menu(ui, None));
+            button.context_menu(|ui| picked = ease_menu(ui, None, &Ease::ALL));
         }
         if let Some(ease) = picked {
             let on = points.iter().zip(&states).filter(|p| p.1.is_key()).map(|p| &*p.0.0);
@@ -937,6 +978,8 @@ impl Controls {
             let layer = effect.layer.ok_or(cmd::Refused::NotADrawing);
             todo.push(layer.and_then(|layer| cmd::rename_peg(&base, layer, &from, &to)));
         }
+        // These build on each other, so they come after the rest.
+        let rest = NodeChanges { pictures: changes.pictures, length: changes.length, from: changes.from, name: changes.name, ..NodeChanges::none() };
         out.job = changes.job.map(|job| (target.clone(), job)).or(out.job.take());
         for change in todo {
             match change {
@@ -951,6 +994,14 @@ impl Controls {
                 }
                 Err(e) => return out.changes.push(Err(e.to_string())),
             }
+        }
+        match rest_of(scene, target, frame, &rest) {
+            Ok(None) => {}
+            Ok(Some(t)) => {
+                *scene = scene.with(&t);
+                out.changes.push(Ok(t.merged(step)));
+            }
+            Err(e) => return out.changes.push(Err(e.to_string())),
         }
         if let Some(tool) = changes.tool {
             self.picked = tool.map(|tool| (effect.id.clone(), tool));
@@ -1037,6 +1088,48 @@ impl Controls {
             ui.set_cursor_icon(CursorIcon::Crosshair);
         }
     }
+}
+
+/// The changes to the timeline that a node wants, if any.
+fn rest_of(scene: &Scene, target: &Target, frame: i32, changes: &NodeChanges) -> Result<Option<Transaction>, cmd::Refused> {
+    let Some(effect) = target.effect(scene, frame) else { return Ok(None) };
+    let layer = effect.layer;
+    let block = layer.and_then(|l| scene.active_block(l, frame)).map(|a| a.block_id);
+    let mut out: Option<Transaction> = None;
+    let mut add = |f: &dyn Fn(&Scene) -> Result<Transaction, cmd::Refused>| {
+        out = Some(match out.take() {
+            Some(t) => t.then(scene, f)?,
+            None => f(scene)?,
+        });
+        Ok(())
+    };
+    if !changes.pictures.is_empty() {
+        add(&|s| cmd::place_pictures(s, layer.ok_or(cmd::Refused::NotADrawing)?, frame, &changes.pictures))?;
+    }
+    if let Some((block, from)) = block.zip(changes.from) {
+        add(&|s| cmd::set_from(s, block, from))?;
+    }
+    if let Some((block, length)) = block.zip(changes.length) {
+        add(&|s| cmd::fit_block(s, block, length))?;
+    }
+    if let Some(name) = changes.name.as_ref().filter(|_| effect.node.name.is_none()) {
+        add(&|s| cmd::rename(s, effect.id, name))?;
+    }
+    Ok(out)
+}
+
+/// Everything that a node wants to change, as one step.
+pub fn changes_of(scene: &Scene, target: &Target, frame: i32, changes: NodeChanges) -> Result<Transaction, String> {
+    let (mut out, mut now, label) = (Out::default(), scene.clone(), changes.label);
+    let say = changes.say.clone();
+    Controls::default().take(target, frame, &mut now, &mut None, changes, &Id::new("step"), &mut out);
+    let all = out.changes.into_iter().collect::<Result<Vec<_>, _>>()?;
+    let first = all.first().map(|t| t.label.clone());
+    let edits: Vec<_> = all.into_iter().flat_map(|t| t.edits).collect();
+    if edits.is_empty() {
+        return Err(say.unwrap_or("Nothing was changed".into()));
+    }
+    Ok(Transaction::new(label.or(first.as_deref()).unwrap_or("Change effect"), edits))
 }
 
 /// A button with a node's icon.

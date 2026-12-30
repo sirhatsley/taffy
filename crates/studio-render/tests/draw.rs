@@ -359,7 +359,7 @@ fn shaders_can_be_built_while_something_else_is_drawn() {
 fn a_pencil_stroke_has_one_width_and_its_opacity_changes_along_the_way() {
     let mut e = editor();
     let layer = square(&mut e, [200.0, 0.0], 1.0, [0.0, 0.0, 0.0, 1.0]);
-    act(&mut e, |s| cmd::add_part_to_layer(s, &layer, &Node::new("core.sketch")));
+    act(&mut e, |s| cmd::add_part_to_layer(s, &layer, &Node::new("core.sketch"), true));
     let cel = e.scene().cel_at(&layer, 0).unwrap().clone();
     // With handles at a third of the way, the opacity changes evenly.
     let point = |x: f32, before: f32, after: f32, opacity| {
@@ -496,7 +496,7 @@ fn patterns_and_shapes_are_where_their_settings_say() {
     let mut r = Renderer::new().unwrap();
     let registry = Registry::builtin();
     let middle = [("x", vec![200.0]), ("y", vec![200.0])];
-    let kinds: Vec<String> = registry.types().filter(|t| t.role() == Role::Source && !t.in_drawing()).map(|t| t.id().to_string()).collect();
+    let kinds: Vec<String> = registry.types().filter(|t| t.role() == Role::Source && !t.in_drawing() && !t.imports()).map(|t| t.id().to_string()).collect();
     assert_eq!(kinds.len(), 12);
     for kind in &kinds {
         let image = made(&mut r, kind, &middle);
@@ -592,4 +592,101 @@ fn a_cutter_uses_another_picture_as_its_matte() {
     let wire = e.scene().wires.iter().find(|w| w.1.socket == MATTE).unwrap().0.clone();
     act(&mut e, |s| cmd::disconnect(s, &wire));
     assert_eq!(draw(&e)[3], [0.0, 0.0, 1.0, 1.0]);
+}
+
+/// Hands out pictures by name. The missing one isn't there.
+struct Files(BTreeMap<String, std::sync::Arc<studio_compiler::Image>>);
+impl Media for Files {
+    fn picture(&self, want: &Want) -> Found {
+        let name = match want {
+            Want::File(file) => file.to_string(),
+            Want::Series { files, index, .. } => files[*index].to_string(),
+            Want::Video { index, .. } => format!("video {index}"),
+        };
+        self.0.get(&name).map_or(Found::Missing(format!("{name} is missing")), |i| Found::Ready(i.clone()))
+    }
+}
+/// A picture where every pixel is different.
+fn spotted(size: [usize; 2]) -> std::sync::Arc<studio_compiler::Image> {
+    let pixels = (0..size[0] * size[1]).map(|i| [(i * 7 % 256) as u8, (i / size[0] * 5 % 256) as u8, (i / 256 % 256) as u8, if i % 3 == 0 { 128 } else { 255 }]);
+    std::sync::Arc::new(studio_compiler::Image { name: "spotted".into(), size, pixels: pixels.collect() })
+}
+
+#[test]
+fn pictures_show_every_pixel_where_it_belongs() {
+    let size = [700, 300];
+    let picture = spotted(size);
+    let files: BTreeMap<_, _> = [("a.png".to_string(), picture.clone()), ("b.png".to_string(), spotted([3, 2]))].into();
+    let mut e = editor();
+    let layer = add(&mut e, |s| cmd::add_preset(s, &Id::root(), &Preset::bitmap_id(), "tree", 0));
+    act(&mut e, |s| cmd::place_pictures(s, &layer, 0, &["a.png".into()]));
+    let node = e.scene().nodes.iter().find(|(_, n)| n.kind == cmd::BITMAP).unwrap().0.clone();
+    act(&mut e, |s| cmd::set_param(s, &node, "soft", Value::Bool(false)));
+    let mut compiler = Compiler::new(Registry::builtin());
+    compiler.set_media(std::sync::Arc::new(Files(files)));
+    compiler.set_page([700, 300], [24, 1]);
+    let mut renderer = Renderer::new().unwrap();
+    let view = View::whole([700, 300], [700, 300]);
+    let mut draw = |e: &Editor, samples| {
+        let frame = compiler.compile(e.scene(), &BTreeMap::new(), 0);
+        (renderer.render(&compiler, &frame, &view, samples).unwrap(), frame.problems)
+    };
+    let (image, problems) = draw(&e, 2);
+    assert_eq!(problems, []);
+    let wrong = image.pixels.iter().zip(&picture.pixels).filter(|(got, from)| {
+        let alpha = f32::from(from[3]) / 255.0;
+        let wanted = [0, 1, 2].map(|k| studio_compiler::color::to_linear(f32::from(from[k]) / 255.0) * alpha);
+        (0..3).any(|k| (got[k] - wanted[k]).abs() > 0.002) || (got[3] - alpha).abs() > 0.002
+    });
+    // A sample can be so close to the edge that it is rounded to the next pixel.
+    let wrong = wrong.count();
+    assert!(wrong < 30, "{wrong} pixels are wrong");
+    // At its own size, a small one is in the middle.
+    act(&mut e, |s| cmd::place_pictures(s, &layer, 0, &["b.png".into()]));
+    act(&mut e, |s| cmd::set_param(s, &node, "fit", Value::text("Actual size")));
+    act(&mut e, |s| cmd::set_param(s, &node, "x", Value::float(0.5)));
+    let (image, _) = draw(&e, 4);
+    let covered: Vec<_> = (0..image.pixels.len()).filter(|i| image.pixels[*i][3] > 0.0).map(|i| [i % 700, i / 700]).collect();
+    assert_eq!(covered, [[349, 149], [350, 149], [351, 149], [349, 150], [350, 150], [351, 150]]);
+    // One that isn't there is reported, and has a picture that says so.
+    act(&mut e, |s| cmd::place_pictures(s, &layer, 0, &["c.png".into()]));
+    act(&mut e, |s| cmd::set_param(s, &node, "fit", Value::text("Fill the page")));
+    let (image, problems) = draw(&e, 1);
+    assert_eq!((problems.len(), problems[0].message.as_str()), (1, "c.png is missing"));
+    // It was moved by half a pixel.
+    assert!(image.pixels.iter().enumerate().all(|(i, p)| i % 700 == 0 || p[3] > 0.99));
+}
+
+#[test]
+fn a_video_goes_on_with_other_pictures_beside_it() {
+    // Many frames, so that old ones have to make room.
+    let mut files: BTreeMap<_, _> = (0..40).map(|i| (format!("video {i}"), std::sync::Arc::new(studio_compiler::Image { name: String::new(), size: [600, 600], pixels: vec![[i as u8 * 6, 0, 0, 255]; 360_000] }))).collect();
+    files.insert("a.png".into(), std::sync::Arc::new(studio_compiler::Image { name: String::new(), size: [300, 300], pixels: vec![[0, 255, 0, 255]; 90_000] }));
+    let mut e = Editor::new(Scene::new("Test", 40));
+    let clip = Clip { frames: 40, rate: [12, 1], size: [600, 600] };
+    let layer = add(&mut e, |s| cmd::add_layer(s, &Id::root(), "video"));
+    let mut node = Node::new("core.video");
+    node.params.push((cmd::FILES.into(), MediaIs::Video { file: "video".into(), clip }.write()));
+    let block = add(&mut e, |s| cmd::add_node(s, &layer, node, 4, 36));
+    act(&mut e, |s| cmd::set_from(s, &block, 2));
+    let still = add(&mut e, |s| cmd::add_preset(s, &Id::root(), &Preset::bitmap_id(), "tree", 0));
+    act(&mut e, |s| cmd::place_pictures(s, &still, 0, &["a.png".into()]));
+    let held = e.scene().layers[&still].blocks[0].clone();
+    act(&mut e, |s| cmd::resize_block(s, &held, 40));
+    let node = e.scene().nodes.iter().find(|(_, n)| n.kind == cmd::BITMAP).unwrap().0.clone();
+    act(&mut e, |s| cmd::set_param(s, &node, "scale", Value::float(10.0)));
+    let mut compiler = Compiler::new(Registry::builtin());
+    compiler.set_media(std::sync::Arc::new(Files(files)));
+    compiler.set_page([100, 100], [24, 1]);
+    let mut renderer = Renderer::new().unwrap();
+    let view = View::whole([100, 100], [100, 100]);
+    for n in 0..40 {
+        let frame = compiler.compile(e.scene(), &BTreeMap::new(), n);
+        let image = renderer.render(&compiler, &frame, &view, 1).unwrap();
+        assert_eq!(at(&image, 50, 50), [0.0, 1.0, 0.0, 1.0]);
+        // At half the rate, two frames in.
+        let wanted = if n < 4 { [0.0; 4] } else { [studio_compiler::color::to_linear(((n - 4 + 2) / 2 * 6) as f32 / 255.0), 0.0, 0.0, 1.0] };
+        let got = at(&image, 10, 10);
+        assert!((0..4).all(|k| (got[k] - wanted[k]).abs() < 0.001), "{n}: {got:?} {wanted:?}");
+    }
 }

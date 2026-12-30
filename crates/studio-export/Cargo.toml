@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 jpeg-encoder = "0.7.1"
 studio-compiler = { path = "../studio-compiler" }
+studio-media = { path = "../studio-media" }
 studio-model = { path = "../studio-model" }
 studio-render = { path = "../studio-render" }
 studio-sound = { path = "../studio-sound" }

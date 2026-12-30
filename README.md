@@ -14,11 +14,13 @@ Taffy is a free, open-source 2D animation program for people who like to play. D
 
 - **Drawing** with pen pressure, an eraser, onion skin, sketch layers, and fills that close small gaps
 - **Bending drawings** with curves, a mesh, or brushes that push the picture around
-- **A timeline** with keyframes, looping blocks, and drawing on twos or threes
+- **A timeline** with keyframes, looping blocks, and drawing on twos or threes, and an X-sheet
+- **A function editor** with curves and formulas
 - **A node graph** for effects, colors, pegs and constraints
 - **Your own workspace**, with panels that dock, share tabs or float
+- **Pictures and videos** beside your drawings, one by one, as sequences or as files that ffmpeg can read
 - **Sound**, with lip-sync through [Rhubarb](https://github.com/DanielSWolf/rhubarb-lip-sync) (a separate download)
-- **Rendering** to MP4 (needs [ffmpeg](https://ffmpeg.org)), AVI or PNG pictures
+- **Rendering** to MP4 (needs [ffmpeg](https://ffmpeg.org), as videos do), AVI or PNG pictures
 
 ![Bending the scarf with a curve. It is one drawing, moved by four keyframes that repeat](docs/bending.png)
 

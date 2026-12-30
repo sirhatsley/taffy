@@ -8,7 +8,7 @@ use crate::search::{Entry, list};
 use eframe::egui::{self, Key, Pos2, Rect, Ui, vec2};
 use studio_compiler::{Registry, Role};
 use studio_model::json::Value;
-use studio_model::{Id, Scene, commands as cmd};
+use studio_model::{Id, Node, Scene, commands as cmd};
 
 /// Something to work on.
 #[derive(Clone, Debug, PartialEq)]
@@ -32,6 +32,8 @@ pub enum Command {
     SavePreset,
     /// Puts a node after what is selected, which follows these pegs.
     Follow { kind: &'static str, pegs: Vec<(&'static str, Value)> },
+    /// Puts one there that follows a path, which is drawn next.
+    FollowPath,
     /// Adds a type of node to every drawing on the selected layer, and uses it.
     AddPart(String),
 }
@@ -72,6 +74,13 @@ pub struct Menu {
 /// The things in a list, with what picking one does.
 pub type Nodes = Vec<(Entry, Pick)>;
 
+/// Whether there is nothing to do with a node in the picture, such as with plain
+/// numbers. What picks the drawings is worth a visit, and so is what has tools.
+fn only_values(registry: &Registry, node: &Node) -> bool {
+    let kind = registry.get(&node.kind, node.kind_version);
+    kind.is_some_and(|t| t.role() == Role::Value && t.tools().is_empty()) && !crate::graph::times(registry, node)
+}
+
 /// The nodes beside what is selected, and the ones a level up. Composites are
 /// left out, since there is nothing to do with them in the picture.
 pub fn nodes(scene: &Scene, registry: &Registry, selected: Selected, frame: i32) -> Nodes {
@@ -84,8 +93,7 @@ pub fn nodes(scene: &Scene, registry: &Registry, selected: Selected, frame: i32)
             match (name, scene.nodes.get(id)) {
                 (Some(name), _) => out.push((Entry { group: title(group), name: name.clone() }, Pick::Row(id.clone()))),
                 (_, Some(node)) if !cmd::is_composite(scene, id) => {
-                    let values = registry.get(&node.kind, node.kind_version).is_some_and(|t| t.role() == Role::Value);
-                    if !values {
+                    if !only_values(registry, node) {
                         out.push((Entry { group: title(group), name: label(registry, node) }, Pick::Node(id.clone(), None)));
                     }
                 }
@@ -114,9 +122,7 @@ pub fn nodes(scene: &Scene, registry: &Registry, selected: Selected, frame: i32)
         let inner = scene.groups[group].nodes.iter().filter(|n| !cmd::is_composite(scene, n)).filter_map(|id| {
             let node = scene.nodes.get(id)?;
             let pick = if node.drawing.is_some() { Pick::Part(layer.clone(), node.kind.clone()) } else { Pick::Node(id.clone(), Some(layer.clone())) };
-            // What picks the drawings is worth a visit, unlike plain numbers.
-            let values = registry.get(&node.kind, node.kind_version).is_some_and(|t| t.role() == Role::Value) && !crate::graph::times(registry, node);
-            (!values).then(|| (Entry { group: title(group), name: label(registry, node) }, pick))
+            (!only_values(registry, node)).then(|| (Entry { group: title(group), name: label(registry, node) }, pick))
         });
         let inner: Nodes = inner.collect();
         out.splice(0..0, inner);
@@ -213,11 +219,15 @@ impl Menu {
         let count = fields::pegs(scene).len();
         for (i, (_, name, settings)) in FOLLOW.iter().enumerate() {
             let enabled = count >= settings.len() && (selected.row.is_some() || selected.node.is_some());
-            let hint = if count < settings.len() { "Place pegs with the Peg tool of a Stroke node first" } else { "Moves what is selected along with a peg of any layer, starting from this frame" };
+            let hint = if count < settings.len() { "Place pegs with the Peg tool (P) of a drawing first" } else { "Moves what is selected along with a peg of any layer, starting from this frame" };
             let response = ui.add_enabled(enabled, egui::Button::new(format!("{name}...")));
             if response.on_hover_text(hint).on_disabled_hover_text(hint).clicked() {
                 self.pegs = Some((i, vec![]));
             }
+        }
+        let path = ui.add_enabled(selected.row.is_some() || selected.node.is_some(), egui::Button::new("Follow a path"));
+        if path.on_hover_text("Adds a Path Peg that what is selected follows from this frame on, and lets you draw its path").clicked() {
+            out = Some(Command::FollowPath);
         }
         ui.separator();
         if button(ui, draws, "New drawing", "N") {
@@ -243,7 +253,7 @@ impl Menu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use studio_model::{Editor, Node};
+    use studio_model::Editor;
 
     #[test]
     fn the_list_has_the_nodes_beside_the_selected_one_and_the_level_above() {
@@ -264,13 +274,13 @@ mod tests {
             let all = nodes(&scene, &registry, Selected { row, part: "core.stroke", node }, 0);
             all.iter().map(|(e, _)| format!("{}: {}", e.group, e.name)).collect()
         };
-        assert_eq!(names(Some(&legs), None), ["legs-1: Stroke", "legs-1: Fill", "body: legs", "body: Opacity"]);
+        assert_eq!(names(Some(&legs), None), ["legs-1: Stroke", "legs-1: Sketch", "legs-1: Fill", "legs-1: Drawing Peg", "body: legs", "body: Opacity"]);
         assert_eq!(names(Some(&legs), Some(&fade)), ["body: legs", "body: Opacity", "Shot: sky", "Shot: body"]);
         assert_eq!(names(Some(&body), None), ["Shot: sky", "Shot: body"]);
         let all = nodes(&scene, &registry, Selected { row: Some(&legs), part: "core.stroke", node: None }, 0);
-        assert_eq!(all[1].1, Pick::Part(legs.clone(), "core.fill".into()));
+        assert_eq!(all[2].1, Pick::Part(legs.clone(), "core.fill".into()));
         let on = |i: usize| is_selected(&all[i].1, Selected { row: Some(&legs), part: "core.stroke", node: None });
         // The layer is also marked, one level up.
-        assert_eq!([on(0), on(1), on(2)], [true, false, true]);
+        assert_eq!([on(0), on(1), on(4)], [true, false, true]);
     }
 }

@@ -45,6 +45,10 @@ impl Listening {
 
 impl Open {
     pub fn start_job(&mut self, target: Target, job: Job, frame: i32) {
+        if let Job::Files { id, kind, folder, several, keep } = job {
+            let to = crate::imports::To::Node { target, frame, id: id.into() };
+            return if keep.is_empty() { self.choose_media(kind, folder, several, to) } else { self.keep_media(kind, keep, to) };
+        }
         let program = self.speech.program.clone().filter(|p| p.is_file()).or_else(rhubarb::find);
         self.speech.program = program.clone();
         let Some(program) = program else {
@@ -54,7 +58,7 @@ impl Open {
         if self.speech.busy() {
             return self.say("Already listening to a sound");
         }
-        let Job::Mouths { layer, words, english, extra } = job;
+        let Job::Mouths { layer, words, english, extra } = job else { return };
         let scene = self.editor.scene();
         let Some(sounds) = scene.layers.get(&layer).map(|l| &l.sounds).filter(|s| !s.is_empty()) else { return self.say("Pick a layer with sounds first") };
         if sounds.iter().any(|s| self.sounds.get(&s.file).is_none()) {

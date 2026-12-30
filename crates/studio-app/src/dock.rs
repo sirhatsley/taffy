@@ -213,8 +213,11 @@ impl Dock {
             if panel == Panel::Graph {
                 button = button.shortcut_text(graph_keys.clone());
             }
-            if ui.add(button).clicked() {
+            if ui.add(button).on_hover_text(panel.hint()).clicked() {
                 self.toggle(workspaces.layout(), panel);
+            }
+            if matches!(panel, Panel::Exposure | Panel::Groups) {
+                ui.separator();
             }
         }
         ui.separator();
@@ -529,7 +532,7 @@ mod tests {
         fn new() -> Screen {
             let ctx = egui::Context::default();
             theme::install(&ctx);
-            let mut out = Screen { ctx, dock: Dock::default(), layout: Workspaces::default().current().layout.clone(), time: 0.0, drawn: vec![] };
+            let mut out = Screen { ctx, dock: Dock::default(), layout: Layout::simple(), time: 0.0, drawn: vec![] };
             for _ in 0..3 {
                 out.redraw(vec![]);
             }

@@ -1,7 +1,8 @@
 use crate::area::Area;
 use crate::geometry::Geometry;
 use crate::color::{Image, MISSING, Swatches};
-use crate::graph::{Expr, Item, Known, Live, NOTHING, Place, Step, Tools, View, Walker};
+use crate::media::Media;
+use crate::graph::{Expr, Files, Item, Known, Live, NOTHING, Place, Step, Tools, View, Walker};
 use crate::node::{
     Changes, Data, Drag, Eval, Field, FieldInput, Gesture, GpuValue, MapResult, NodeType, Overlay, Pointer, Preview, Registry,
 };
@@ -32,6 +33,9 @@ pub struct Frame {
     pub slots: Vec<u32>,
     pub params: Vec<u32>,
     pub shapes: Vec<GpuShape>,
+    /// Pictures from files, with the places of their three values in `params`. The
+    /// renderer fills those in, since it decides where a picture goes.
+    pub pictures: Vec<(u32, Arc<Image>)>,
     /// Things that couldn't be drawn. Everything else still is.
     pub problems: Vec<Problem>,
 }
@@ -184,11 +188,14 @@ pub struct Compiler {
     /// What the user shows and hides, if this is for the editor.
     editing: Option<BTreeMap<String, bool>>,
     onion: Option<Onion>,
+    media: Option<Arc<dyn Media>>,
+    page: [f32; 2],
+    rate: [u32; 2],
 }
 
 impl Compiler {
     pub fn new(registry: Registry) -> Compiler {
-        Compiler { registry, programs: Programs::default(), shapes: RefCell::default(), known: RefCell::default(), images: BTreeMap::new(), geometry: Geometry::default(), bypassed: HashSet::new(), tool: None, editing: None, onion: None }
+        Compiler { registry, programs: Programs::default(), shapes: RefCell::default(), known: RefCell::default(), images: BTreeMap::new(), geometry: Geometry::default(), bypassed: HashSet::new(), tool: None, editing: None, onion: None, media: None, page: [1920.0, 1080.0], rate: [24, 1] }
     }
 
     /// The WGSL for the frames compiled now. It has one entry point, `studio_main`.
@@ -227,6 +234,20 @@ impl Compiler {
         self.onion = onion;
     }
 
+    /// Where pictures and videos come from. Without this, they don't show.
+    pub fn set_media(&mut self, media: Arc<dyn Media>) {
+        self.media = Some(media);
+    }
+
+    /// The size of the page, and the frames per second as a fraction.
+    pub fn set_page(&mut self, resolution: [u32; 2], rate: [u32; 2]) {
+        self.known.get_mut().forget();
+        (self.page, self.rate) = (resolution.map(|n| n as f32), rate);
+    }
+    fn files(&self) -> Files<'_> {
+        Files { media: self.media.as_deref(), page: self.page, rate: self.rate }
+    }
+
     /// The pictures that colors can come from. Call it again when they change.
     pub fn set_images(&mut self, images: BTreeMap<Id, Arc<Image>>) {
         self.known.get_mut().forget();
@@ -254,7 +275,9 @@ impl Compiler {
         for frame in edges.into_iter().filter(|f| (0..scene.info.length).contains(f)) {
             let colors = Swatches::new(&self.registry, &NO_MODELS, &self.images);
             let (shapes, known) = (self.shapes.get_mut(), self.known.get_mut());
-            let tools = Tools { registry: &self.registry, shapes, known, bypassed: &self.bypassed, tool: self.tool.as_ref(), editing: self.editing.as_ref(), colors };
+            // Shaders don't depend on what is in a file.
+            let files = Files { media: None, page: self.page, rate: self.rate };
+            let tools = Tools { registry: &self.registry, shapes, known, bypassed: &self.bypassed, tool: self.tool.as_ref(), editing: self.editing.as_ref(), colors, files };
             let mut walker = Walker::new(scene, tools);
             needed.extend(walker.frame(frame).into_iter().map(|item| item.expr));
         }
@@ -284,7 +307,7 @@ impl Compiler {
         let effect = Effect { id, layer, ..*effect };
         let own = effect.cel.and_then(|c| with.scene.cels.get_key_value(c)).map(|(id, cel)| shapes.of(id, cel)).unwrap_or_default();
         let view = View { unit: with.unit, scale: with.scale, pixel: with.pixel, pointer: with.pointer, tool_values: with.tool_values, tool: with.tool };
-        let tools = Tools { registry: &self.registry, shapes: &mut shapes, known: &mut known, bypassed: &self.bypassed, tool: self.tool.as_ref(), editing: self.editing.as_ref(), colors };
+        let tools = Tools { registry: &self.registry, shapes: &mut shapes, known: &mut known, bypassed: &self.bypassed, tool: self.tool.as_ref(), editing: self.editing.as_ref(), colors, files: self.files() };
         let place = Place::of(with.scene, &Effect { node: &with.scene.nodes[id], cel: None, ..effect });
         Walker::new(with.scene, tools).eval(id, place, view, &own, f)
     }
@@ -383,7 +406,7 @@ impl Compiler {
     fn find_route(&self, scene: &Scene, layer: &Id, node: Option<&Id>, frame: i32) -> Result<Route, String> {
         let (mut shapes, mut known) = (self.shapes.borrow_mut(), self.known.borrow_mut());
         let colors = self.swatches(&NO_MODELS);
-        let tools = Tools { registry: &self.registry, shapes: &mut shapes, known: &mut known, bypassed: &self.bypassed, tool: self.tool.as_ref(), editing: self.editing.as_ref(), colors };
+        let tools = Tools { registry: &self.registry, shapes: &mut shapes, known: &mut known, bypassed: &self.bypassed, tool: self.tool.as_ref(), editing: self.editing.as_ref(), colors, files: self.files() };
         Walker::new(scene, tools).route(layer, node, frame).map(Route)
     }
 
@@ -433,7 +456,8 @@ impl Compiler {
         let frame = scene.shown_frame(frame);
         let colors = Swatches::new(&self.registry, colors, &self.images);
         let (shapes, known) = (self.shapes.get_mut(), self.known.get_mut());
-        let tools = Tools { registry: &self.registry, shapes, known, bypassed: &self.bypassed, tool: self.tool.as_ref(), editing: self.editing.as_ref(), colors };
+        let files = Files { media: self.media.as_deref(), page: self.page, rate: self.rate };
+        let tools = Tools { registry: &self.registry, shapes, known, bypassed: &self.bypassed, tool: self.tool.as_ref(), editing: self.editing.as_ref(), colors, files };
         let mut walker = Walker::new(scene, tools);
         walker.live = live;
         let mut items: Vec<(Item, u32)> = walker.frame(frame).into_iter().map(|item| (item, 0)).collect();
@@ -532,6 +556,10 @@ impl Builder<'_> {
                             let all: Vec<u32> = front.into_iter().chain([self.shapes(set)]).flatten().collect();
                             self.frame.params.extend([0, all.len() as u32 / 2]);
                             lists.push((self.frame.params.len() - 2, all));
+                        }
+                        GpuValue::Picture(picture) => {
+                            self.frame.pictures.extend(picture.image.iter().map(|i| (self.frame.params.len() as u32, i.clone())));
+                            self.frame.params.extend([0; 3]);
                         }
                         GpuValue::Numbers(list) => {
                             lists.push((self.frame.params.len(), list.iter().map(|n| n.to_bits()).collect()));

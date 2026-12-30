@@ -108,7 +108,7 @@ An animator should see their drawing without opening the graph.
 
 ## 8. Order
 
-Rows higher in the timeline are in front. Row order sets input order wherever layers meet, which decides depth when z is equal. A z offset on a layer overrides this and can be animated, for example to swing an arm from front to back.
+Rows higher in the timeline are in front. Row order sets input order wherever layers meet, which decides depth when z is equal. A z offset on a layer overrides this and can be animated, for example to swing an arm from front to back. A composite can also have an order of its own, for what the rows can't say (`PLAN.md`, "Graph view").
 
 ## 9. Several wires into one input
 

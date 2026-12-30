@@ -142,6 +142,12 @@ impl Editor {
         self.redo.last().map(|s| s.label.as_str())
     }
 
+    /// What each step that can be undone did, the first one first, and then the
+    /// ones that can be done again, the next one first.
+    pub fn history(&self) -> (Vec<&str>, Vec<&str>) {
+        (self.undo.iter().map(|s| &*s.label).collect(), self.redo.iter().rev().map(|s| &*s.label).collect())
+    }
+
     /// Applies all of a transaction, or none of it if it would break the scene.
     pub fn apply(&mut self, transaction: Transaction) -> Result<(), Rejected> {
         let mut next = self.scene.clone();

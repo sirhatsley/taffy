@@ -72,6 +72,9 @@ async function start() {
     return buffer;
   };
   const [curves, grids] = data.geometry.map(upload);
+  // Pictures from files aren't part of the page, but shaders that use them need one.
+  const nothing = device.createTexture({ size: [1, 1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING });
+  const pictures = data.pictures ? [{ binding: 9, resource: nothing.createView({ dimension: '2d-array' }) }] : [];
   const cache = [];
   const load = n => cache[n] ??= (() => {
     // One tile that covers the whole image and lists every layer.
@@ -79,7 +82,7 @@ async function start() {
     const tiles = [2, 2 + layers, ...Array(layers).keys()];
     const buffers = [...data.frames[n].map(upload), curves, upload(tiles), grids];
     const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0),
-      entries: [uniform, ...buffers, output].map((buffer, binding) => ({ binding, resource: { buffer } })) });
+      entries: [uniform, ...buffers, output].map((buffer, binding) => ({ binding, resource: { buffer } })).concat(pictures) });
     return group;
   })();
 

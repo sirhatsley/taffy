@@ -34,7 +34,7 @@ An animator is in-betweening a character and doesn't want to redraw the torso on
 | Deformers | Chainable nodes placed after the drawing |
 | Composite default | Pass-through |
 | Depth | Every sample returns an integer z value, which may vary by position |
-| Drawing | A group of a stroke node and a fill node, acting as one layer. Several layers means several drawings and a composite |
+| Drawing | A group of stroke, sketch, fill and Drawing Peg nodes, acting as one layer. Several layers means several drawings and a composite |
 | Fills | Stored as Bézier shapes, optionally with masks. Never carried over between frames |
 | Project files | A folder of JSON files, with one folder per scene |
 | Timeline | Rows are layers, which may hold different nodes over time |
@@ -196,7 +196,7 @@ Built on 2026-12-29.
 
 ### Pegs
 
-- A peg is a named point on a stroke cel. Drawings on one layer use the same name for the same thing, so a peg belongs to a **layer and a name**, not to one drawing.
+- A peg is a named point on a drawing, which its Drawing Peg node places. Drawings on one layer use the same name for the same thing, so a peg belongs to a **layer and a name**, not to one drawing.
 - A drawing without the peg keeps the place it had on the drawing before it, within the same block.
 - Reading a peg gives its position, angle and scale as seen in the finished picture, after every deformer and transform. With **Get Peg**, "Seen from" gives the place at any other point on the way there.
 - A drawing can be moved by its own peg. The peg is then read just before the node that uses it, so there is no loop.

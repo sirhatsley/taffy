@@ -74,7 +74,7 @@ pub fn show(ui: &mut Ui, picker: &mut Picker, scene: &Scene, swatches: &Swatches
                     ui.selectable_value(&mut now, Some(i), name);
                 }
                 if all.is_empty() {
-                    ui.weak("There are no pegs yet. Place one with the Peg tool of a Stroke node");
+                    ui.weak("There are no pegs yet. Place one with the Peg tool (P) of a drawing");
                 }
             });
             (list.response, now.filter(|_| now != before).map(|i| all[i].1.clone()))

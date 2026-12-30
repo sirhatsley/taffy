@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 studio-export = { path = "../studio-export" }
+studio-media = { path = "../studio-media" }
 studio-model = { path = "../studio-model" }
 studio-compiler = { path = "../studio-compiler" }
 studio-render = { path = "../studio-render" }

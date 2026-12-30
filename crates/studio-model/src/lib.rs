@@ -8,9 +8,12 @@
 
 pub mod commands;
 mod edit;
+pub mod expression;
+pub mod files;
 mod id;
 mod keys;
 pub mod json;
+pub mod order;
 mod preset;
 mod project;
 mod record;
@@ -20,9 +23,10 @@ mod validate;
 
 pub use edit::{Edit, Editor, Rejected, Transaction};
 pub use id::Id;
-pub use keys::{Ease, Key, list_at, read_list, value_at, write_list};
+pub use expression::Expression;
+pub use keys::{Ease, Key, Side, When, handles, list_at, read_list, value_at, write_list};
 pub use preset::{Preset, Presets};
 pub use project::{ColorModel, NamedColor, Project};
 pub use record::*;
-pub use scene::{Active, Effect, Scene, SceneInfo};
+pub use scene::{Active, Effect, Note, Scene, SceneInfo};
 pub use validate::Problem;

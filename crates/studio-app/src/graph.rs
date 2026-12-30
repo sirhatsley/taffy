@@ -15,11 +15,11 @@ use eframe::egui::{
     StrokeKind, Ui, Vec2, pos2, vec2,
 };
 pub use level::{inside, label};
-use level::{HEADER, Kind, Level, Options, Port, ROW, WIDTH};
+use level::{HEADER, INPUT, Kind, Level, Options, Port, ROW, WIDTH};
 use std::collections::HashSet;
 use studio_compiler::{Input, NodeType, Registry, Role, Setting, Swatches, ValueType};
 use studio_model::json::Value;
-use studio_model::{Id, Node, Preset, Scene, Transaction, commands as cmd};
+use studio_model::{Id, Node, Preset, Scene, Transaction, When, commands as cmd};
 
 const ZOOM: std::ops::RangeInclusive<f32> = 0.15..=2.5;
 /// How long things take to slide to a new place, in seconds.
@@ -60,6 +60,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Drag from a socket", "Connect. Drop on empty space to add and connect"),
     ("Drag off an input", "Disconnect, or connect to something else"),
     ("Ctrl+right drag", "Cut the wires you cross"),
+    ("Drag an input of a composite", "Change what is in front. So do the arrows on it"),
     ("F", "Connect what is selected, through a composite if there are several"),
     ("G", "Move. Click to finish, Esc to cancel"),
     ("Drop on a wire", "Put an effect into that connection"),
@@ -104,6 +105,9 @@ enum Mode {
     /// Pulling a wire out of an item's output, or its input if `back`. The wire
     /// that was picked up, if any, is not shown meanwhile.
     Wire { item: Id, back: bool, end: End, picked: Option<(Id, Id)> },
+    /// Dragging an input of a composite to another place among the others. The
+    /// second one is where the wire starts.
+    Order { composite: Id, from: Id },
     /// Waiting for a box to start, after pressing B.
     BoxNext,
     /// The start is in graph units.
@@ -152,6 +156,8 @@ enum Hit {
     Out(usize, End),
     /// An input, and the link that ends at that place.
     In(usize, End, Option<usize>),
+    /// The row of a composite's input, by its place from the front.
+    Row(usize, usize),
     Body(usize),
 }
 
@@ -221,6 +227,8 @@ pub struct Graph {
     drag: Option<Id>,
     /// A key that makes adding something and placing it one step.
     step: Option<Id>,
+    /// Something from another panel, for the next time this is drawn.
+    wanted: Option<Item>,
 }
 
 fn on_top(a: [f32; 2], b: Vec2) -> [f32; 2] {
@@ -260,6 +268,7 @@ impl Graph {
             tab: None,
             drag: None,
             step: None,
+            wanted: None,
         }
     }
 
@@ -297,6 +306,11 @@ impl Graph {
             all.extend(scene.layers.keys().filter(whole).cloned());
         }
         all
+    }
+
+    /// Adds something to the group that shows, or explains why it can't.
+    pub fn want(&mut self, item: Item) {
+        self.wanted = Some(item);
     }
 
     /// Whether plain keys belong to the graph now, instead of the drawing tools.
@@ -397,6 +411,12 @@ impl Graph {
             self.path = path;
             self.look_at(None);
         }
+    }
+
+    /// Shows what is inside a group.
+    pub fn look_into(&mut self, scene: &Scene, group: &Id) {
+        self.go_to(scene, group);
+        self.enter(group);
     }
 
     pub fn enter(&mut self, id: &Id) {
@@ -518,12 +538,23 @@ impl Graph {
             painter.galley(at, text, BRIGHT);
         }
         self.mouse(ui, scene, &level, &response, pointer, hit, target, &mut actions);
-        self.paint_mode(ui, &painter, &level, pointer, hit);
+        self.paint_mode(ui, &painter, scene, &level, pointer, hit);
         let menu = response.context_menu(|ui| self.menu(ui, &level, &mut commands));
         if let (Some(menu), Some(adding)) = (menu, &mut self.adding) {
             adding.search.beside(menu.response.rect);
         }
         self.add_menu(ui, scene, registry, &level, frame, &mut actions);
+        if let Some(item) = self.wanted.take() {
+            actions.push(Action::Change(self.add_item(scene, registry, &level, &item, None, frame)));
+        }
+        if let Some(over) = over.filter(|_| egui::DragAndDrop::has_payload_of_type::<Item>(ui.ctx())) {
+            painter.rect_stroke(self.rect, 0.0, Stroke::new(2.0, CHOSEN), StrokeKind::Inside);
+            if ui.input(|i| i.pointer.any_released())
+                && let Some(item) = egui::DragAndDrop::take_payload::<Item>(ui.ctx())
+            {
+                actions.push(Action::Change(self.add_item(scene, registry, &level, &item, Some(over), frame)));
+            }
+        }
         if !commands.is_empty() || !actions.is_empty() {
             // They change what was just drawn.
             ui.request_repaint();
@@ -953,13 +984,23 @@ impl Graph {
             let mut all: Vec<usize> = (0..level.own()).filter(inside).collect();
             // Selected ones are in front.
             all.sort_by_key(|i| (self.selected.contains(level.items[*i].id), *i));
-            all.pop().map(Hit::Body)
+            let i = all.pop()?;
+            let row = |slot: &usize| self.input_rect(level, i, *slot).contains(p);
+            let rows = if level.items[i].kind == Kind::Composite && !level.items[i].collapsed { level.items[i].links.len() } else { 0 };
+            Some((0..rows).find(row).map_or(Hit::Body(i), |slot| Hit::Row(i, slot)))
         };
         near.map(|n| n.1).or_else(body)
     }
 
     fn item_rect(&self, item: &level::Item) -> Rect {
         Rect::from_min_size(self.to_screen(item.at), Vec2::from(item.size) * self.zoom)
+    }
+
+    /// The row of an input of a composite.
+    fn input_rect(&self, level: &Level, item: usize, slot: usize) -> Rect {
+        let at = level.end(item, slot);
+        let corner = self.to_screen([at[0], at[1] - INPUT / 2.0]);
+        Rect::from_min_size(corner, vec2(level.items[item].size[0], INPUT) * self.zoom)
     }
 
     /// The points of a wire on the screen.
@@ -1045,6 +1086,22 @@ impl Graph {
                     actions.push(Action::Change(change));
                 }
             }
+            Mode::Order { composite, from } => {
+                ui.set_cursor_icon(CursorIcon::Grabbing);
+                if ui.input(|i| i.pointer.secondary_pressed()) {
+                    self.ignore = true;
+                } else if down {
+                    self.mode = Mode::Order { composite, from };
+                } else if let Some(i) = level.find(&composite)
+                    && let Some(gap) = level.gap(i, self.to_graph(pointer)[1], true)
+                {
+                    let change = reorder(scene, level, i, &from, gap);
+                    // Where it already was, there is nothing to undo.
+                    if change.as_ref().map_or(true, |t| !t.edits.is_empty()) {
+                        actions.push(Action::Change(change));
+                    }
+                }
+            }
             Mode::BoxNext => {
                 ui.set_cursor_icon(CursorIcon::Crosshair);
                 if pressed && self.rect.contains(pointer) {
@@ -1075,13 +1132,13 @@ impl Graph {
                     actions.push(action);
                 }
             }
-            Mode::Nothing => self.start(ui, level, response, pointer, origin, hit, modifiers),
+            Mode::Nothing => self.start(ui, scene, level, response, pointer, origin, hit, modifiers),
         }
     }
 
     /// Starts something, or handles a click.
     #[expect(clippy::too_many_arguments)]
-    fn start(&mut self, ui: &Ui, level: &Level, response: &egui::Response, pointer: Pos2, origin: Option<Pos2>, hit: Option<Hit>, modifiers: Modifiers) {
+    fn start(&mut self, ui: &Ui, scene: &Scene, level: &Level, response: &egui::Response, pointer: Pos2, origin: Option<Pos2>, hit: Option<Hit>, modifiers: Modifiers) {
         if response.drag_started_by(PointerButton::Secondary) && modifiers.command {
             self.mode = Mode::Cut { path: vec![origin.unwrap_or(pointer), pointer] };
             return;
@@ -1099,7 +1156,10 @@ impl Graph {
                     let end = output.map_or(PICTURE, End::of);
                     self.mode = Mode::Wire { item: level.items[l.from].id.clone(), back: false, end, picked };
                 }
-                Some(Hit::Body(i)) => {
+                Some(Hit::Row(i, slot)) if let Some(from) = source(scene, level, i, slot) => {
+                    self.mode = Mode::Order { composite: level.items[i].id.clone(), from };
+                }
+                Some(Hit::Body(i) | Hit::Row(i, _)) => {
                     let id = level.items[i].id;
                     if !self.selected.contains(id) {
                         self.select(id.clone(), modifiers.shift);
@@ -1112,7 +1172,7 @@ impl Graph {
             return;
         }
         let clicked = match hit {
-            Some(Hit::Body(i) | Hit::Out(i, _) | Hit::In(i, ..)) => Some(level.items[i].id),
+            Some(Hit::Body(i) | Hit::Row(i, _) | Hit::Out(i, _) | Hit::In(i, ..)) => Some(level.items[i].id),
             None => None,
         };
         if response.double_clicked() {
@@ -1141,6 +1201,8 @@ impl Graph {
         }
         if matches!(hit, Some(Hit::Out(..) | Hit::In(..))) && response.hovered() {
             ui.set_cursor_icon(CursorIcon::Crosshair);
+        } else if matches!(hit, Some(Hit::Row(..))) && response.hovered() {
+            ui.set_cursor_icon(CursorIcon::Grab);
         }
     }
 
@@ -1189,7 +1251,7 @@ impl Graph {
         hit: Option<Hit>,
     ) -> Option<Result<Transaction, String>> {
         let over = hit.map(|h| match h {
-            Hit::Out(i, _) | Hit::In(i, ..) | Hit::Body(i) => i,
+            Hit::Out(i, _) | Hit::In(i, ..) | Hit::Row(i, _) | Hit::Body(i) => i,
         });
         let own = level.items.iter().position(|i| i.id == item)?;
         let Some(over) = over else {
@@ -1215,22 +1277,34 @@ impl Graph {
         let same = |l: &level::Link| {
             l.from == from && l.to == to && l.value == ends.1.name.map(|input| (ends.0.name.unwrap_or("image"), input))
         };
+        // On a composite, it also matters between which others it is dropped.
+        let gap = if back || ends.1 != PICTURE { None } else { level.gap(to, self.to_graph(pointer)[1], false) };
         if let Some((wire, _)) = &picked
             && level.links.iter().any(|l| l.wire == wire && same(l))
         {
-            return None;
+            let from = &scene.wires.get(wire)?.from;
+            return Some(reorder(scene, level, to, from, gap?)).filter(|t| t.as_ref().map_or(true, |t| !t.edits.is_empty()));
         }
         if level.links.iter().any(same) {
             return Some(Err(cmd::Refused::AlreadyConnected.to_string()));
         }
         // A wire that was picked up could start deeper inside the item.
         let from = picked.as_ref().and_then(|p| scene.wires.get(&p.0)).map_or(level.items[from].id, |w| &w.from);
+        let before = gap.and_then(|gap| source(scene, level, to, gap));
         let to = level.items[to].id;
         let first = match &picked {
             Some((wire, _)) => cmd::disconnect(scene, wire).map_err(|e| e.to_string()),
             None => Ok(Transaction::new("", vec![])),
         };
-        Some(first.and_then(|t| t.then(scene, |s| connect(s, from, to, ends)).map_err(|e: cmd::Refused| e.to_string())))
+        let change = first.and_then(|t| t.then(scene, |s| connect(s, from, to, ends)).map_err(|e: cmd::Refused| e.to_string()));
+        Some(match gap {
+            // If it can't go there, it is at least connected.
+            Some(_) => change.map(|t| match t.clone().then(scene, |s| cmd::reorder_input(s, to, from, before.as_ref())) {
+                Ok(all) => Transaction { label: t.label, ..all },
+                Err(_) => t,
+            }),
+            None => change,
+        })
     }
 
     fn cut(&self, scene: &Scene, level: &Level, path: &[Pos2]) -> Option<Action> {
@@ -1288,8 +1362,16 @@ impl Graph {
         }
     }
 
+    /// The line where a composite's input would go.
+    fn paint_gap(&self, painter: &Painter, level: &Level, item: usize, gap: usize) {
+        let at = level.end(item, 0);
+        let left = self.to_screen([at[0], at[1] + (gap as f32 - 0.5) * INPUT]);
+        let right = left.x + level.items[item].size[0] * self.zoom;
+        painter.hline(left.x - 6.0..=right + 6.0, left.y, Stroke::new(3.0, CHOSEN));
+    }
+
     /// What is on top of the items: a new wire, a box or a cut.
-    fn paint_mode(&self, ui: &Ui, painter: &Painter, level: &Level, pointer: Option<Pos2>, hit: Option<Hit>) {
+    fn paint_mode(&self, ui: &Ui, painter: &Painter, scene: &Scene, level: &Level, pointer: Option<Pos2>, hit: Option<Hit>) {
         let Some(pointer) = pointer else { return };
         let loose = self.adding.as_ref().and_then(|a| Some((a.wire.as_ref()?, a.search.screen)));
         let wire = match &self.mode {
@@ -1309,15 +1391,33 @@ impl Graph {
             let points = if back { self.curve(to, from) } else { self.curve(from, to) };
             self.paint_wire(painter, points, CHOSEN, false);
             let over = hit.map(|h| match h {
-                Hit::Out(i, _) | Hit::In(i, ..) | Hit::Body(i) => i,
+                Hit::Out(i, _) | Hit::In(i, ..) | Hit::Row(i, _) | Hit::Body(i) => i,
             });
             if let Some(over) = over.filter(|o| *o != i && loose.is_none()) {
                 let (a, b) = if back { (over, i) } else { (i, over) };
                 let color = if find_ends(level, a, b, back, end, hit).is_ok() { CHOSEN } else { CUT };
                 painter.rect_stroke(self.item_rect(&level.items[over]), 6.0 * self.zoom, Stroke::new(2.0, color), StrokeKind::Outside);
+                if let Some(gap) = level.gap(over, self.to_graph(pointer)[1], false).filter(|_| !back && end == PICTURE) {
+                    self.paint_gap(painter, level, over, gap);
+                }
             }
         }
         match &self.mode {
+            Mode::Order { composite, from } => {
+                let Some(i) = level.find(composite) else { return };
+                if let Some(gap) = level.gap(i, self.to_graph(pointer)[1], true) {
+                    self.paint_gap(painter, level, i, gap);
+                }
+                let slot = level.items[i].links.iter().position(|l| scene.wires.get(level.links[*l].wire).is_some_and(|w| w.from == *from));
+                if let Some(slot) = slot {
+                    let place = self.input_rect(level, i, slot);
+                    let place = place.translate(vec2(0.0, pointer.y - place.center().y)).shrink2(vec2(8.0, 1.0) * self.zoom);
+                    painter.rect_filled(place, 4.0 * self.zoom, theme::RAISED);
+                    painter.rect_stroke(place, 4.0 * self.zoom, Stroke::new(1.0, CHOSEN), StrokeKind::Inside);
+                    let title = &level.items[level.links[level.items[i].links[slot]].from].title;
+                    painter.text(place.left_center() + vec2(18.0 * self.zoom, 0.0), Align2::LEFT_CENTER, title, FontId::proportional(12.0 * self.zoom), BRIGHT);
+                }
+            }
             Mode::Box { from } => {
                 let area = Rect::from_two_pos(self.to_screen(*from), pointer);
                 painter.rect_filled(area, 0.0, Color32::from_white_alpha(14));
@@ -1398,7 +1498,7 @@ impl Graph {
             painter.galley(pos2(left, header.center().y - galley.size().y / 2.0), galley, BRIGHT);
         }
         if !item.collapsed && zoom > 0.45 && (item.takes_input || item.makes_image) {
-            let y = self.to_screen(level.end(i, 0)).y;
+            let y = self.to_screen(level.start(i)).y;
             let count = item.links.len();
             let light = dim(Color32::from_white_alpha(150));
             if let Some(layer) = item.layer {
@@ -1406,8 +1506,57 @@ impl Graph {
                 paint_icon(painter, pos2(left + 5.0 * zoom, y), 0.45 * zoom, &theme::icons::LAYER, light);
                 text(pos2(left + 14.0 * zoom, y), layer, 11.0, light, rect.width() - 2.0 * pad - 14.0 * zoom);
             } else {
-                let note = if item.takes_input && count > 1 { "Front on top" } else { &item.note };
+                let note = match count {
+                    0 if item.kind == Kind::Composite => "Connect pictures here",
+                    2.. if item.takes_input => "Front on top",
+                    _ => &item.note,
+                };
                 text(pos2(left, y), note, 11.0, light, rect.width() - 2.0 * pad);
+            }
+        }
+
+        if item.kind == Kind::Composite && !item.collapsed && zoom > 0.45 {
+            let dragged = |slot: usize| matches!(&self.mode, Mode::Order { composite, from } if composite == item.id && source(look.scene, level, i, slot).as_ref() == Some(from));
+            for (slot, link) in item.links.iter().enumerate() {
+                let place = self.input_rect(level, i, slot).shrink2(vec2(8.0, 1.0) * zoom);
+                let over = hit == Some(Hit::Row(i, slot)) && matches!(self.mode, Mode::Nothing);
+                painter.rect_filled(place, 4.0 * zoom, dim(Color32::from_white_alpha(if over { 34 } else { 14 })));
+                // Something to grab.
+                for (x, y) in [(5.0, -3.0), (5.0, 0.0), (5.0, 3.0), (8.5, -3.0), (8.5, 0.0), (8.5, 3.0)] {
+                    painter.circle_filled(place.left_center() + vec2(x, y) * zoom, 0.9 * zoom, dim(Color32::from_white_alpha(if over { 200 } else { 90 })));
+                }
+                let from = &level.items[level.links[*link].from];
+                let color = if dragged(slot) { Color32::from_white_alpha(60) } else if from.active { Color32::from_white_alpha(210) } else { Color32::from_white_alpha(120) };
+                let arrows = over && item.links.len() > 1;
+                text(place.left_center() + vec2(15.0 * zoom, 0.0), &from.title, 11.5, dim(color), place.width() - if arrows { 52.0 } else { 20.0 } * zoom);
+                if !arrows {
+                    continue;
+                }
+                for (up, x) in [(true, 27.0), (false, 10.0)] {
+                    let at = place.right_center() - vec2(x * zoom, 0.0);
+                    let spot = Rect::from_center_size(at, vec2(17.0, INPUT) * zoom);
+                    let possible = if up { slot > 0 } else { slot + 1 < item.links.len() };
+                    let button = ui.interact(spot.intersect(self.rect), ui.scope_id().with(("order", item.id.as_str(), slot, up)), if possible { Sense::click() } else { Sense::hover() });
+                    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, possible, if up { "Bring forward" } else { "Send backward" }));
+                    let way = if up { -1.0 } else { 1.0 };
+                    let points = [vec2(-4.0, -2.0 * way), vec2(4.0, -2.0 * way), vec2(0.0, 2.8 * way)].map(|p| at + p * zoom);
+                    let color = if !possible { Color32::from_white_alpha(40) } else if button.hovered() { CHOSEN } else { BRIGHT };
+                    painter.add(Shape::convex_polygon(points.to_vec(), color, Stroke::NONE));
+                    let hint = if up { "Bring forward. Shift brings it to the front" } else { "Send backward. Shift sends it to the back" };
+                    if button.clicked()
+                        && let Some(from) = source(look.scene, level, i, slot)
+                    {
+                        let far = ui.input(|i| i.modifiers.shift);
+                        let gap = match (up, far) {
+                            (true, true) => 0,
+                            (true, false) => step_over(look.scene, level, i, slot, true),
+                            (false, true) => item.links.len(),
+                            (false, false) => step_over(look.scene, level, i, slot, false),
+                        };
+                        actions.push(Action::Change(reorder(look.scene, level, i, &from, gap)));
+                    }
+                    button.on_hover_text(hint);
+                }
             }
         }
 
@@ -1497,7 +1646,7 @@ impl Graph {
             style.spacing.button_padding = vec2(4.0, 0.0) * zoom;
             let (response, value) = match setting.input {
                 Input::Number { default, min, max, speed } => {
-                    let animated = now.as_ref().and_then(|e| node.animated(setting.name, e.frame as f32, e.looped));
+                    let animated = now.as_ref().and_then(|e| node.animated(setting.name, When { time: e.frame as f32, now: e.now as f32, looped: e.looped }));
                     let before = animated.or(stored.and_then(|v| v.as_float().ok())).unwrap_or(default);
                     if let Some(effect) = now.as_ref().filter(|_| setting.animates) {
                         // A diamond at the edge shows and changes keyframes.
@@ -1648,6 +1797,7 @@ impl Graph {
             for (id, preset) in scene.presets.iter().filter(|(id, _)| **id != Preset::drawing_id()) {
                 choices.push((Entry::new("Presets", &preset.name), New::Preset(id.clone())));
             }
+            choices.push((Entry::new("Media", "Bitmap"), New::Preset(Preset::bitmap_id())));
         }
         // Strokes, fills and the like belong to a drawing. Each has one of a type.
         let parts: Vec<&Node> = level.items.iter().filter_map(|i| scene.nodes.get(i.id)).filter(|n| n.drawing.is_some()).map(|n| &**n).collect();
@@ -1674,6 +1824,43 @@ impl Graph {
             }
             Answer::Closed { click } => (self.adding, self.ignore) = (None, click),
         }
+    }
+
+    /// Adds something from another panel, where it was dropped or in the middle.
+    fn add_item(&mut self, scene: &Scene, registry: &Registry, level: &Level, item: &Item, at: Option<Pos2>, frame: i32) -> Result<Transaction, String> {
+        let new = match item {
+            Item::Preset(_) if !level.has_rows => return Err("This can't go inside a drawing. Leave it with Ctrl+Tab first".into()),
+            Item::Preset(id) if *id == Preset::drawing_id() => New::Drawing,
+            Item::Preset(id) => New::Preset(id.clone()),
+            // Outside a drawing, it gets one of its own.
+            Item::Kind(kind) if kind == cmd::BITMAP && level.has_rows => New::Preset(Preset::bitmap_id()),
+            Item::Kind(kind) => {
+                let kind = registry.types().find(|t| t.id() == kind).ok_or("This node isn't installed")?;
+                let mut node = new_node(kind, self.page, frame);
+                if kind.in_drawing() {
+                    let part = |i: &level::Item| scene.nodes.get(i.id).filter(|n| n.drawing.is_some()).cloned();
+                    let parts: Vec<_> = level.items.iter().filter_map(part).collect();
+                    let Some(first) = parts.first() else {
+                        return Err(format!("\"{}\" is part of a drawing. Look inside one with Tab, and add it there", kind.label()));
+                    };
+                    if parts.iter().any(|p| p.kind == kind.id()) {
+                        return Err(format!("This drawing already has \"{}\"", kind.label()));
+                    }
+                    node.drawing = first.drawing.clone();
+                }
+                New::Node(node)
+            }
+        };
+        let place = at.unwrap_or(self.rect.center());
+        let adding = Adding { search: Search::new(place), at: self.to_graph(place), wire: None };
+        let change = self.add(scene, registry, level, adding, new, place, frame)?;
+        // It is where it belongs already. One that was dropped on a wire still
+        // goes into that, as at the end of any other move.
+        match &mut self.mode {
+            Mode::Move { held, .. } if at.is_some() => *held = true,
+            _ => (self.mode, self.step) = (Mode::Nothing, None),
+        }
+        Ok(change)
     }
 
     /// Lets the pointer place what was just added, as part of the same step.
@@ -1705,7 +1892,7 @@ impl Graph {
             };
             let placed = |(t, id): (Transaction, Id)| Ok::<_, cmd::Refused>((t.then(s, |s| cmd::set_positions(s, &[(id.clone(), at)], None))?, id));
             let (t, id) = match &new {
-                New::Node(node) if node.drawing.is_some() && adding.wire.is_none() => placed(cmd::add_part(s, level.group, node.clone())?)?,
+                New::Node(node) if node.drawing.is_some() && adding.wire.is_none() => placed(cmd::add_part(s, level.group, node.clone(), registry.get(&node.kind, node.kind_version).is_none_or(|t| t.role() != Role::Value))?)?,
                 // In a drawing, there is only one thing that it can be for.
                 New::Node(node) if times(registry, node) && adding.wire.is_none() && !level.has_rows && s.drawing_of(level.group).is_some() => {
                     placed(cmd::add_timing(s, level.group, node.clone())?)?
@@ -1730,6 +1917,14 @@ impl Graph {
         self.select(id, false);
         Ok(if adding.wire.is_none() { self.place_next(pointer, change) } else { change })
     }
+}
+
+/// Something that can be dragged here from another panel.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Item {
+    /// A type of node, by its ID.
+    Kind(String),
+    Preset(Id),
 }
 
 /// What the graph shows.
@@ -1783,6 +1978,36 @@ fn matching(kind: &dyn NodeType, input: bool, wire: ValueType) -> Option<End> {
     } else {
         kind.outputs().iter().map(|s| end(s.name, s.kind)).find(|e| wire.accepts(e.kind))
     }
+}
+
+/// What an input of a composite is wired to, by its place from the front.
+fn source(scene: &Scene, level: &Level, item: usize, slot: usize) -> Option<Id> {
+    let link = level.items[item].links.get(slot)?;
+    Some(scene.wires.get(level.links[*link].wire)?.from.clone())
+}
+
+/// Moves an input of a composite to a gap between the others.
+fn reorder(scene: &Scene, level: &Level, item: usize, from: &Id, gap: usize) -> Result<Transaction, String> {
+    let before = source(scene, level, item, gap);
+    cmd::reorder_input(scene, level.items[item].id, from, before.as_ref()).map_err(|e| e.to_string())
+}
+
+/// The gap on the other side of the next input. Things on one layer count as one.
+fn step_over(scene: &Scene, level: &Level, item: usize, slot: usize, up: bool) -> usize {
+    let layer = |slot: usize| source(scene, level, item, slot).and_then(|id| scene.layer_of(&id).cloned());
+    let same = |a: usize, b: usize| a == b || layer(a).is_some() && layer(a) == layer(b);
+    let count = level.items[item].links.len();
+    let mut at = slot;
+    let next = |at: usize| if up { at.checked_sub(1) } else { Some(at + 1).filter(|n| *n < count) };
+    while let Some(n) = next(at).filter(|n| same(*n, slot)) {
+        at = n;
+    }
+    let Some(other) = next(at) else { return if up { 0 } else { count } };
+    at = other;
+    while let Some(n) = next(at).filter(|n| same(*n, other)) {
+        at = n;
+    }
+    if up { at } else { at + 1 }
 }
 
 /// Connects an output to an input.
@@ -2098,7 +2323,7 @@ mod tests {
         t.click(a, NONE);
         assert_eq!(t.layer.as_ref().map(|id| t.editor.scene().layers[id].name.clone()), Some("a".into()));
         t.key(NONE, Key::Tab);
-        assert_eq!(t.wires(), "Output=Stroke+Fill");
+        assert_eq!(t.wires(), "Output=Stroke+Sketch+Fill");
         t.key(NONE, Key::A);
         t.key(NONE, Key::X);
         assert!(t.said.take().unwrap().contains("needs both"));
@@ -2230,6 +2455,95 @@ mod tests {
     }
 
     #[test]
+    fn inputs_of_a_composite_are_dragged_into_order() {
+        let mut t = Test::new();
+        let rows = |t: &Test| {
+            let s = t.editor.scene();
+            s.groups[&Id::root()].rows.iter().map(|r| s.layers[r].name.clone()).collect::<Vec<_>>().join("")
+        };
+        let row = |t: &mut Test, slot: usize, x: f32| {
+            t.look(|graph, level| {
+                let i = level.items.iter().position(|i| i.title == "Composite").unwrap();
+                let rect = graph.input_rect(level, i, slot);
+                pos2(rect.left() + rect.width() * x, rect.center().y)
+            })
+        };
+        // The last one to the front. The timeline follows.
+        let (from, to) = (row(&mut t, 2, 0.4), row(&mut t, 0, 0.4) - vec2(0.0, 9.0));
+        t.drag(from, to, LEFT, NONE);
+        assert_eq!((t.wires(), rows(&t)), ("Output=c+a+b".into(), "cab".into()));
+        // It is one step, and the composite itself stayed where it was.
+        t.look(|_, l| assert!(!l.placed));
+        t.editor.undo();
+        t.frame(vec![], NONE);
+        assert_eq!(t.wires(), "Output=a+b+c");
+        // Letting go where it was changes nothing.
+        let from = row(&mut t, 1, 0.4);
+        t.drag(from, from + vec2(10.0, 2.0), LEFT, NONE);
+        assert_eq!((t.wires(), t.editor.undo_label().unwrap_or_default() == "Reorder"), ("Output=a+b+c".into(), false));
+
+        // The arrows show under the pointer.
+        let place = row(&mut t, 0, 1.0) - vec2(18.0, 0.0) * t.graph.zoom;
+        t.frame(vec![Event::PointerMoved(place)], NONE);
+        let click = |t: &mut Test, modifiers: Modifiers| {
+            let press = |pressed| Event::PointerButton { pos: place, button: LEFT, pressed, modifiers };
+            t.frame(vec![press(true)], modifiers);
+            t.frame(vec![press(false)], modifiers);
+            t.frame(vec![], NONE);
+        };
+        click(&mut t, NONE);
+        assert_eq!(t.wires(), "Output=b+a+c");
+        click(&mut t, Modifiers::SHIFT);
+        assert_eq!(t.wires(), "Output=a+c+b");
+
+        // Dragging the end of a wire to another place does the same, and a new
+        // wire goes in where it is dropped.
+        let (from, to) = (t.at("Composite", 'i'), row(&mut t, 2, 0.0) + vec2(4.0, 9.0));
+        t.drag(from, to, LEFT, NONE);
+        assert_eq!((t.wires(), rows(&t)), ("Output=c+b+a".into(), "cba".into()));
+        t.add(pos2(120.0, 540.0), "clouds");
+        assert_eq!(t.wires(), "Output=c+b+a+Clouds");
+        t.key(NONE, Key::Home);
+        let (from, to) = (row(&mut t, 3, 0.4), row(&mut t, 1, 0.4) + vec2(0.0, 8.0));
+        t.drag(from, to, LEFT, NONE);
+        assert_eq!((t.wires(), rows(&t)), ("Output=c+b+Clouds+a".into(), "cba".into()));
+    }
+
+    #[test]
+    fn things_from_the_library_are_dropped_into_the_graph() {
+        let mut t = Test::new();
+        let drop = |t: &mut Test, item: Item, at: Pos2| {
+            t.frame(vec![Event::PointerMoved(at)], NONE);
+            let press = |pressed| Event::PointerButton { pos: pos2(5.0, 10.0), button: LEFT, pressed, modifiers: NONE };
+            t.frame(vec![Event::PointerMoved(pos2(5.0, 10.0)), press(true)], NONE);
+            egui::DragAndDrop::set_payload(&t.ctx, item);
+            t.frame(vec![Event::PointerMoved(at)], NONE);
+            t.frame(vec![Event::PointerButton { pos: at, button: LEFT, pressed: false, modifiers: NONE }], NONE);
+            t.frame(vec![], NONE);
+            t.frame(vec![], NONE);
+        };
+        // On a wire, an effect goes into it. Adding it is one step.
+        let before = t.editor.scene().clone();
+        let at = t.at("b", 'o') + (t.at("Composite", 'i') - t.at("b", 'o')) * 0.3;
+        drop(&mut t, Item::Kind("core.opacity".into()), at);
+        assert_eq!(t.wires(), "Opacity=b Output=a+Opacity+c", "{:?}", t.said);
+        assert!(matches!(t.graph.mode, Mode::Nothing));
+        t.editor.undo();
+        assert_eq!(*t.editor.scene(), before);
+        t.frame(vec![], NONE);
+        drop(&mut t, Item::Preset(Preset::drawing_id()), pos2(120.0, 500.0));
+        assert_eq!(t.wires(), "Output=layer 1+a+b+c");
+        // Without a place, it goes where there is room.
+        t.graph.want(Item::Kind("core.clouds".into()));
+        t.frame(vec![], NONE);
+        t.frame(vec![], NONE);
+        assert_eq!(t.wires(), "Output=layer 1+a+b+c+Clouds");
+        t.graph.want(Item::Kind("core.fill".into()));
+        t.frame(vec![], NONE);
+        assert!(t.said.take().unwrap().contains("part of a drawing"));
+    }
+
+    #[test]
     fn something_that_needs_no_input_shows_behind_the_rest() {
         let mut t = Test::new();
         t.add(pos2(120.0, 520.0), "clouds");
@@ -2308,7 +2622,8 @@ mod tests {
             })
         };
         let value = |t: &Test| -> Vec<String> {
-            let wires = t.editor.scene().wires.values().filter(|w| !w.is_image());
+            // Drawings have some of their own.
+            let wires = t.editor.scene().wires.values().filter(|w| !w.is_image() && w.socket != cmd::STROKES);
             wires.map(|w| format!("{} to {}", w.output, w.socket)).collect()
         };
         let before = t.wires();

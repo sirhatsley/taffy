@@ -17,6 +17,7 @@ eframe = { version = "0.38.1", default-features = false, features = ["accesskit"
 rfd = "0.18"
 studio-compiler = { path = "../studio-compiler" }
 studio-export = { path = "../studio-export" }
+studio-media = { path = "../studio-media" }
 studio-model = { path = "../studio-model" }
 studio-render = { path = "../studio-render" }
 studio-sound = { path = "../studio-sound" }
@@ -25,6 +26,9 @@ studio-sound = { path = "../studio-sound" }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_Controls", "Win32_UI_Input_Pointer", "Win32_UI_WindowsAndMessaging"] }
 winit = { version = "0.30", default-features = false }
+
+[dev-dependencies]
+png = "0.18.1"
 
 [build-dependencies]
 winresource = "0.1"

@@ -2,7 +2,9 @@
 
 use crate::Result;
 use std::path::Path;
+use std::sync::Arc;
 use studio_compiler::{Compiler, Images, Registry};
+use studio_media::Library;
 use studio_model::store;
 use studio_render::{Renderer, View};
 
@@ -19,6 +21,8 @@ pub fn write(dir: &Path, frame: &str, file: &Path) -> Result<()> {
 
     let mut compiler = Compiler::new(Registry::builtin());
     compiler.set_images(Images::load(dir).all().clone());
+    compiler.set_page(project.resolution, project.frame_rate);
+    compiler.set_media(Arc::new(Library::waiting(dir)));
     let compiled = compiler.compile(&scene, &project.color_models, number - 1);
     for p in &compiled.problems {
         eprintln!("{p}");

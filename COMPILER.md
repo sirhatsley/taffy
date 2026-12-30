@@ -121,18 +121,18 @@ What the user sees over the picture is part of the node type, so plugins have th
 - **Saved data** is anything a tool wants to keep, such as a drawn curve. `Changes::save` stores it with the node, and `Eval::value` reads it.
 - **More numbers**, from `more_numbers(eval)`, are for a node with as many as the user makes, such as points. They can have keyframes like settings, and get one keyframe button together.
 - **Starting values** can depend on the size of the page, such as a pivot in the middle, and on the frame.
-- **Headings:** `group()` is the heading in the lists of nodes to add. Any name works, so a plugin can make its own.
+- **Headings:** `group()` is the heading in the lists of nodes to add. Any name works, so a plugin can make its own. `about()` says what the node does in a sentence, for the Node Library.
 
 - **Parts of a drawing:** a node with `in_drawing()` can be added to drawings, beside Stroke and Fill. It has the same cels, so the same timing.
 - **Strokes in another way:** a node with `shows_strokes()` takes over the strokes that are connected to it, as Draw On does. The node they come from then shows only a stroke that is still being drawn.
 - **Only for editing:** a node with `editor_only()` is left out unless the program calls `Compiler::set_editing`. Exports don't, so they can't include it by mistake.
 - **View options:** `view_options()` lists switches for the View menu, such as "Sketches". `Eval::shows` reads one. They belong to the user, not to the scene, and exports use the defaults.
 
-The brush, eraser, peg, fill and line tools are part of the stroke and fill nodes, in `crates/studio-compiler/src/drawing`. The program itself only knows how to move the view.
+The brush, eraser, sketch, peg, fill and line tools are part of the stroke, sketch, Drawing Peg and fill nodes, in `crates/studio-compiler/src/drawing`. The program itself only knows how to move the view.
 
 ### Values and pegs
 
-`inputs()` and `outputs()` list sockets for values, and `output(eval, name)` works one out. In `Eval`, `number`, `point`, `color` and `peg` return what is connected, or the node's own value. `number_on` and `peg_on` do so on any frame of the scene. Values are only worked out when something asks, and are kept until the scene changes. `pegs.rs` and `values.rs` have examples.
+`inputs()` and `outputs()` list sockets for values, and `output(eval, name)` works one out. In `Eval`, `number`, `point`, `color` and `peg` return what is connected, or the node's own value. `number_on` and `peg_on` do so on any frame of the scene. Values are only worked out when something asks, and are kept until the scene changes. `pegs.rs`, `path.rs` and `values.rs` have examples. A node in a drawing can also give only values, as Drawing Peg does.
 
 ### Color pickers
 
@@ -151,6 +151,15 @@ A node with an input called `matte` of the type `Image` can read a second pictur
 Besides `random` and the lists, there are `to_display` and `from_display` between linear light and what a screen gets, `luminance`, `noise_at`, which is smooth, and `random_at`, which gives two numbers to each cell of a pattern. Changes such as contrast look even to the eye on display values.
 
 `effects/simple.rs` makes a node from only its settings and its shader. Every setting is a parameter with the same name. Most nodes in `color.rs` and `filter.rs` are a few lines each. `effects/warp.rs` does the same for nodes that show each point somewhere else, with the formula once for the shader and once for tools. A test in `studio-render/tests/warps.rs` compares the two at every pixel, so add new ones there.
+
+### Pictures from files
+
+A node asks for a file, one of a sequence, or a frame of a video with `Eval::picture`, and passes the result on as a value of the type `GpuType::Picture`. The shader reads it with `picture_at(params.picture, pixel, blend)`, where `pixel` counts from the top left corner of the picture. `pictures.rs` has the three nodes that do this.
+
+- The compiler doesn't read files. `Compiler::set_media` gives it something that does: `studio_media::Library`. In the editor, what isn't read yet comes back as waiting, and the frame is compiled again once it is there. For finished pictures, `Library::waiting` waits for every file.
+- A file that can't be found or read gives a picture that says so, and a problem on the frame.
+- **Asking for files:** a field returns `Job::Files`, the program shows the dialog and copies what was picked, and `done` gets `Done::Files`. A node with `imports()` also gets the switch to refer to files instead.
+- `Changes::pictures` puts files on this frame and the ones after it, `Changes::length` changes the block, and `Changes::from` its offset, which is `Eval::from`.
 
 ### Choosing drawings
 
@@ -200,6 +209,7 @@ for (var i = tiles[t]; i < tiles[t + 1] && acc.a < 0.9999; i++) {
 | Curves | Quadratic Béziers for all visible shapes |
 | Tiles | For each tile, where its list of layers starts, then all the lists |
 | Grids | For each drawing, the curves near each cell |
+| Pictures | A texture with pieces of 256 x 256 pixels. Where each piece of a picture is comes after the other parameters |
 
 A few large shared buffers are used because WebGPU limits how many a shader can bind. With the output, all 8 that every GPU supports are now in use. If another is needed, slots can move into the parameters buffer.
 
@@ -225,7 +235,7 @@ Curves and grids don't belong to a frame. The compiler keeps one store of every 
 
 ## 7. The reference shot, compiled
 
-Each drawing is a group of a stroke node and a fill node, joined by a flattened composite (see `DESIGN.md`, section 7).
+Each drawing is a group of a stroke node, a fill node and others that draw nothing here, joined by a flattened composite (see `DESIGN.md`, section 7).
 
 **Programs**
 

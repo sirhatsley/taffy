@@ -7,13 +7,19 @@ use crate::scene::Scene;
 use crate::Id;
 use std::fmt;
 
+mod cels;
+mod functions;
 mod graph;
+mod media;
 mod parts;
 mod place;
 mod presets;
 mod sound;
 mod timeline;
+pub use cels::*;
+pub use functions::*;
 pub use graph::*;
+pub use media::*;
 pub use parts::*;
 pub use place::*;
 pub use sound::*;
@@ -39,6 +45,8 @@ pub enum Refused {
     Mixed,
     /// A peg's name is taken, or empty.
     BadPegName,
+    /// The same for a drawing.
+    BadName,
     NoPreset,
     Loop,
     /// Another node picks the drawing for this frame, and the one with this name
@@ -48,6 +56,8 @@ pub enum Refused {
     Timed,
     /// An animated setting, on a frame where its node isn't active.
     NotActive,
+    /// A formula decides a setting on this frame.
+    Expression,
 }
 
 impl fmt::Display for Refused {
@@ -65,7 +75,9 @@ impl fmt::Display for Refused {
             Refused::Overlap => write!(f, "There is already something on these frames"),
             Refused::Mixed => write!(f, "A layer holds either drawings or effects, not both"),
             Refused::NotActive => write!(f, "This setting is animated, and its effect isn't on this frame"),
+            Refused::Expression => write!(f, "An expression sets this value here. Change it in the Function Editor, or make its keyframe another type"),
             Refused::BadPegName => write!(f, "A peg needs a name that no other peg on its drawing has"),
+            Refused::BadName => write!(f, "A drawing needs a name that no other one beside it has"),
             Refused::Loop => write!(f, "That would make a loop"),
             Refused::NoPreset => write!(f, "This can't be used as a preset"),
             Refused::TooShort => write!(f, "A block must be at least one frame long"),
@@ -129,9 +141,7 @@ impl Builder {
 
         let preset = drawing_preset(&self.scene, layer.preset.as_ref());
         let group_id = self.use_preset(&preset, &name, frame)?;
-        for kind in &layer.parts {
-            self.add_part(&group_id, Node::new(kind))?;
-        }
+        self.own_parts(&group_id, &layer)?;
 
         let block_id = Id::new("b");
         self.push(Edit::Block(block_id.clone(), Some(Arc::new(Block::new(group_id.clone(), frame, 1)))));

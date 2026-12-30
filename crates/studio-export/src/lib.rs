@@ -12,12 +12,12 @@ use std::io::BufWriter;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use studio_compiler::{Compiler, Image as Model, Registry};
+use studio_compiler::{Compiler, Image as Model, Media, Registry};
 use studio_model::{ColorModel, Id, Scene};
 use studio_render::{Image, Renderer, View};
 use studio_sound::{Audio, Track, sample_at, write_wav};
 
-pub use mp4::find_ffmpeg;
+pub use studio_media::find_ffmpeg;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -39,6 +39,9 @@ pub struct Job {
     pub frame_rate: [u32; 2],
     pub color_models: BTreeMap<Id, ColorModel>,
     pub images: BTreeMap<Id, Arc<Model>>,
+    /// Where pictures and videos come from. `studio_media::Library::waiting` has
+    /// them all.
+    pub media: Option<Arc<dyn Media>>,
     /// The sound files of the scenes. The ones that are missing are left out.
     pub sounds: BTreeMap<String, Arc<Audio>>,
     /// The size of the pictures, as a part of the resolution.
@@ -170,6 +173,10 @@ pub fn export(job: &Job, renderer: &mut Renderer, mut progress: impl FnMut(usize
     let mut run = || -> Result<Done, String> {
         let mut compiler = Compiler::new(Registry::builtin());
         compiler.set_images(job.images.clone());
+        compiler.set_page(job.resolution, job.frame_rate);
+        if let Some(media) = &job.media {
+            compiler.set_media(media.clone());
+        }
         let view = View::whole(job.resolution, size);
         let mut problems: Vec<String> = vec![];
         let mut last = None;

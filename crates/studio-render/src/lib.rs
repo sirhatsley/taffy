@@ -8,6 +8,7 @@
 //! # Ok(()) }
 //! ```
 
+mod atlas;
 mod display;
 mod image;
 mod renderer;

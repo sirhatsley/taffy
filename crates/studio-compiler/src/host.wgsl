@@ -18,6 +18,10 @@ struct Numbers { first: u32, count: u32 }
 // `studio_params` has where its grid and its first shape are.
 struct Shapes { first: u32, count: u32 }
 
+// A picture from a file, to pass to `picture_at`. `studio_params` has where each
+// piece of it is, from `first`. Without a picture, its size is 0.
+struct Picture { first: u32, width: u32, height: u32 }
+
 struct studio_Frame {
     origin: vec2f,
     pixel_size: f32,
@@ -53,6 +57,9 @@ struct studio_Shape {
 @group(0) @binding(7) var<storage, read> studio_grids: array<u32>;
 // The sum of all samples so far, as premultiplied linear color.
 @group(0) @binding(8) var<storage, read_write> studio_output: array<vec4f>;
+
+// Pieces of pictures, with colors that aren't multiplied by alpha.
+@group(0) @binding(9) var studio_pictures: texture_2d_array<f32>;
 
 const studio_opaque = 0.9999;
 
@@ -207,6 +214,30 @@ fn number_at(list: Numbers, i: u32) -> f32 {
 // The same for a list of points, where each takes two numbers.
 fn point_at(list: Numbers, i: u32) -> vec2f {
     return vec2f(number_at(list, 2u * i), number_at(list, 2u * i + 1u));
+}
+
+// The color of a picture at a place in it, in pixels from its top left corner.
+// Outside, there is nothing. With `blend`, colors go over into each other between
+// the middles of pixels.
+fn picture_at(picture: Picture, at: vec2f, blend: bool) -> vec4f {
+    if (!(all(at >= vec2f(0.0)) && all(at < vec2f(f32(picture.width), f32(picture.height))))) { return vec4f(0.0); }
+    if (!blend) { return studio_pixel(picture, vec2i(at)); }
+    let corner = floor(at - 0.5);
+    let t = at - 0.5 - corner;
+    let p = vec2i(corner);
+    let top = mix(studio_pixel(picture, p), studio_pixel(picture, p + vec2i(1, 0)), t.x);
+    let bottom = mix(studio_pixel(picture, p + vec2i(0, 1)), studio_pixel(picture, p + vec2i(1, 1)), t.x);
+    return mix(top, bottom, t.y);
+}
+fn studio_pixel(picture: Picture, at: vec2i) -> vec4f {
+    let p = vec2u(clamp(at, vec2i(0), vec2i(i32(picture.width), i32(picture.height)) - 1));
+    // Pictures are cut into squares of 256 pixels. For each, there is its layer,
+    // and its row and column there.
+    let piece = p / 256u;
+    let place = studio_params[picture.first + piece.y * ((picture.width + 255u) / 256u) + piece.x];
+    let corner = vec2u(place & 0xffu, (place >> 8u) & 0xffu) * 256u;
+    let color = textureLoad(studio_pictures, vec2i(corner + p % 256u), i32(place >> 16u), 0);
+    return vec4f(color.rgb * color.a, color.a);
 }
 
 // Two numbers from 0 to 1. They differ for each pixel, sample and `n`, and are

@@ -313,32 +313,39 @@ fn drawing_tools_work_through_the_node_api() {
     // The first peg gets a name. On the next drawing, the same one comes first.
     let press = |c: &Compiler, u: &Use, e: &Effect| c.pointer(u, e, &Pointer { action: Action::Press, ..at(3.0, 4.0, None) });
     let names = |art: &Art| art.pegs.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
-    assert_eq!(names(&apply(&mut t, 0, "core.stroke", "peg", &press).0), ["peg-1"]);
+    assert_eq!(names(&apply(&mut t, 0, "core.drawingPeg", "peg", &press).0), ["peg-1"]);
     t.act(|s| cmd::rename_peg(s, &layer, "peg-1", "hand"));
-    assert_eq!(names(&apply(&mut t, 0, "core.stroke", "peg", &press).0), ["hand", "peg-1"]);
-    assert_eq!(names(&apply(&mut t, 5, "core.stroke", "peg", &press).0), ["hand"]);
-    let (art, _) = apply(&mut t, 0, "core.stroke", "peg", &|c, u, e| {
+    assert_eq!(names(&apply(&mut t, 0, "core.drawingPeg", "peg", &press).0), ["hand", "peg-1"]);
+    assert_eq!(names(&apply(&mut t, 5, "core.drawingPeg", "peg", &press).0), ["hand"]);
+    let (art, _) = apply(&mut t, 0, "core.drawingPeg", "peg", &|c, u, e| {
         assert_eq!(c.overlay(u, e).handles.iter().map(|h| &*h.name).collect::<Vec<_>>(), ["hand", "peg-1"]);
         c.drag(u, e, &Drag { handle: 1, to: [50.0, 60.0], shift: false, ctrl: false })
     });
     assert_eq!(art.pegs[1].at, [50.0, 60.0]);
-    let (_, changes) = apply(&mut t, 0, "core.stroke", "peg", &|c, u, e| c.field(u, e, "name 1", &FieldInput::Text("elbow".into())));
+    let (_, changes) = apply(&mut t, 0, "core.drawingPeg", "peg", &|c, u, e| c.field(u, e, "name 1", &FieldInput::Text("elbow".into())));
     assert_eq!(changes.rename_peg, Some(("peg-1".into(), "elbow".into())));
     // Copying takes what the node holds, and each node only takes its own.
     let node = part(&t, "core.stroke");
     let copied = t.c.copy(&Use::new(t.e.scene()), &t.e.scene().effect_inside(&layer, &node, 0).unwrap()).unwrap();
     let (art, _) = apply(&mut t, 5, "core.stroke", "brush", &|c, u, e| c.paste(u, e, &copied));
+    assert_eq!((art.strokes.len(), names(&art)), (1, vec!["hand".to_string()]));
+    for (kind, tool) in [("core.fill", "fill"), ("core.drawingPeg", "peg")] {
+        assert!(apply(&mut t, 5, kind, tool, &|c, u, e| c.paste(u, e, &copied)).1.say.is_some());
+    }
+    let node = part(&t, "core.drawingPeg");
+    let copied = t.c.copy(&Use::new(t.e.scene()), &t.e.scene().effect_inside(&layer, &node, 0).unwrap()).unwrap();
+    let (art, _) = apply(&mut t, 5, "core.drawingPeg", "peg", &|c, u, e| c.paste(u, e, &copied));
     assert_eq!((art.strokes.len(), names(&art)), (1, vec!["hand".to_string(), "peg-1".into()]));
-    assert!(apply(&mut t, 5, "core.fill", "fill", &|c, u, e| c.paste(u, e, &copied)).1.say.is_some());
     let (art, _) = apply(&mut t, 5, "core.stroke", "brush", &|c, u, e| c.clear(u, e));
-    assert!(art.strokes.is_empty() && art.pegs.is_empty());
+    assert!(art.strokes.is_empty() && art.pegs.len() == 2);
+    let (art, _) = apply(&mut t, 5, "core.drawingPeg", "peg", &|c, u, e| c.clear(u, e));
+    assert!(art.pegs.is_empty());
 }
 
 #[test]
 fn a_pencil_uses_pressure_for_opacity_and_has_its_own_eraser() {
     let mut t = Test::new();
     let layer = t.drawings("a", &[(0, &[])]);
-    t.act(|s| cmd::add_part_to_layer(s, &layer, &Node::new("core.sketch")));
     let (node, _) = t.e.scene().nodes.iter().find(|(_, n)| n.kind == "core.sketch").map(|(id, n)| (id.clone(), n.clone())).unwrap();
     let values: Object = vec![("size".into(), float(6.0)), ("opacity".into(), float(50.0)), ("lightest".into(), float(0.0)), ("eraser".into(), float(20.0))];
     let run = |t: &mut Test, tool: &str, path: &[(f32, f32, Option<f32>)]| {
@@ -368,4 +375,99 @@ fn a_pencil_uses_pressure_for_opacity_and_has_its_own_eraser() {
     let end = art.sketches[0].points.last().unwrap();
     assert!((end.path.position[0] - 174.0).abs() < 0.5 && (end.width - 174.0 / 800.0).abs() < 0.02, "{end:?}");
     assert!(art.sketches.iter().all(|s| s.pencil == Some(12.0)));
+}
+
+#[test]
+fn a_drawing_peg_works_through_what_changes_its_drawing() {
+    let mut t = Test::new();
+    let layer = t.drawings("a", &[(0, &[("hand", [10.0, 0.0])]), (5, &[("hand", [20.0, 0.0])])]);
+    let slide = t.node("core.transform", &[("x", float(100.0))]);
+    t.act(|s| Ok(cmd::connect(s, &layer, &slide, "image")));
+    let scene = t.e.scene();
+    let peg = scene.nodes.iter().find(|(_, n)| n.kind == cmd::DRAWING_PEG).unwrap().0.clone();
+    // It has no picture itself, so it goes the way of the strokes.
+    let route = t.c.route_inside(scene, &layer, &peg, 0).unwrap();
+    near(t.c.to_picture(&route, [10.0, 0.0]).unwrap(), [110.0, 0.0]);
+    let shown = |frame| {
+        let effect = scene.effect_inside(&layer, &peg, frame).unwrap();
+        t.c.overlay(&Use::new(scene), &effect).handles[0].at
+    };
+    // The pegs change on the same frames as the strokes.
+    assert_eq!([0, 4, 5, 30].map(shown), [[10.0, 0.0], [10.0, 0.0], [20.0, 0.0], [20.0, 0.0]]);
+    // Reading the peg still works if the drawing has no such node.
+    t.act(|s| cmd::remove_part_from_layer(s, &layer, cmd::DRAWING_PEG));
+    let get = t.node("core.getPeg", &[("peg", cmd::peg_reference(&layer, "hand"))]);
+    assert_eq!(t.number(&get, "x", 5), 120.0);
+}
+
+#[test]
+fn a_path_is_drawn_closed_edited_and_travelled() {
+    let mut t = Test::new();
+    let ball = t.drawings("ball", &[]);
+    let mut follow = Node::new(cmd::FOLLOW_PEG);
+    follow.params = vec![("rest".into(), float(1.0))];
+    let peg = t.run(|s| cmd::follow_node(s, &ball, follow, "peg", Node::new("core.pathPeg"), "peg"));
+    let pen = |t: &mut Test, tool: Option<&str>, action: Action, at: [f32; 2], shift: bool| {
+        let scene = t.e.scene().clone();
+        let with = Use { tool, ..Use::new(&scene) };
+        let changes = t.c.pointer(&with, &scene.effect_at(&peg, 0).unwrap(), &Pointer { action, at, pressure: None, shift, ctrl: false });
+        t.act(|s| cmd::change_node(s, &peg, &changes.change, 0));
+        changes
+    };
+    let first = |t: &Test| t.c.first_tool(&Use::new(t.e.scene()), &t.e.scene().effect_at(&peg, 0).unwrap());
+    assert_eq!((first(&t), t.output(&peg, "peg", 0)), (Some("draw"), None));
+    near(t.shows(&ball, [3.0, 4.0], 0), [3.0, 4.0]);
+    for at in [[0.0, 0.0], [100.0, 0.0], [200.0, 0.0]] {
+        pen(&mut t, Some("draw"), Action::Press, at, false);
+        pen(&mut t, Some("draw"), Action::Release, at, false);
+    }
+    assert_eq!(pen(&mut t, Some("draw"), Action::Accept, [0.0; 2], false).tool, Some(None));
+    assert_eq!(first(&t), None);
+
+    // The progress is a setting like any other, with keyframes and curves.
+    t.act(|s| cmd::add_keys(s, &peg, &[("progress", 0.0)], 0));
+    t.act(|s| cmd::add_keys(s, &peg, &[("progress", 100.0)], 20));
+    t.act(|s| cmd::set_ease(s, &[(peg.clone(), 0)], None, Ease::Sharp));
+    near(t.shows(&ball, [3.0, 4.0], 0), [3.0, 4.0]);
+    near(t.shows(&ball, [3.0, 4.0], 5), [53.0, 4.0]);
+    near(t.shows(&ball, [3.0, 4.0], 40), [203.0, 4.0]);
+    t.act(|s| cmd::set_expression(s, &(peg.clone(), "progress".into(), 0), 0.0, "loop(10) * 100"));
+    near(t.shows(&ball, [3.0, 4.0], 15), [103.0, 4.0]);
+    assert_eq!(t.problems(15), [""; 0]);
+    t.act(|s| cmd::remove_keys(s, &[(peg.clone(), 0), (peg.clone(), 20)], None));
+
+    // Dragging the peg changes the progress, wherever its user shows.
+    let handles = |t: &Test| t.c.overlay(&Use::new(t.e.scene()), &t.e.scene().effect_at(&peg, 0).unwrap()).handles;
+    assert_eq!(handles(&t).last().unwrap().id, 0);
+    let to = |t: &Test, handle: usize, to: [f32; 2]| t.c.drag(&Use::new(t.e.scene()), &t.e.scene().effect_at(&peg, 0).unwrap(), &Drag { handle, to, shift: false, ctrl: false });
+    let Changes { change, .. } = to(&t, 0, [150.0, 30.0]);
+    assert_eq!(change.numbers, [("progress".to_string(), 75.0)]);
+    let slide = t.node("core.transform", &[("y", float(50.0))]);
+    let follower = t.e.scene().nodes.iter().find(|(_, n)| n.kind == cmd::FOLLOW_PEG).unwrap().0.clone();
+    t.act(|s| Ok(cmd::connect(s, &follower, &slide, "image")));
+    let route = t.c.route(t.e.scene(), &peg, 0).unwrap();
+    near(t.c.to_picture(&route, [0.0, 0.0]).unwrap(), [0.0, 50.0]);
+
+    // A click on the path adds a point that changes nothing. Points can move.
+    let points = |t: &Test| handles(t).iter().filter(|h| h.look == Look::Point).map(|h| h.at).collect::<Vec<_>>();
+    pen(&mut t, Some("points"), Action::Press, [50.0, 3.0], false);
+    assert_eq!(points(&t).len(), 4);
+    near(points(&t)[1], [50.0, 0.0]);
+    let moved = to(&t, 1 + 3, [50.0, 40.0]);
+    t.act(|s| cmd::change_node(s, &peg, &moved.change, 0));
+    near(points(&t)[1], [50.0, 40.0]);
+    pen(&mut t, Some("points"), Action::DoublePress, [50.0, 40.0], false);
+    pen(&mut t, Some("points"), Action::Press, [300.0, 0.0], false);
+    assert_eq!(points(&t).len(), 4);
+
+    // Clicking the first point closes a new path.
+    for at in [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]] {
+        pen(&mut t, Some("draw"), Action::Press, at, true);
+    }
+    let done = pen(&mut t, Some("draw"), Action::Press, [2.0, 2.0], false);
+    assert_eq!((done.tool, points(&t).len()), (Some(None), 4));
+    t.act(|s| cmd::set_values(s, &peg, &[("progress", 87.5)], None));
+    let Some(Data::Peg(at)) = t.output(&peg, "peg", 0) else { panic!() };
+    near(at.at, [0.0, 50.0]);
+    assert_eq!(at.angle.round(), -90.0);
 }

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
-use studio_model::Id;
+use studio_model::{Id, files};
 use studio_sound::Audio;
 
 /// The kinds of files that can be read.
@@ -45,13 +45,10 @@ impl Sounds {
             return;
         }
         let (send, receive) = mpsc::channel();
-        // Only files of the project, whatever the scene says.
-        let inside = Path::new(file).components().all(|c| matches!(c, std::path::Component::Normal(_)));
-        let path = self.dir.join(file);
-        if !inside {
-            self.files.insert(file.into(), State::Failed(format!("\"{file}\" isn't in the project folder")));
-            return;
-        }
+        let path = match files::resolve(&self.dir, file) {
+            Ok(path) => path,
+            Err(e) => return drop(self.files.insert(file.into(), State::Failed(e))),
+        };
         std::thread::spawn(move || {
             let _ = send.send(Audio::open(&path));
             done();
@@ -90,33 +87,21 @@ impl Sounds {
         self.files.values().filter_map(|s| if let State::Failed(e) = s { Some(e) } else { None })
     }
 
-    /// Copies a file into the project, to put on the timeline once it is read. A
-    /// file with the same content isn't copied again.
-    pub fn import(&mut self, from: &Path, layer: Option<Id>, frame: i32) -> Result<(), String> {
+    /// Copies a file into the project, or only refers to it, to put on the timeline
+    /// once it is read. A file with the same content isn't copied again.
+    pub fn import(&mut self, from: &Path, copy: bool, layer: Option<Id>, frame: i32) -> Result<(), String> {
         let title = from.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let kind = from.extension().unwrap_or_default().to_string_lossy().to_lowercase();
         if !KINDS.contains(&&*kind) {
             return Err(format!("\"{title}.{kind}\" isn't a sound file that can be read"));
         }
-        let bad = |e: std::io::Error| format!("\"{title}\" could not be copied into the project: {e}");
-        let content = std::fs::read(from).map_err(bad)?;
-        // Any system can have these names.
-        let plain: String = title.chars().map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' }).collect();
-        let plain = if plain.trim().is_empty() { "sound" } else { plain.trim() };
-        std::fs::create_dir_all(self.dir.join("sounds")).map_err(bad)?;
-        for n in 1.. {
-            let name = if n == 1 { format!("{plain}.{kind}") } else { format!("{plain} {n}.{kind}") };
-            let (file, path) = (format!("sounds/{name}"), self.dir.join("sounds").join(&name));
-            if !path.exists() {
-                std::fs::write(&path, &content).map_err(bad)?;
-                self.files.remove(&file);
-            } else if std::fs::read(&path).map_err(bad)? != content {
-                continue;
-            }
-            self.wishes.push(Wish { file, name: title, layer, frame });
-            return Ok(());
+        let file = if copy { files::copy_in(&self.dir, "sounds", from)? } else { files::reference(&self.dir, from)? };
+        // It may not have been there before.
+        if matches!(self.files.get(&file), Some(State::Failed(_))) {
+            self.files.remove(&file);
         }
-        unreachable!("there is always another number")
+        self.wishes.push(Wish { file, name: title, layer, frame });
+        Ok(())
     }
 
     /// The imported files that nobody has asked to be read, and the ones that are

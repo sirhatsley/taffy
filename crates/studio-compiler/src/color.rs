@@ -32,11 +32,17 @@ pub fn from_linear(n: f32) -> f32 {
 }
 
 /// A picture, with ordinary sRGB pixels that aren't multiplied by alpha.
-#[derive(Debug, PartialEq)]
+#[derive(PartialEq, Eq)]
 pub struct Image {
     pub name: String,
     pub size: [usize; 2],
     pub pixels: Vec<[u8; 4]>,
+}
+
+impl std::fmt::Debug for Image {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} ({} x {})", self.name, self.size[0], self.size[1])
+    }
 }
 
 impl Image {

@@ -137,7 +137,7 @@ impl NodeType for LipSync {
         }
     }
     fn done(&self, eval: &Eval, done: &Done) -> Changes {
-        let Done::Mouths { mouths, rate } = done;
+        let Done::Mouths { mouths, rate } = done else { return Changes::none() };
         let timings = frames(mouths, *rate, hold(eval));
         let source = source(eval).unwrap_or_default();
         Changes { label: Some("Lip-sync"), ..Changes::none().save(TIMING, saved(&timings)).save(READ, Value::text(source)) }

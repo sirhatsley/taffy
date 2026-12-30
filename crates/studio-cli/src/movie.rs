@@ -5,7 +5,8 @@ use std::path::Path;
 use std::sync::Arc;
 use studio_compiler::Images;
 use studio_export::{Format, Job, count, export, find_ffmpeg};
-use studio_model::store;
+use studio_media::Library;
+use studio_model::{files, store};
 use studio_render::Renderer;
 use studio_sound::Audio;
 
@@ -23,7 +24,7 @@ pub fn write(dir: &Path, to: &Path) -> Result<()> {
     let scenes = project.scenes.iter().map(|id| Ok(store::load_scene(dir, id)?.value)).collect::<Result<Vec<_>>>()?;
     let mut sounds = std::collections::BTreeMap::new();
     for sound in scenes.iter().flat_map(|s| s.layers.values()).flat_map(|l| &l.sounds) {
-        match Audio::open(&dir.join(&sound.file)) {
+        match files::resolve(dir, &sound.file).and_then(|path| Audio::open(&path)) {
             Ok(audio) => drop(sounds.insert(sound.file.clone(), Arc::new(audio))),
             Err(e) => eprintln!("{e}"),
         }
@@ -36,6 +37,7 @@ pub fn write(dir: &Path, to: &Path) -> Result<()> {
         frame_rate: project.frame_rate,
         color_models: project.color_models,
         images: Images::load(dir).all().clone(),
+        media: Some(Arc::new(Library::waiting(dir))),
         sounds,
         scale: 1.0,
         samples: 64,

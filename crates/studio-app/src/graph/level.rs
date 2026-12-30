@@ -13,6 +13,8 @@ pub const ROW: f32 = 22.0;
 /// The height of the part with the sockets, for one wire, and for each more.
 const SOCKETS: f32 = 26.0;
 const SLOT: f32 = 13.0;
+/// The height of an input of a composite, which has a row of its own.
+pub const INPUT: f32 = 21.0;
 const BOTTOM: f32 = 6.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -278,7 +280,7 @@ impl<'a> Level<'a> {
         };
         let wires: BTreeMap<_, _> = scene.wires.iter().filter(|(_, w)| w.is_image()).map(|(id, w)| ((&w.from, &w.to), (id, w.automatic))).collect();
         let (mut links, mut outside) = (vec![], vec![]);
-        let images = studio_compiler::inputs(scene).into_iter().flat_map(|(to, from)| from.into_iter().map(move |f| (to, f, None)));
+        let images = studio_model::order::inputs(scene).into_iter().flat_map(|(to, from)| from.into_iter().map(move |f| (to, f, None)));
         let values = scene.wires.iter().filter(|(_, w)| !w.is_image()).map(|(id, w)| (&w.to, &w.from, Some((id, w))));
         for (to, from, value) in images.chain(values) {
             {
@@ -392,7 +394,11 @@ impl<'a> Level<'a> {
         for item in &mut self.items {
             let rows = item.settings.as_ref().map_or(0, |s| s.list.len()) + usize::from(item.always.is_some());
             let image = item.takes_input || item.makes_image;
-            let sockets = if image { SOCKETS + item.links.len().saturating_sub(1) as f32 * SLOT } else { BOTTOM };
+            let sockets = match item.links.len() {
+                _ if !image => BOTTOM,
+                n if item.kind == Kind::Composite => SOCKETS + n as f32 * INPUT,
+                n => SOCKETS + n.saturating_sub(1) as f32 * SLOT,
+            };
             // Outputs, then inputs, then settings, each on a row.
             let mut down = HEADER + sockets;
             let own = item.inputs.iter().filter(|p| !p.label.is_empty()).count();
@@ -510,8 +516,23 @@ impl<'a> Level<'a> {
     /// Where a link ends, by its place among the links to that item.
     pub fn end(&self, item: usize, slot: usize) -> [f32; 2] {
         let i = &self.items[item];
-        let down = if i.collapsed { HEADER / 2.0 } else { HEADER + SOCKETS / 2.0 + slot as f32 * SLOT };
+        let down = match i.kind {
+            _ if i.collapsed => HEADER / 2.0,
+            Kind::Composite if !i.links.is_empty() => HEADER + SOCKETS + (slot as f32 + 0.5) * INPUT,
+            _ => HEADER + SOCKETS / 2.0 + slot as f32 * SLOT,
+        };
         [i.at[0], i.at[1] + down]
+    }
+    /// Which gap between the inputs of a composite a height is nearest to, where
+    /// 0 is in front of all of them. `None` outside the rows of the inputs.
+    pub fn gap(&self, item: usize, y: f32, anywhere: bool) -> Option<usize> {
+        let i = &self.items[item];
+        let count = i.links.len();
+        if i.kind != Kind::Composite || i.collapsed || count == 0 {
+            return None;
+        }
+        let row = (y - i.at[1] - HEADER - SOCKETS) / INPUT;
+        (anywhere || (-0.3..=count as f32 + 0.3).contains(&row)).then(|| (row.round().max(0.0) as usize).min(count))
     }
     pub fn ends(&self, link: usize) -> ([f32; 2], [f32; 2]) {
         let l = &self.links[link];
@@ -614,7 +635,7 @@ mod tests {
 
         let drawing = inside(e.scene(), &a, 30).unwrap().clone();
         assert_eq!(cmd::parent(e.scene(), &drawing), Some(body.clone()));
-        assert_eq!(look(e.scene(), &drawing).0, ["Output: Composite", "Composite: Stroke, Fill"]);
+        assert_eq!(look(e.scene(), &drawing).0, ["Output: Composite", "Composite: Stroke, Sketch, Fill"]);
         assert_eq!(inside(e.scene(), &body, 0), Some(&body));
 
         // Once something is placed, new things get a free place near it.

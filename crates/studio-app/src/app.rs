@@ -1,13 +1,17 @@
 use crate::brand;
 use crate::dock::Dock;
 use crate::controls::{Context, Controls, Keys, Out, Target, part_of, tool_button};
+use crate::functions::Functions;
 use crate::graph::{self, Graph};
+use crate::library::Library as NodeLibrary;
 use crate::menu::{self, Menu, Pick};
+use crate::panels::Panels;
 use crate::pen;
 use crate::picker::Picker;
 use crate::player::Player;
 use crate::prefs::Prefs;
 use crate::audio::Audio;
+use crate::imports::{self, Imports};
 use crate::render::Render;
 use crate::scenes::Scenes;
 use crate::sounds::{KINDS, Sounds};
@@ -16,12 +20,15 @@ use crate::timeline::{self, Action, Timeline};
 use crate::viewport::{Gpu, PenEvent, Source, Viewport};
 use crate::presets;
 use crate::theme;
+use crate::thumbs::Thumbs;
 use crate::window;
 use crate::workspace::Panel;
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use studio_compiler::{Action as ToolAction, Changes, Compiler, Images, Input, Onion, Registry, Resize, Role, Tool, icons};
+use studio_media::Library;
 use studio_model::commands::Holds;
 use studio_model::json::{self, Object, Value};
 use studio_model::{Color, Edit, Editor, Id, Node, Project, Record, Scene, Transaction, commands as cmd, store};
@@ -113,6 +120,9 @@ pub struct Open {
     pub render: Render,
     pub sounds: Sounds,
     pub speech: Listening,
+    pub imports: Imports,
+    /// The pictures and videos that nodes show.
+    pub library: Arc<Library>,
     audio: Audio,
     /// What the sounds that are heard were made from.
     heard: (u64, u64),
@@ -123,7 +133,17 @@ pub struct Open {
     viewport: Viewport,
     pub timeline: Timeline,
     pub graph: Graph,
+    pub functions: Functions,
+    pub nodes: NodeLibrary,
+    pub panels: Panels,
+    pub thumbs: Thumbs,
     pub controls: Controls,
+    /// Whether the graph and the timeline show.
+    pub showing: (bool, bool),
+    /// Whether the settings of nodes show in a panel, instead of over the picture.
+    docked: bool,
+    /// Whether something was opened in the graph, which then has to show.
+    pub wants_graph: bool,
     /// Changes whenever something visible does.
     version: u64,
     /// The layer that tools work on, or a group.
@@ -166,6 +186,13 @@ pub struct Open {
 }
 
 impl Open {
+    /// A new project with one empty drawing.
+    #[cfg(test)]
+    pub fn empty(dir: &Path) -> Open {
+        create(dir).unwrap();
+        Open::load(dir, 0).unwrap()
+    }
+
     fn load(dir: &Path, scene_index: usize) -> Result<Open, String> {
         let project = store::load_project(dir).map_err(|e| e.to_string())?;
         let id = project.value.scenes.get(scene_index).ok_or("This project has no scenes.")?;
@@ -184,6 +211,8 @@ impl Open {
             render: Render::default(),
             sounds: Sounds::new(dir),
             speech: Listening::default(),
+            imports: Imports::default(),
+            library: Arc::new(Library::new(dir)),
             audio: Audio::default(),
             heard: (u64::MAX, 0),
             scrubbed: 0,
@@ -195,7 +224,14 @@ impl Open {
             viewport: Viewport::new(),
             timeline: Timeline::new(),
             graph,
+            functions: Functions::default(),
+            nodes: NodeLibrary::default(),
+            panels: Panels::default(),
+            thumbs: Thumbs::default(),
             controls: Controls::default(),
+            showing: (true, true),
+            docked: false,
+            wants_graph: false,
             version: 0,
             selected: None,
             part: STROKE.into(),
@@ -221,6 +257,8 @@ impl Open {
             hint: None,
         };
         open.compiler.set_images(open.images.all().clone());
+        open.compiler.set_page(open.project.resolution, open.project.frame_rate);
+        open.compiler.set_media(open.library.clone());
         open.compiler.set_editing(BTreeMap::new());
         open.changed();
         Ok(open)
@@ -293,7 +331,33 @@ impl Open {
                 blocks.into_iter().flatten().any(|b| scene.blocks.get(b).is_some_and(|b| scene.drawing_of(&b.places).is_some()))
             };
             self.selected = crate::timeline::layers(scene).into_iter().find(drawn).cloned();
+            (self.part, self.node) = (self.first_part(), None);
         }
+    }
+
+    /// The node of a drawing to start with on the selected layer: its strokes if it
+    /// has any, or else the one in front.
+    fn first_part(&self) -> String {
+        let (scene, frame) = (self.editor.scene(), self.frame());
+        let Some(record) = self.selected.as_ref().and_then(|l| scene.layers.get(l)) else { return STROKE.into() };
+        let of = |nodes: Vec<&Node>| {
+            let drawn: Vec<&Node> = nodes.into_iter().filter(|n| n.drawing.is_some()).collect();
+            drawn.iter().find(|n| n.kind == STROKE).or(drawn.first()).map(|n| n.kind.clone())
+        };
+        let group = self.selected.as_ref().and_then(|l| graph::inside(scene, l, frame)).and_then(|g| scene.groups.get(g));
+        let found = match group {
+            Some(group) => of(group.nodes.iter().filter_map(|n| scene.nodes.get(n)).map(|n| &**n).collect()),
+            None => {
+                let preset = cmd::drawing_preset(scene, record.preset.as_ref());
+                of(preset.groups.get(&preset.root).into_iter().flat_map(|g| &g.nodes).filter_map(|n| preset.nodes.get(n)).collect())
+            }
+        };
+        found.unwrap_or(STROKE.into())
+    }
+
+    /// Shows files that were read or changed since.
+    pub fn look_again(&mut self) {
+        self.version += 1;
     }
 
     fn set_options(&mut self, options: BTreeMap<String, bool>) {
@@ -302,7 +366,7 @@ impl Open {
         self.version += 1;
     }
 
-    fn undo(&mut self, redo: bool) {
+    pub fn undo(&mut self, redo: bool) {
         let done = if redo { self.editor.redo() } else { self.editor.undo() };
         if done {
             self.changed();
@@ -327,7 +391,7 @@ impl Open {
     }
 
     /// A new cel within a block, or a new block where there is none.
-    fn new_drawing(&mut self) {
+    pub fn new_drawing(&mut self) {
         self.player.pause();
         let layer = match self.layer() {
             Ok(layer) => layer,
@@ -342,7 +406,7 @@ impl Open {
     }
 
     /// The selected layer, unless a group is selected.
-    fn layer(&self) -> Result<Id, String> {
+    pub fn layer(&self) -> Result<Id, String> {
         let layer = self.selected.as_ref().filter(|id| self.editor.scene().layers.contains_key(*id));
         layer.cloned().ok_or("Select a layer first".into())
     }
@@ -367,7 +431,7 @@ impl Open {
     }
 
     /// What the tools and the controls over the picture are for.
-    fn target(&self) -> Option<Target> {
+    pub fn target(&self) -> Option<Target> {
         if let Some(node) = self.effect_node() {
             return Some(node);
         }
@@ -477,7 +541,7 @@ impl Open {
     }
 
     /// Lets the tools and controls work with the scene, and does what comes of it.
-    fn with_controls<R>(&mut self, pixel: f32, point: f32, f: impl FnOnce(&mut Controls, &mut Picker, &Context, &mut Out) -> R) -> R {
+    pub fn with_controls<R>(&mut self, pixel: f32, point: f32, f: impl FnOnce(&mut Controls, &mut Picker, &Context, &mut Out) -> R) -> R {
         let (scene, target, kind) = (self.editor.scene().clone(), self.target(), self.kind());
         let part = self.drawing_part().map(|(layer, kind)| (layer.clone(), kind.to_string()));
         let empty = vec![];
@@ -510,6 +574,9 @@ impl Open {
         if let Some(text) = out.say {
             self.say(text);
         }
+        if out.new_drawing {
+            self.new_drawing();
+        }
         if let Some((target, job)) = out.job {
             self.start_job(target, job, self.frame());
         }
@@ -541,7 +608,7 @@ impl Open {
         let nodes = group.into_iter().flat_map(|g| &g.nodes).filter_map(|n| scene.nodes.get(n)).filter(|n| n.drawing.is_some());
         let mut kinds: Vec<String> = nodes.map(|n| n.kind.clone()).collect();
         if kinds.is_empty() && cmd::layer_holds(scene, &layer) != Some(Holds::Effects) {
-            kinds = timeline::BASIC.map(String::from).into_iter().chain(scene.layers[&layer].parts.clone()).collect();
+            kinds = cmd::new_parts(scene, &layer);
         }
         let found = kinds.into_iter().find_map(|k| Some((k.clone(), find(self, &k, 1)?)));
         let Some((kind, tool)) = found else {
@@ -558,9 +625,9 @@ impl Open {
     /// Adds a type of node to the drawings on a layer, and selects it.
     fn add_part(&mut self, layer: &Id, kind: &str) -> bool {
         let Some(node) = self.compiler.registry().get(kind, 1) else { return false };
-        let label = node.label().to_string();
+        let (label, shows) = (node.label().to_string(), node.role() != Role::Value);
         let node = crate::search::new_node(node, self.project.resolution, self.frame());
-        let change = cmd::add_part_to_layer(self.editor.scene(), layer, &node);
+        let change = cmd::add_part_to_layer(self.editor.scene(), layer, &node, shows);
         if !self.apply(change) {
             return false;
         }
@@ -571,7 +638,7 @@ impl Open {
     }
 
     /// Selects something from the menu over the picture.
-    fn pick(&mut self, pick: Pick) {
+    pub fn pick(&mut self, pick: Pick) {
         let frame = self.frame();
         match pick {
             Pick::Row(id) => {
@@ -651,6 +718,7 @@ impl Open {
                 }
             }
             menu::Command::Follow { kind, pegs } => self.follow(kind, pegs),
+            menu::Command::FollowPath => self.follow_path(),
             menu::Command::AddPart(kind) => {
                 if let Some(layer) = self.selected.clone() {
                     self.add_part(&layer, &kind);
@@ -677,14 +745,34 @@ impl Open {
         }
     }
 
+    /// The same for a path, which the user draws next.
+    fn follow_path(&mut self) {
+        let node = self.effect_node();
+        let Some(item) = node.as_ref().map(|n| n.id.clone()).or(self.selected.clone()) else { return };
+        let new = |kind: &str| self.compiler.registry().get(kind, 1).map(|k| crate::search::new_node(k, self.project.resolution, self.frame()));
+        let (Some(follower), Some(path)) = (new(cmd::FOLLOW_PEG), new("core.pathPeg")) else { return };
+        match cmd::follow_node(self.editor.scene(), &item, follower, "peg", path, "peg") {
+            Ok((change, id)) => {
+                if self.apply(Ok::<_, String>(change)) {
+                    self.select_node(id, node.and_then(|n| n.layer));
+                    self.moving = false;
+                    self.say("Draw the path. Then give Progress keyframes to make it travel");
+                }
+            }
+            Err(e) => self.say(e.to_string()),
+        }
+    }
+
     /// Reads color models that another program has changed.
     fn look_at_images(&mut self, now: f64) {
         if now - self.looked < LOOK {
             return;
         }
         self.looked = now;
+        self.library.refresh();
         if self.images.refresh(&self.dir) {
             self.compiler.set_images(self.images.all().clone());
+            self.thumbs.clear();
             self.version += 1;
         }
     }
@@ -764,9 +852,12 @@ impl App {
                 open.scrub = self.prefs.scrub;
                 open.speech.program = self.prefs.rhubarb.clone();
                 open.info = self.prefs.info;
+                open.nodes.favorites = self.prefs.favorites.clone();
                 open.set_options(self.prefs.options.clone());
                 let title = format!("{} - {} - {}", open.editor.scene().info.name, open.project.name, brand::NAME);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+                let wake = ctx.clone();
+                open.library.on_news(move || wake.request_repaint());
                 self.prefs.recent.retain(|p| p != dir);
                 self.prefs.recent.insert(0, dir.into());
                 self.prefs.recent.truncate(6);
@@ -848,12 +939,14 @@ impl App {
                     self.save();
                 }
                 ui.separator();
-                if ui.add_enabled(self.open.is_some(), egui::Button::new("Import sound...")).clicked()
-                    && let Some(open) = &mut self.open
-                {
-                    let layer = open.layer().ok();
-                    open.choose_sounds(layer, open.frame());
-                }
+                ui.add_enabled_ui(self.open.is_some(), |ui| {
+                    ui.menu_button("Import", |ui| {
+                        let Some(open) = &mut self.open else { return };
+                        if let Some(what) = imports::menu(ui, &mut open.imports.refer) {
+                            open.import(what, open.layer().ok(), open.frame());
+                        }
+                    });
+                });
                 let render = egui::Button::new("Render...").shortcut_text(shortcut(ui, &RENDER));
                 if ui.add_enabled(self.open.is_some(), render).clicked()
                     && let Some(open) = &mut self.open
@@ -884,8 +977,8 @@ impl App {
                     open.timeline.fit();
                 }
                 ui.separator();
-                if ui.button("Node presets...").on_hover_text("Groups of nodes to start from, such as what new drawings are made of").clicked() {
-                    open.presets.show = true;
+                if ui.button("Node groups and presets").on_hover_text("Groups of nodes to start from, such as what new drawings are made of").clicked() {
+                    self.dock.open(self.prefs.workspaces.layout(), Panel::Groups);
                 }
                 ui.separator();
                 ui.checkbox(&mut open.info, "Name of the drawing").on_hover_text("Show the selected node and the drawing on this frame over the picture");
@@ -1064,6 +1157,9 @@ impl eframe::App for App {
             (self.prefs.timeline, self.prefs.onion, self.prefs.options) = (open.timeline.shows, open.timeline.onion.clone(), open.options.clone());
             self.prefs.scrub = open.scrub;
             self.prefs.info = open.info;
+            if self.prefs.favorites != open.nodes.favorites {
+                self.prefs.favorites = open.nodes.favorites.clone();
+            }
             if open.speech.program.is_some() {
                 self.prefs.rhubarb = open.speech.program.clone();
             }
@@ -1087,11 +1183,14 @@ impl eframe::App for App {
         open.space(ui, now, asking);
         open.player.update(now);
         open.look_at_images(now);
+        open.look_at_media(ui);
         open.hear(ui, now);
         egui::Panel::bottom("status").frame(theme::bar().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(12, 3))).show(ui, |ui| open.status(ui, &self.gpu, now));
         let editing = open.presets.is_open();
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let layout = self.prefs.workspaces.layout();
+            open.showing = (layout.shows(Panel::Graph), layout.shows(Panel::Timeline));
+            open.docked = layout.shows(Panel::Properties);
             self.dock.show(ui, layout, &mut |ui, panel| match panel {
                 Panel::Picture => open.view(ui, &mut self.gpu, now),
                 Panel::Tools => open.tools(ui),
@@ -1099,20 +1198,40 @@ impl eframe::App for App {
                 Panel::Timeline => open.timeline(ui),
                 Panel::Graph => open.graph(ui),
                 Panel::Color => open.color(ui),
+                Panel::Functions => open.function_editor(ui),
+                Panel::Library => {
+                    if let Some(item) = open.nodes.ui(ui, open.compiler.registry()) {
+                        open.want(item);
+                    }
+                }
+                Panel::Groups => open.groups_panel(ui),
+                Panel::Properties => open.properties(ui),
+                Panel::Exposure => open.x_sheet(ui),
+                Panel::Drawings => open.drawings(ui),
+                Panel::Notes => open.notes(ui),
+                Panel::History => open.history(ui),
             });
             if !layout.shows(Panel::Graph) {
                 open.graph.hide();
             }
+            if !layout.shows(Panel::Functions) {
+                open.functions.hide();
+            }
+            // For something from the library that no panel has taken.
+            if ui.input(|i| i.pointer.any_released()) {
+                egui::DragAndDrop::clear_payload(ui.ctx());
+            }
         });
         open.preset_windows(ui);
         // A preset is changed in the graph.
-        if open.presets.is_open() && !editing {
+        if open.presets.is_open() && !editing || std::mem::take(&mut open.wants_graph) {
             self.dock.open(self.prefs.workspaces.layout(), Panel::Graph);
         }
         open.scene_windows(ui);
         open.render_window(ui);
         open.speech_window(ui);
         open.picker.tidy();
+        open.thumbs.tidy();
         open.add_images();
         if let Some(wait) = open.player.next_change(ui.input(|i| i.time)) {
             ui.request_repaint_after(wait);
@@ -1131,7 +1250,7 @@ impl Open {
     /// They come one after the other, since a layer has one sound at a time.
     pub fn import_sounds(&mut self, files: &[PathBuf], layer: Option<Id>, frame: i32) {
         for file in files {
-            if let Err(e) = self.sounds.import(file, layer.clone(), frame) {
+            if let Err(e) = self.sounds.import(file, !self.imports.refer, layer.clone(), frame) {
                 self.say(e);
             }
         }
@@ -1143,8 +1262,7 @@ impl Open {
     fn hear(&mut self, ui: &Ui, now: f64) {
         let dropped = ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect::<Vec<_>>());
         if !dropped.is_empty() {
-            let layer = self.layer().ok();
-            self.import_sounds(&dropped, layer, self.frame());
+            self.import_dropped(dropped);
         }
         let scene = self.editor.scene().clone();
         let files = scene.layers.values().flat_map(|l| &l.sounds).map(|s| s.file.clone()).chain(self.sounds.wanted());
@@ -1251,8 +1369,8 @@ impl Open {
         if pressed(Key::I) {
             self.insert_keys();
         }
-        // These mean something else in the graph.
-        if self.graph.has_keys() {
+        // These mean something else in the graph and the Function Editor.
+        if self.graph.has_keys() || self.functions.has_keys() {
             return;
         }
         if pressed(Key::Home) {
@@ -1342,6 +1460,10 @@ impl Open {
                 });
                 self.moving &= !picked;
                 self.tool_values.insert(id.clone(), values);
+                if self.compiler.registry().get(id, *version).is_some_and(|k| k.imports()) {
+                    theme::divider(ui);
+                    imports::refer(ui, &mut self.imports.refer);
+                }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.pressure(ui));
         });
@@ -1412,6 +1534,7 @@ impl Open {
             page: self.project.resolution,
             sounds: &self.sounds,
             rate: self.project.frame_rate,
+            refers: self.imports.refer,
         };
         for action in self.timeline.ui(ui, look, &mut self.player) {
             match action {
@@ -1430,7 +1553,7 @@ impl Open {
                 Action::Part { layer, kind, add: false } => {
                     let change = cmd::remove_part_from_layer(self.editor.scene(), &layer, &kind);
                     if self.apply(change) && self.part == kind {
-                        self.part = STROKE.into();
+                        self.part = self.first_part();
                     }
                 }
                 Action::Inside { layer, node } => {
@@ -1442,26 +1565,25 @@ impl Open {
                     }
                 }
                 Action::NewLayer { above } => self.new_layer(above),
-                Action::ImportSound { layer, frame } => self.choose_sounds(layer, frame),
+                Action::Import { what, layer, frame } => self.import(what, layer, frame),
+                Action::Refer(on) => self.imports.refer = on,
                 Action::Say(text) => self.say(text),
             }
         }
     }
 
     /// The same for a click on a row, which starts with the strokes of a drawing.
-    fn select_row(&mut self, id: Id) {
+    pub fn select_row(&mut self, id: Id) {
         self.select(id);
-        (self.part, self.node) = (STROKE.into(), None);
+        (self.part, self.node) = (self.first_part(), None);
     }
 
     /// Selects a layer or group, if it exists. An added one won't if adding it failed.
     fn select(&mut self, id: Id) {
         let scene = self.editor.scene();
-        if scene.layers.contains_key(&id) || scene.groups.contains_key(&id) {
-            if self.selected.as_ref() != Some(&id) {
-                (self.part, self.node) = (STROKE.into(), None);
-            }
+        if (scene.layers.contains_key(&id) || scene.groups.contains_key(&id)) && self.selected.as_ref() != Some(&id) {
             self.selected = Some(id);
+            (self.part, self.node) = (self.first_part(), None);
         }
     }
 
@@ -1668,9 +1790,9 @@ impl Open {
                 ui.ctx().request_repaint();
             }
         });
-        let view = self.viewport.rect();
+        let (view, docked) = (self.viewport.rect(), self.docked);
         self.with_controls(pixel, point, |controls, picker, cx, out| {
-            let Some(target) = cx.target else { return };
+            let Some(target) = cx.target.filter(|_| !docked) else { return };
             let Some(effect) = target.effect(cx.scene, cx.frame) else { return };
             let title = cx.scene.layers.get(cx.scene.layer_of(&target.id).unwrap_or(&target.id)).map_or(String::new(), |l| l.name.clone());
             controls.panel(ui, picker, view, cx, &effect, &title, out);
@@ -1821,6 +1943,8 @@ impl Open {
                 let line = first.lines().next().unwrap_or_default();
                 let more = if problems.len() > 1 { format!(" (and {} more)", problems.len() - 1) } else { String::new() };
                 ui.colored_label(color, format!("{line}{more}")).on_hover_text(problems.join("\n"));
+            } else if self.imports.busy() {
+                imports::status(ui);
             } else if self.sounds.reading() {
                 ui.weak("Reading sounds...");
             } else {
@@ -1957,7 +2081,7 @@ mod tests {
         let (dir, mut open) = fresh();
         let path = [([10.0, 10.0], Some(0.5)), ([90.0, 10.0], Some(1.0)), ([200.0, 10.0], Some(0.5))];
         assert!(open.tool_key('S'));
-        assert_eq!(parts(&open), ["core.stroke", "core.sketch", "core.fill", "core.composite"]);
+        assert_eq!(parts(&open), ["core.stroke", "core.sketch", "core.fill", "core.drawingPeg", "core.composite"]);
         draw(&mut open, "core.sketch", "pencil", &path, false);
         let art = |open: &Open| current_cel(open).unwrap().art.clone().unwrap();
         assert_eq!((art(&open).sketches.len(), art(&open).strokes.len()), (1, 0));
@@ -1965,7 +2089,7 @@ mod tests {
         open.auto_create = true;
         open.player.seek(9);
         draw(&mut open, "core.sketch", "pencil", &path, false);
-        assert_eq!((art(&open).sketches.len(), parts(&open).len()), (1, 4));
+        assert_eq!((art(&open).sketches.len(), parts(&open).len()), (1, 5));
         assert_eq!(open.editor.scene().cels.len(), 2);
         // Nothing changes while they are hidden, which is explained.
         open.hint = None;
@@ -2017,6 +2141,149 @@ mod tests {
         again.delete_scene();
         assert!(again.hint.is_some() && names(&again) == ["Chase"] && again.scene_index == 0);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Writes a small gray picture.
+    fn picture(path: &Path, shade: u8) {
+        let mut encoder = png::Encoder::new(std::fs::File::create(path).unwrap(), 8, 6);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.write_header().unwrap().write_image_data(&[shade; 48]).unwrap();
+    }
+    fn wait(open: &mut Open, screen: &mut Screen) {
+        while open.imports.busy() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            screen.redraw(open, vec![]);
+        }
+    }
+
+    #[test]
+    fn pictures_are_loaded_on_different_frames() {
+        use crate::imports::To;
+        use studio_compiler::MediaKind;
+        let (dir, mut open) = fresh();
+        let art = dir.with_extension("art");
+        std::fs::create_dir(&art).unwrap();
+        let files: Vec<PathBuf> = (1..=4).map(|i| art.join(format!("tree {i}.png"))).collect();
+        files.iter().enumerate().for_each(|(i, f)| picture(f, i as u8 * 50));
+        let mut screen = Screen { ctx: egui::Context::default(), time: 0.0 };
+        let shown = |open: &Open| -> Vec<String> {
+            let layer = open.selected.clone().unwrap();
+            let scene = open.editor.scene();
+            let one = |f| scene.cel_at(&layer, f).and_then(|c| scene.cels[c].art.as_ref()?.picture.clone()).unwrap_or_default();
+            [0, 4, 5, 6, 47].map(one).to_vec()
+        };
+        // One picture gets a layer in front, and stays until the end.
+        let first = open.selected.clone();
+        open.import_media(MediaKind::Picture, vec![files[0].clone()], To::Timeline { layer: first.clone(), frame: 0 });
+        wait(&mut open, &mut screen);
+        assert_eq!(open.hint, None);
+        assert!(open.selected != first && open.kind().unwrap().0 == cmd::BITMAP);
+        assert_eq!(shown(&open), ["media/tree 1.png"; 5]);
+        assert!(dir.join("media/tree 1.png").is_file());
+        // On another frame, its button asks for files, which go on that one and the next.
+        open.player.seek(5);
+        screen.redraw(&mut open, vec![]);
+        let target = open.target().unwrap();
+        open.imports.refer = true;
+        open.import_media(MediaKind::Picture, files[1..3].to_vec(), To::Node { target: target.clone(), frame: 5, id: "load".into() });
+        wait(&mut open, &mut screen);
+        let outside = |i: usize| studio_model::files::reference(&dir, &files[i]).unwrap();
+        assert_eq!(shown(&open), ["media/tree 1.png".into(), "media/tree 1.png".into(), outside(1), outside(2), outside(2)]);
+        assert!(!dir.join("media/tree 2.png").exists());
+        // Copying it later only changes where it is.
+        let job = open.with_controls(1.0, 1.0, |_, _, cx, _| {
+            let with = studio_compiler::Use::new(cx.scene);
+            let effect = target.effect(cx.scene, 5).unwrap();
+            assert_eq!(cx.compiler.fields(&with, &effect).iter().map(|f| &*f.id).collect::<Vec<_>>(), ["load", "replace", "file", "keep"]);
+            cx.compiler.field(&with, &effect, "keep", &studio_compiler::FieldInput::Pressed).job.unwrap()
+        });
+        open.start_job(target, job, 5);
+        wait(&mut open, &mut screen);
+        assert_eq!(shown(&open)[1..4], ["media/tree 1.png".to_string(), "media/tree 2.png".into(), outside(2)]);
+        // Each of these is one step.
+        open.undo(false);
+        open.undo(false);
+        assert_eq!(shown(&open), ["media/tree 1.png"; 5]);
+        open.undo(true);
+        open.undo(true);
+        // Drawing over it adds strokes in front, on the same drawing.
+        assert!(open.tool_key('B'));
+        open.player.seek(0);
+        draw(&mut open, STROKE, "brush", &[([10.0, 10.0], None), ([90.0, 10.0], None)], false);
+        assert_eq!(parts(&open), [STROKE, cmd::BITMAP, cmd::COMPOSITE], "{:?}", open.hint);
+        let art_now = current_cel(&open).unwrap().art.clone().unwrap();
+        assert!(art_now.strokes.len() == 1 && art_now.picture.is_some());
+        open.save().unwrap();
+        assert_eq!(Open::load(&dir, 0).unwrap().editor.scene(), open.editor.scene());
+
+        // A file that isn't there is only reported.
+        std::fs::remove_file(dir.join("media/tree 1.png")).unwrap();
+        let mut again = Open::load(&dir, 0).unwrap();
+        let mut problems = vec![];
+        while problems.is_empty() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            problems = again.compiler.compile(again.editor.scene(), &BTreeMap::new(), 0).problems;
+        }
+        assert!(problems.len() == 1 && problems[0].message.contains("was not found"), "{problems:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&art).unwrap();
+    }
+
+    #[test]
+    fn a_sequence_gets_a_block_as_long_as_it_is() {
+        use crate::imports::To;
+        use studio_compiler::MediaKind;
+        let (dir, mut open) = fresh();
+        let art = dir.with_extension("art");
+        std::fs::create_dir(&art).unwrap();
+        (1..=7).for_each(|i| picture(&art.join(format!("run_{i:02}.png")), i * 10));
+        let mut screen = Screen { ctx: egui::Context::default(), time: 0.0 };
+        open.import_media(MediaKind::Series, vec![art.join("run_03.png")], To::Timeline { layer: None, frame: 10 });
+        wait(&mut open, &mut screen);
+        assert_eq!(open.hint, None);
+        let layer = open.selected.clone().unwrap();
+        let block = |open: &Open| open.editor.scene().blocks[&open.editor.scene().layers[&layer].blocks[0]].clone();
+        assert_eq!((block(&open).start, block(&open).end(), open.editor.scene().layers[&layer].name.as_str()), (10, 17, "run"));
+        assert_eq!(std::fs::read_dir(dir.join("media/run")).unwrap().count(), 7);
+        // Trimming the start leaves the pictures on their frames.
+        let id = open.editor.scene().layers[&layer].blocks[0].clone();
+        let trim = cmd::trim_start(open.editor.scene(), &id, 13);
+        open.apply(trim);
+        assert_eq!(block(&open).from, 3);
+        let shade = |open: &mut Open, frame| {
+            // The library reads it in the background.
+            for _ in 0..400 {
+                let compiled = open.compiler.compile(open.editor.scene(), &BTreeMap::new(), frame);
+                assert_eq!(compiled.problems, []);
+                if let Some((_, image)) = compiled.pictures.first() {
+                    return Some(image.pixels[0][0]);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            None
+        };
+        // The nearest one may show first.
+        let settled = |open: &mut Open, frame, wanted| (0..400).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            shade(open, frame) == Some(wanted)
+        });
+        assert!(settled(&mut open, 13, 40) && settled(&mut open, 16, 70));
+        // The offset is a field, and belongs to the block.
+        open.player.seek(14);
+        let target = open.target().unwrap();
+        let changes = open.with_controls(1.0, 1.0, |_, _, cx, _| {
+            cx.compiler.field(&studio_compiler::Use::new(cx.scene), &target.effect(cx.scene, 14).unwrap(), "from", &studio_compiler::FieldInput::Number(0.0))
+        });
+        let change = crate::controls::changes_of(open.editor.scene(), &target, 14, changes);
+        assert!(open.apply(change));
+        assert!(settled(&mut open, 13, 10));
+        // Something that can't be used changes nothing.
+        let before = open.editor.scene().clone();
+        open.import_media(MediaKind::Series, vec![dir.join("scenes")], To::Timeline { layer: None, frame: 0 });
+        wait(&mut open, &mut screen);
+        assert!(open.hint.is_some() && open.editor.scene().is_same(&before));
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&art).unwrap();
     }
 
     /// This needs a graphics driver.
@@ -2137,6 +2404,7 @@ mod tests {
             let mut output = self.ctx.run_ui(input, |ui| {
                 open.keys(ui, time);
                 open.space(ui, time, false);
+                open.look_at_media(ui);
                 open.hear(ui, time);
                 egui::CentralPanel::no_frame().show(ui, |ui| open.view(ui, &mut Err("no graphics card".into()), time));
             });
@@ -2344,14 +2612,14 @@ mod tests {
             screen.key(open, key);
             (open.kind().unwrap().0, open.controls.tool().unwrap().name)
         };
-        let (stroke, fill) = (|tool| (STROKE.to_string(), tool), |tool| (FILL.to_string(), tool));
+        let (stroke, fill, peg) = (|tool| (STROKE.to_string(), tool), |tool| (FILL.to_string(), tool), (cmd::DRAWING_PEG.to_string(), "peg"));
         assert_eq!(press(&mut open, Key::B), stroke("brush"));
         for _ in 0..2 {
             assert_eq!(press(&mut open, Key::E), stroke("eraser"));
             assert_eq!(press(&mut open, Key::E), stroke("brush"));
         }
         // Other letters only pick their tool.
-        assert_eq!([press(&mut open, Key::B), press(&mut open, Key::P), press(&mut open, Key::E), press(&mut open, Key::E)], ["brush", "peg", "eraser", "peg"].map(stroke));
+        assert_eq!([press(&mut open, Key::B), press(&mut open, Key::P), press(&mut open, Key::E), press(&mut open, Key::E)], [stroke("brush"), peg.clone(), stroke("eraser"), peg]);
         // It also goes back to another node.
         assert_eq!([press(&mut open, Key::L), press(&mut open, Key::E), press(&mut open, Key::E)], [fill("line"), stroke("eraser"), fill("line")]);
         // But not to another layer.
@@ -2444,7 +2712,7 @@ mod tests {
     fn a_layer_can_be_attached_to_a_peg_from_the_menu() {
         let (dir, mut open) = fresh();
         let arm = open.selected.clone().unwrap();
-        draw(&mut open, STROKE, "peg", &[([100.0, 100.0], Some(0.5)), ([120.0, 90.0], Some(0.5))], false);
+        draw(&mut open, cmd::DRAWING_PEG, "peg", &[([100.0, 100.0], Some(0.5)), ([120.0, 90.0], Some(0.5))], false);
         let pegs = |open: &Open| current_cel(open).unwrap().art.as_ref().unwrap().pegs.clone();
         assert_eq!((pegs(&open).len(), pegs(&open)[0].at), (1, [120.0, 90.0]));
         // Pressing on it takes it along instead of making another one.
@@ -2461,7 +2729,7 @@ mod tests {
         let node = open.target().unwrap();
         assert_eq!(node.effect(open.editor.scene(), 0).unwrap().node.kind, cmd::FOLLOW_PEG);
         open.pick(Pick::Row(arm));
-        draw(&mut open, STROKE, "peg", &[([120.0, 90.0], None)], false);
+        draw(&mut open, cmd::DRAWING_PEG, "peg", &[([120.0, 90.0], None)], false);
         // Without the handles that the window finds, that is a second peg.
         assert_eq!(pegs(&open).len(), 2);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2503,10 +2771,10 @@ mod tests {
         open.auto_create = true;
         open.player.seek(9);
         draw(&mut open, STROKE, "brush", &LINE, false);
-        assert_eq!(parts(&open).len(), 4);
+        assert_eq!(parts(&open).len(), 6);
         open.new_layer(open.selected.clone());
         open.new_drawing();
-        assert_eq!(parts(&open).len(), 3);
+        assert_eq!(parts(&open).len(), 5);
         // Changing the usual drawing. It is there after opening the project again.
         let id = Preset::drawing_id();
         open.change_preset(&id);
@@ -2518,7 +2786,7 @@ mod tests {
         let mut again = Open::load(&dir, 0).unwrap();
         again.new_layer(again.selected.clone());
         again.new_drawing();
-        assert_eq!(parts(&again).len(), 4);
+        assert_eq!(parts(&again).len(), 6);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

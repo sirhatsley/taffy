@@ -4,7 +4,7 @@ use crate::brand::NAME;
 use crate::onion;
 use crate::timeline::Shows;
 use crate::workspace::{Panel, Workspaces};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use studio_model::json::{self, Fields, Object, Value};
 
@@ -27,13 +27,15 @@ pub struct Prefs {
     /// What the timeline shows.
     pub timeline: Shows,
     pub onion: onion::Settings,
+    /// Types of nodes that come first in the Node Library.
+    pub favorites: BTreeSet<String>,
     /// What the user shows and hides, by the names of nodes' view options.
     pub options: BTreeMap<String, bool>,
 }
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { workspaces: Workspaces::default(), organize: false, hide_inactive: false, scrub: true, info: true, recent: vec![], rhubarb: None, timeline: Shows::default(), onion: onion::Settings::default(), options: BTreeMap::new() }
+        Prefs { workspaces: Workspaces::default(), organize: false, hide_inactive: false, scrub: true, info: true, recent: vec![], rhubarb: None, timeline: Shows::default(), onion: onion::Settings::default(), favorites: BTreeSet::new(), options: BTreeMap::new() }
     }
 }
 
@@ -87,6 +89,7 @@ impl Prefs {
             rhubarb: f.read_or("rhubarb", None, |v| v.as_str().map(|p| Some(p.into())))?,
             timeline: f.read_or("timeline", old.timeline, read_shows)?,
             onion: f.read_or("onionSkin", old.onion, read_onion)?,
+            favorites: f.read_or("favoriteNodes", BTreeSet::new(), |v| Ok(json::list(&v, |p| p.as_str().map(String::from))?.into_iter().collect()))?,
             options: f.read_or("show", old.options, |v| Fields::new(v)?.rest().into_iter().map(|(name, on)| Ok((name, on.as_bool()?))).collect())?,
         })
     }
@@ -108,6 +111,7 @@ impl Prefs {
         onion.push(("before".into(), numbers(&o.before.map(i32::from))));
         onion.push(("after".into(), numbers(&o.after.map(i32::from))));
         all.push(("onionSkin".into(), Value::Object(onion)));
+        all.push(("favoriteNodes".into(), Value::Array(self.favorites.iter().map(Value::text).collect())));
         all.push(("show".into(), Value::Object(self.options.iter().map(|(name, on)| (name.clone(), Value::Bool(*on))).collect())));
         json::write(&Value::Object(all))
     }
@@ -161,7 +165,7 @@ mod tests {
         assert_eq!(Prefs::read("{ \"showGraph\": false }").unwrap().workspaces, workspaces);
         assert_eq!(Prefs::read("{ \"workspaces\": 3 }"), Ok(Prefs::default()));
         workspaces.add("Mine");
-        let prefs = Prefs { workspaces, organize: true, hide_inactive: true, scrub: false, info: false, recent: vec!["/a/b".into()], rhubarb: Some("/r/rhubarb".into()), timeline, onion, options };
+        let prefs = Prefs { workspaces, organize: true, hide_inactive: true, scrub: false, info: false, recent: vec!["/a/b".into()], rhubarb: Some("/r/rhubarb".into()), timeline, onion, favorites: ["core.blur".to_string()].into(), options };
         assert_eq!(Prefs::read(&prefs.write()), Ok(prefs));
         assert_eq!(Prefs::read("{ \"organizeGraph\": true }"), Ok(Prefs { organize: true, ..Prefs::default() }));
         assert!(Prefs::read("nonsense").is_err());

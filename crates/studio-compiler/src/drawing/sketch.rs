@@ -149,12 +149,12 @@ impl Sketching {
         // The pressure is fitted as if it was a width, so that a step in opacity
         // too small to be seen doesn't need a point of its own.
         let full = 100.0 * tolerance;
-        let brush = Brush { size: full / eval.scale, lightest: eval.tool_number("lightest", 5.0) / 100.0 };
+        let brush = Brush::plain(full / eval.scale, eval.tool_number("lightest", 5.0) / 100.0);
         let mut points = shape(&self.points, &brush, eval.scale, tolerance);
         let opacity = eval.tool_number("opacity", 80.0) / 100.0;
         points.iter_mut().for_each(|p| p.width = (p.width / full * opacity).clamp(0.0, 1.0));
         let pencil = Some(eval.tool_number("size", 5.0) * eval.scale);
-        Line2d { id: self.id.clone(), color: eval.tool_color("color", BLUE), points, pencil, extra: vec![] }
+        Line2d { id: self.id.clone(), color: eval.tool_color("color", BLUE), points, pencil, brush: vec![], extra: vec![] }
     }
 }
 

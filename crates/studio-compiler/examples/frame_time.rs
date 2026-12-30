@@ -20,7 +20,7 @@ fn main() {
         };
         let color = Color::Fixed { space: "linear-srgb".into(), rgba: [0.0, 0.0, 0.0, 1.0] };
         c.art.as_mut().unwrap().strokes = (0..300)
-            .map(|s| Stroke { id: Id::new("s"), color: color.clone(), points: (0..12).map(|i| point(s, i)).collect(), pencil: None, extra: vec![] })
+            .map(|s| Stroke { id: Id::new("s"), color: color.clone(), points: (0..12).map(|i| point(s, i)).collect(), pencil: None, brush: vec![], extra: vec![] })
             .collect();
         e.apply(Transaction::new("art", vec![Edit::Cel(cel, Some(c.into()))])).unwrap();
     }

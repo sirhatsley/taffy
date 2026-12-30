@@ -123,7 +123,13 @@ fn cut(stroke: &Stroke, from: f32, to: f32, tip: f32, taper: f32) -> Option<Stro
         }
         start = end;
     }
-    (points.len() > 1).then(|| Stroke { points, ..stroke.clone() })
+    if points.len() < 2 {
+        return None;
+    }
+    // What a brush leaves along the line stays in its place while the line grows.
+    let gone = if from > 0.0 && !stroke.brush.is_empty() { cut(stroke, 0.0, from, 0.0, 0.0) } else { None };
+    let brush = gone.map_or_else(|| stroke.brush.clone(), |gone| crate::ink::after(stroke, &gone.points));
+    Some(Stroke { points, brush, ..stroke.clone() })
 }
 
 /// The part of all strokes between `start` and `end`, which go from 0 to 1.
@@ -219,7 +225,7 @@ mod tests {
         let third = length / 3.0;
         let point = |x: f32, width| StrokePoint { path: PathPoint { position: [x, y], handle_in: [-third, 0.0], handle_out: [third, 0.0] }, width };
         let color = Color::Fixed { space: "linear-srgb".into(), rgba: [0.0, 0.0, 0.0, 1.0] };
-        Stroke { id: Id::new("s"), color, points: vec![point(0.0, 10.0), point(length, 20.0)], pencil: None, extra: vec![] }
+        Stroke { id: Id::new("s"), color, points: vec![point(0.0, 10.0), point(length, 20.0)], pencil: None, brush: vec![], extra: vec![] }
     }
     fn ends(strokes: &[Stroke]) -> Vec<[f32; 3]> {
         let round = |n: f32| (n * 10.0).round() / 10.0;

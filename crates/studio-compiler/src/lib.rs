@@ -20,6 +20,7 @@ mod media;
 mod pictures;
 mod grid;
 pub mod icons;
+pub mod ink;
 pub mod kernel;
 pub mod node;
 mod path;
@@ -28,6 +29,7 @@ pub mod pickers;
 pub mod shape;
 mod shader;
 mod tiles;
+pub mod tips;
 mod values;
 
 pub use area::Area;
@@ -37,6 +39,6 @@ pub use geometry::Geometry;
 pub use media::{Clip, Found, Media, MediaFile, MediaIs, MediaKind, Picture, Saved, Want, not_found};
 pub use node::{
     Done, Job,
-    Action, Changes, Control, Data, Drag, Eval, Field, FieldInput, FieldKind, Gesture, GpuType, GpuValue, Handle, Icon, Input,
-    Line, Look, MapResult, NodeType, Overlay, PegValue, Pointer, Preview, Registry, Resize, Role, Setting, Socket, Style, Tool, ValueType, ViewOption,
+    Action, Changes, Control, Data, Drag, Eval, Field, FieldInput, FieldKind, Gesture, Given, GpuType, GpuValue, Handle, Icon, Input,
+    Line, Look, MapResult, NodeType, Overlay, PegValue, Pointer, Preset, Preview, Registry, Resize, Role, Section, Setting, Socket, Style, Tool, ValueType, ViewOption,
 };

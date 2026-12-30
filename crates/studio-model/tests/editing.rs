@@ -7,7 +7,7 @@ fn stroke(x: f32) -> Stroke {
         id: Id::new("s"),
         color: Color::Fixed { space: "linear-srgb".into(), rgba: [4.0, 0.0, 0.0, 1.0] },
         points: vec![point(x), point(x + 1.0)],
-        pencil: None, extra: vec![],
+        pencil: None, brush: vec![], extra: vec![],
     }
 }
 

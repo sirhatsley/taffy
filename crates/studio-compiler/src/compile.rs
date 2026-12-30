@@ -82,13 +82,15 @@ pub struct GpuShape {
     pub first: u32,
     /// Half the width of a pencil stroke.
     pub radius: f32,
+    /// How many curves it has.
+    pub count: u32,
 }
 
 impl GpuShape {
     /// The words for the shader.
     pub fn words(&self) -> [u32; 8] {
         let [r, g, b, a] = self.color.map(f32::to_bits);
-        [r, g, b, a, self.kind as u32, self.first, self.radius.to_bits(), 0]
+        [r, g, b, a, self.kind as u32, self.first, self.radius.to_bits(), self.count]
     }
 }
 
@@ -594,8 +596,9 @@ impl Builder<'_> {
                 kind: shape.kind,
                 first,
                 radius: shape.radius,
+                count: shape.curves.len() as u32,
             });
-            first += shape.curves.len() as u32;
+            first += shape.rows() as u32;
         }
         self.sets.insert(Arc::as_ptr(set), range);
         range

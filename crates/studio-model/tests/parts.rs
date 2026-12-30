@@ -66,7 +66,7 @@ fn rates_hold_pictures_from_where_they_start() {
     let cel = e.scene().cel_at(&layer, 0).unwrap().clone();
     let point = StrokePoint { path: PathPoint::default(), width: 0.5 };
     let color = Color::Fixed { space: "linear-srgb".into(), rgba: [0.0; 4] };
-    let stroke = Stroke { id: Id::new("s"), color, points: vec![point], pencil: Some(4.0), extra: vec![] };
+    let stroke = Stroke { id: Id::new("s"), color, points: vec![point], pencil: Some(4.0), brush: vec![], extra: vec![] };
     act(&mut e, |s| cmd::edit_art(s, &cel, "", |a| a.sketches.push(stroke)));
     let dir = std::env::temp_dir().join(format!("studio-parts-{}", Id::new("t")));
     store::save_scene(&dir, e.scene(), None).unwrap();

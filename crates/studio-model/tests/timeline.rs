@@ -210,7 +210,7 @@ fn a_node_can_pick_the_drawings_by_name() {
 
     // Drawing where a drawing is missing makes it, and it shows wherever its name comes up.
     let ink = || Color::Fixed { space: "linear-srgb".into(), rgba: [0.0; 4] };
-    let dot = || Stroke { id: Id::new("s"), color: ink(), points: vec![StrokePoint { width: 1.0, ..Default::default() }], pencil: None, extra: vec![] };
+    let dot = || Stroke { id: Id::new("s"), color: ink(), points: vec![StrokePoint { width: 1.0, ..Default::default() }], pencil: None, brush: vec![], extra: vec![] };
     assert_eq!(cmd::draw_stroke(e.scene(), &layer, 15, dot(), false).unwrap_err(), Refused::NotDrawn("A".into()));
     act(&mut e, |s| cmd::draw_stroke(s, &layer, 15, dot(), true));
     assert_eq!(shown(&e, &layer)[16], Some("A".into()));

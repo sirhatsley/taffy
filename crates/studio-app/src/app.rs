@@ -1,4 +1,5 @@
 use crate::brand;
+use crate::brushes::Brushes;
 use crate::dock::Dock;
 use crate::controls::{Context, Controls, Keys, Out, Target, part_of, tool_button};
 use crate::functions::Functions;
@@ -135,6 +136,7 @@ pub struct Open {
     pub graph: Graph,
     pub functions: Functions,
     pub nodes: NodeLibrary,
+    pub brushes: Brushes,
     pub panels: Panels,
     pub thumbs: Thumbs,
     pub controls: Controls,
@@ -144,6 +146,8 @@ pub struct Open {
     docked: bool,
     /// Whether something was opened in the graph, which then has to show.
     pub wants_graph: bool,
+    /// Whether the user asked for the brushes.
+    wants_brushes: bool,
     /// Changes whenever something visible does.
     version: u64,
     /// The layer that tools work on, or a group.
@@ -226,12 +230,14 @@ impl Open {
             graph,
             functions: Functions::default(),
             nodes: NodeLibrary::default(),
+            brushes: Brushes::default(),
             panels: Panels::default(),
             thumbs: Thumbs::default(),
             controls: Controls::default(),
             showing: (true, true),
             docked: false,
             wants_graph: false,
+            wants_brushes: false,
             version: 0,
             selected: None,
             part: STROKE.into(),
@@ -574,6 +580,16 @@ impl Open {
         if let Some(text) = out.say {
             self.say(text);
         }
+        if let Some((kind, new)) = out.settings {
+            self.brushes.forget(&kind);
+            let values = self.tool_values.entry(kind).or_default();
+            for (name, value) in new {
+                match values.iter_mut().find(|(key, _)| *key == name) {
+                    Some(old) => old.1 = value,
+                    None => values.push((name, value)),
+                }
+            }
+        }
         if out.new_drawing {
             self.new_drawing();
         }
@@ -853,6 +869,7 @@ impl App {
                 open.speech.program = self.prefs.rhubarb.clone();
                 open.info = self.prefs.info;
                 open.nodes.favorites = self.prefs.favorites.clone();
+                open.brushes.kept = self.prefs.brushes.clone();
                 open.set_options(self.prefs.options.clone());
                 let title = format!("{} - {} - {}", open.editor.scene().info.name, open.project.name, brand::NAME);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
@@ -1160,6 +1177,9 @@ impl eframe::App for App {
             if self.prefs.favorites != open.nodes.favorites {
                 self.prefs.favorites = open.nodes.favorites.clone();
             }
+            if self.prefs.brushes != open.brushes.kept {
+                self.prefs.brushes = open.brushes.kept.clone();
+            }
             if open.speech.program.is_some() {
                 self.prefs.rhubarb = open.speech.program.clone();
             }
@@ -1198,6 +1218,7 @@ impl eframe::App for App {
                 Panel::Timeline => open.timeline(ui),
                 Panel::Graph => open.graph(ui),
                 Panel::Color => open.color(ui),
+                Panel::Brushes => open.brush_library(ui),
                 Panel::Functions => open.function_editor(ui),
                 Panel::Library => {
                     if let Some(item) = open.nodes.ui(ui, open.compiler.registry()) {
@@ -1226,6 +1247,9 @@ impl eframe::App for App {
         // A preset is changed in the graph.
         if open.presets.is_open() && !editing || std::mem::take(&mut open.wants_graph) {
             self.dock.open(self.prefs.workspaces.layout(), Panel::Graph);
+        }
+        if std::mem::take(&mut open.wants_brushes) {
+            self.dock.open(self.prefs.workspaces.layout(), Panel::Brushes);
         }
         open.scene_windows(ui);
         open.render_window(ui);
@@ -1459,6 +1483,13 @@ impl Open {
                     controls.toolbar(ui, picker, cx, kind, moving, &mut values, out)
                 });
                 self.moving &= !picked;
+                if let Some(kind) = self.compiler.registry().get(id, *version)
+                    && let Some(tool) = self.controls.tool().filter(|t| !t.more.is_empty() && !moving)
+                {
+                    let (name, changed) = self.brushes.name(kind, tool, &values);
+                    let text = if changed { format!("{name}*") } else { name };
+                    self.wants_brushes |= ui.button(text).on_hover_text("The brush. Click for all brushes and their settings").clicked();
+                }
                 self.tool_values.insert(id.clone(), values);
                 if self.compiler.registry().get(id, *version).is_some_and(|k| k.imports()) {
                     theme::divider(ui);
@@ -1467,6 +1498,32 @@ impl Open {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.pressure(ui));
         });
+    }
+
+    /// The brushes of the selected node, or else those for strokes.
+    fn brush_library(&mut self, ui: &mut Ui) {
+        self.choose_tool();
+        let has = |open: &Open, (id, version): &(String, u32)| open.compiler.registry().get(id, *version).is_some_and(|k| !k.presets().is_empty());
+        let own = self.kind().filter(|kind| has(self, kind));
+        let (id, version) = own.clone().unwrap_or((STROKE.into(), 1));
+        self.start_values(&id, version);
+        let mut values = self.tool_values.remove(&id).unwrap_or_default();
+        let Some(kind) = self.compiler.registry().get(&id, version) else { return };
+        let out = self.brushes.ui(ui, kind, &mut values);
+        self.tool_values.insert(id.clone(), values);
+        if let Some(tool) = out.tool {
+            // Picking a brush means drawing with it, unless something with
+            // another purpose is in use that brushes matter for as well.
+            let key = kind.tools().iter().find(|t| t.name == tool).and_then(|t| t.key);
+            let uses = self.controls.tool().is_some_and(|t| own.is_some() && !t.returns && t.name != tool && t.settings.iter().any(|s| s.name == "color"));
+            if let Some(key) = key.filter(|_| !uses) {
+                self.tool_key(key);
+            }
+            self.moving = false;
+        }
+        if let Some(text) = out.say {
+            self.say(text);
+        }
     }
 
     /// The color of the tool in use, or else of another one of the same node, or
@@ -2020,6 +2077,67 @@ mod tests {
         scene.cels.get(scene.cel_at(open.selected.as_ref()?, open.player.frame())?).map(|c| &**c)
     }
     const FILL: &str = "core.fill";
+
+    #[test]
+    fn brushes_shapes_and_changes_to_strokes_that_are_there() {
+        let dir = std::env::temp_dir().join(format!("studio-app-{}", Id::new("t")));
+        std::fs::create_dir(&dir).unwrap();
+        let mut open = Open::empty(&dir);
+        let strokes = |open: &Open| current_cel(open).unwrap().art.as_ref().unwrap().strokes.clone();
+        let line = |y: f32| (0..=20).map(|x| ([x as f32 * 10.0, y], Some(1.0))).collect::<Vec<_>>();
+        let text = |s: &str| Value::text(s);
+        // A plain brush leaves plain strokes, which older versions can read.
+        draw(&mut open, STROKE, "brush", &line(50.0), false);
+        assert!(strokes(&open)[0].brush.is_empty());
+        let chalk = [("size", Value::float(20.0)), ("grain", text("Chalk")), ("grainSize", Value::float(4.0)), ("behind", Value::Bool(true))];
+        set(&mut open, STROKE, &chalk);
+        draw(&mut open, STROKE, "brush", &line(100.0), false);
+        let all = strokes(&open);
+        assert!(all.len() == 2 && !all[0].brush.is_empty() && all[1].brush.is_empty(), "it goes behind the others");
+        // Picking the brush of the plain one, and drawing on with it.
+        draw(&mut open, STROKE, "pick", &[([100.0, 50.0], None)], false);
+        open.choose_tool();
+        assert_eq!(open.controls.tool().unwrap().name, "brush");
+        let value = |open: &Open, name: &str| open.tool_values[STROKE].iter().find(|(k, _)| k == name).map(|v| v.1.clone());
+        assert_eq!((value(&open, "grain"), value(&open, "size")), (Some(text("None")), Some(Value::float(8.0))));
+        draw(&mut open, STROKE, "pick", &[([100.0, 100.0], None)], false);
+        assert_eq!((value(&open, "grain"), value(&open, "size"), value(&open, "grainSize")), (Some(text("Chalk")), Some(Value::float(20.0)), Some(Value::float(4.0))));
+        // Drawing across both gives them the same brush, and as much width.
+        draw(&mut open, STROKE, "restyle", &[([100.0, 20.0], None), ([100.0, 140.0], None)], false);
+        let all = strokes(&open);
+        let grain = |s: &studio_model::Stroke| s.brush.iter().find(|(k, _)| k == "grain").map(|v| v.1.clone());
+        assert!(all.iter().all(|s| grain(s) == Some(text("Chalk")) && (s.points[0].width - 20.0).abs() < 0.1), "{all:?}");
+        // Pushing the middle of a stroke leaves its ends alone.
+        set(&mut open, STROKE, &[("reach", Value::float(60.0)), ("strength", Value::float(100.0))]);
+        let push: Vec<_> = (0..=10).map(|i| ([100.0, 50.0 - i as f32 * 3.0], None)).collect();
+        draw(&mut open, STROKE, "reshape", &push, false);
+        let bent = strokes(&open);
+        let top = |s: &studio_model::Stroke| s.points.iter().map(|p| p.path.position[1]).fold(f32::MAX, f32::min);
+        assert!(top(&bent[1]) < 30.0 && bent[0] == all[0], "{}", top(&bent[1]));
+        assert_eq!([bent[1].points[0].path.position, bent[1].points.last().unwrap().path.position], [[0.0, 50.0], [200.0, 50.0]]);
+        set(&mut open, STROKE, &[("how", text("Thin")), ("reach", Value::float(60.0)), ("strength", Value::float(100.0))]);
+        draw(&mut open, STROKE, "reshape", &(0..=20).map(|i| ([80.0 + i as f32 * 2.0, 100.0], None)).collect::<Vec<_>>(), false);
+        let least = strokes(&open)[0].points.iter().map(|p| p.width).fold(f32::MAX, f32::min);
+        assert!((1.0..15.0).contains(&least), "{least}");
+        // Shapes are drawn with the brush. Shift makes them even.
+        set(&mut open, STROKE, &[("form", text("Ellipse")), ("size", Value::float(5.0))]);
+        draw(&mut open, STROKE, "shapes", &[([300.0, 100.0], None), ([400.0, 160.0], None)], true);
+        let round = strokes(&open).pop().unwrap();
+        assert_eq!((round.points.len(), round.points[0].path.position, round.points[1].path.position), (5, [400.0, 150.0], [350.0, 200.0]));
+        // Whole strokes go with one touch, and that is one step.
+        set(&mut open, STROKE, &[("amount", text("Whole strokes")), ("eraser", Value::float(8.0))]);
+        draw(&mut open, STROKE, "eraser", &[([400.0, 150.0], None)], false);
+        assert_eq!(strokes(&open).len(), 2);
+        open.undo(false);
+        assert_eq!(strokes(&open).len(), 3);
+        // Saving keeps the brushes.
+        let before = strokes(&open);
+        open.save().unwrap();
+        let mut again = Open::load(&dir, 0).unwrap();
+        again.selected = open.selected.clone();
+        assert_eq!(strokes(&again), before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_new_project_can_be_drawn_in_saved_and_opened_again() {

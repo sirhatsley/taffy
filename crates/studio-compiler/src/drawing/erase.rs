@@ -8,9 +8,23 @@
 //! depend on how the path was divided into updates.
 
 use super::curve::{P, cubic, distance, length, part, split};
+use crate::ink;
 use studio_model::{Id, Stroke};
 
+/// How much of a stroke goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Amount {
+    /// What the eraser passes over.
+    Touched,
+    /// Everything up to where other strokes cross it.
+    ToCrossings,
+    Whole,
+}
+
 pub struct Eraser {
+    amount: Amount,
+    /// Places along every stroke, to find where they cross. Only made if needed.
+    lines: Vec<Vec<(f64, P)>>,
     radius: f64,
     /// The last position.
     at: Option<P>,
@@ -59,7 +73,12 @@ impl Eraser {
             }
             Target { stroke: stroke.clone(), bounds, places: vec![], left: None }
         };
-        Eraser { radius: f64::from(radius).max(1e-3), at: None, strokes: strokes.iter().map(target).collect(), news: false }
+        Eraser { amount: Amount::Touched, lines: vec![], radius: f64::from(radius).max(1e-3), at: None, strokes: strokes.iter().map(target).collect(), news: false }
+    }
+
+    pub fn with(self, amount: Amount) -> Eraser {
+        let lines = if amount == Amount::ToCrossings { self.strokes.iter().map(|t| line(&t.stroke)).collect() } else { vec![] };
+        Eraser { amount, lines, ..self }
     }
 
     /// Moves the eraser in a straight line. Returns whether it cut anything.
@@ -67,8 +86,12 @@ impl Eraser {
         let to = position.map(f64::from);
         let from = self.at.replace(to).unwrap_or(to);
         let mut any = false;
-        for target in &mut self.strokes {
-            any |= target.pass(from, to, self.radius);
+        for (i, target) in self.strokes.iter_mut().enumerate() {
+            any |= target.pass(from, to, self.radius, |cuts| match self.amount {
+                Amount::Touched => cuts,
+                Amount::Whole => vec![[f64::NEG_INFINITY, f64::INFINITY]],
+                Amount::ToCrossings => widen(cuts, &crossings(&self.lines, i)),
+            });
         }
         self.news |= any;
         any
@@ -95,7 +118,7 @@ impl Eraser {
 }
 
 impl Target {
-    fn pass(&mut self, from: P, to: P, radius: f64) -> bool {
+    fn pass(&mut self, from: P, to: P, radius: f64, all: impl Fn(Vec<[f64; 2]>) -> Vec<[f64; 2]>) -> bool {
         let [left, top, right, bottom] = self.bounds;
         let clear = |i: usize, low: f64, high: f64| from[i].max(to[i]) + radius < low || from[i].min(to[i]) - radius > high;
         if clear(0, left, right) || clear(1, top, bottom) {
@@ -120,9 +143,70 @@ impl Target {
         if cuts.is_empty() {
             return false;
         }
-        self.left = Some(keep(&self.stroke, &cuts));
+        self.left = Some(keep(&self.stroke, &all(cuts)));
         true
     }
+}
+
+/// Places along a stroke, close enough together to be joined by straight lines.
+fn line(stroke: &Stroke) -> Vec<(f64, P)> {
+    let start = stroke.points.first().map(|p| (0.0, p.path.position.map(f64::from)));
+    let rest = stroke.points.windows(2).enumerate().flat_map(|(i, pair)| {
+        let c = cubic(&pair[0], &pair[1]);
+        (1..=16).map(move |n| (i as f64 + f64::from(n) / 16.0, split(c, f64::from(n) / 16.0).0[3]))
+    });
+    start.into_iter().chain(rest).collect()
+}
+
+/// Where other strokes, and the stroke itself, cross a stroke.
+fn crossings(lines: &[Vec<(f64, P)>], own: usize) -> Vec<f64> {
+    let mut out = vec![];
+    let bounds = |line: &[(f64, P)]| {
+        line.iter().fold([[f64::MAX; 2], [f64::MIN; 2]], |b, (_, p)| [[b[0][0].min(p[0]), b[0][1].min(p[1])], [b[1][0].max(p[0]), b[1][1].max(p[1])]])
+    };
+    let apart = |a: &[P; 2], b: &[P; 2]| (0..2).any(|k| a[0][k] > b[1][k] || b[0][k] > a[1][k]);
+    let around = bounds(&lines[own]);
+    for (other, line) in lines.iter().enumerate() {
+        if apart(&around, &bounds(line)) {
+            continue;
+        }
+        for (i, a) in lines[own].windows(2).enumerate() {
+            let part = bounds(a);
+            for (j, b) in line.windows(2).enumerate() {
+                // Parts beside each other always meet.
+                if own == other && i.abs_diff(j) < 2 || apart(&part, &bounds(b)) {
+                    continue;
+                }
+                let (p, q) = (a[0].1, b[0].1);
+                let (d, e) = ([a[1].1[0] - p[0], a[1].1[1] - p[1]], [b[1].1[0] - q[0], b[1].1[1] - q[1]]);
+                let across = d[0] * e[1] - d[1] * e[0];
+                if across.abs() < 1e-12 {
+                    continue;
+                }
+                let t = ((q[0] - p[0]) * e[1] - (q[1] - p[1]) * e[0]) / across;
+                let u = ((q[0] - p[0]) * d[1] - (q[1] - p[1]) * d[0]) / across;
+                if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u) {
+                    out.push(a[0].0 + (a[1].0 - a[0].0) * t);
+                }
+            }
+        }
+    }
+    out.sort_by(f64::total_cmp);
+    out
+}
+
+/// Makes cuts reach the crossings around them.
+fn widen(cuts: Vec<[f64; 2]>, crossings: &[f64]) -> Vec<[f64; 2]> {
+    let mut out: Vec<[f64; 2]> = vec![];
+    for [from, to] in cuts {
+        let from = crossings.iter().copied().rfind(|c| *c < from).unwrap_or(f64::NEG_INFINITY);
+        let to = crossings.iter().copied().find(|c| *c > to).unwrap_or(f64::INFINITY);
+        match out.last_mut() {
+            Some(last) if from <= last[1] => last[1] = last[1].max(to),
+            _ => out.push([from, to]),
+        }
+    }
+    out
 }
 
 fn places(stroke: &Stroke, radius: f64) -> Vec<Place> {
@@ -194,7 +278,9 @@ fn keep(stroke: &Stroke, cuts: &[[f64; 2]]) -> Vec<Stroke> {
             continue;
         }
         let id = if out.is_empty() { stroke.id.clone() } else { Id::new("s") };
-        out.push(Stroke { id, points, ..stroke.clone() });
+        // The brush goes on as if the rest was still there.
+        let brush = if start > 0.0 { ink::after(stroke, &part(&stroke.points, 0.0, start)) } else { stroke.brush.clone() };
+        out.push(Stroke { id, points, brush, ..stroke.clone() });
     }
     out
 }
@@ -210,7 +296,7 @@ mod tests {
             width: *width,
         };
         let color = Color::Fixed { space: "linear-srgb".into(), rgba: [0.0, 0.0, 0.0, 1.0] };
-        Stroke { id: Id::new("s"), color, points: points.iter().map(point).collect(), pencil: None, extra: vec![] }
+        Stroke { id: Id::new("s"), color, points: points.iter().map(point).collect(), pencil: None, brush: vec![], extra: vec![] }
     }
     fn line(width: f32) -> Stroke {
         stroke(&[([0.0, 0.0], [30.0, 0.0], width), ([100.0, 0.0], [30.0, 0.0], width)])
@@ -291,5 +377,25 @@ mod tests {
         let end = erase(std::slice::from_ref(&curve), 4.0, &[[0.0, 0.0]]);
         assert_eq!(end[0].points.last().unwrap().path.handle_in, curve.points[2].path.handle_in);
         assert_eq!(end[0].points[1].path.handle_out, curve.points[1].path.handle_out);
+    }
+
+    #[test]
+    fn whole_strokes_can_go_or_only_what_sticks_out() {
+        let cross = |x: f32| stroke(&[([x, -50.0], [0.0, 30.0], 4.0), ([x, 50.0], [0.0, 30.0], 4.0)]);
+        let all = [line(4.0), cross(30.0), cross(70.0)];
+        let erase = |amount, path: &[[f32; 2]]| {
+            let mut e = Eraser::new(&all, 3.0).with(amount);
+            for p in path {
+                e.move_to(*p);
+            }
+            e.strokes()
+        };
+        assert_eq!(erase(Amount::Whole, &[[50.0, 0.0]]), all[1..]);
+        // The part between two crossings, and the one after the last.
+        let left = erase(Amount::ToCrossings, &[[50.0, 0.0]]);
+        let ends = |s: &Stroke| [s.points[0].path.position[0], s.points.last().unwrap().path.position[0]].map(f32::round);
+        assert_eq!((left.len(), ends(&left[0]), ends(&left[1])), (4, [0.0, 30.0], [70.0, 100.0]), "{left:?}");
+        let left = erase(Amount::ToCrossings, &[[90.0, 0.0]]);
+        assert_eq!((left.len(), ends(&left[0])), (3, [0.0, 70.0]));
     }
 }

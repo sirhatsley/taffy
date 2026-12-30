@@ -7,6 +7,7 @@
 mod app;
 mod audio;
 mod brand;
+mod brushes;
 mod controls;
 mod dock;
 mod fields;

@@ -18,7 +18,7 @@ fn main() {
             let (t, block) = cmd::add_drawing(e.scene(), &layer, frame * 2).unwrap();
             e.apply(t).unwrap();
             let cel = e.scene().cel_at(&layer, frame * 2).unwrap().clone();
-            let stroke = |_| Stroke { id: Id::new("s"), color: color.clone(), points: points.clone(), pencil: None, extra: vec![] };
+            let stroke = |_| Stroke { id: Id::new("s"), color: color.clone(), points: points.clone(), pencil: None, brush: vec![], extra: vec![] };
             let mut c = Cel::clone(&e.scene().cels[&cel]);
             c.art.as_mut().unwrap().strokes = (0..300).map(stroke).collect();
             e.apply(Transaction::new("art", vec![Edit::Cel(cel, Some(c.into()))])).unwrap();
@@ -39,7 +39,7 @@ fn main() {
         e.apply(t).unwrap();
     });
     time("draw a stroke", 100, &mut |_| {
-        let s = Stroke { id: Id::new("s"), color: color.clone(), points: points.clone(), pencil: None, extra: vec![] };
+        let s = Stroke { id: Id::new("s"), color: color.clone(), points: points.clone(), pencil: None, brush: vec![], extra: vec![] };
         let t = cmd::draw_stroke(e.scene(), &layer, 98, s, false).unwrap();
         e.apply(t).unwrap();
     });

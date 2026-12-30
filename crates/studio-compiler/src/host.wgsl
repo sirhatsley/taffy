@@ -43,6 +43,8 @@ struct studio_Shape {
     first: u32,
     // Half the width of a pencil stroke.
     radius: f32,
+    // How many curves it has.
+    count: u32,
 }
 
 @group(0) @binding(0) var<uniform> studio_frame: studio_Frame;
@@ -170,6 +172,212 @@ fn studio_in_pencil(first: u32, at: u32, count: u32, radius: f32, p: vec2f) -> f
     return min(strongest, 1.0);
 }
 
+// How high a surface is at a place, from 0 to 1. The kinds are in `ink.rs`, which
+// has the same calculations as everything from here to `studio_brush_color`.
+fn studio_bumps(p: vec2f, seed: u32) -> f32 {
+    return clamp((noise_at(p, seed) - 0.5) * 1.7 + 0.5, 0.0, 1.0);
+}
+fn studio_surface(kind: u32, q: vec2f) -> f32 {
+    const turn = 6.2831853;
+    let turned = vec2f(q.x + q.y, q.y - q.x) * 0.7071068;
+    switch kind {
+        case 1u: { return 0.65 * studio_bumps(q, 11u) + 0.35 * studio_bumps(q * 2.3, 12u); }
+        case 2u: {
+            let cell = floor(q);
+            let over = fract((cell.x + cell.y) * 0.5) > 0.25;
+            let thread = sin(3.14159265 * fract(select(q.x, q.y, over)));
+            return 0.6 * thread + 0.4 * studio_bumps(q * 0.8, 13u);
+        }
+        case 3u: { return 0.45 * studio_bumps(q * 0.4, 14u) + 0.55 * studio_bumps(q * 2.2, 15u); }
+        case 4u: {
+            let d = fract(q) - 0.25 - 0.5 * random_at(q, 16u);
+            return min(length(d) * (1.3 + 3.0 * random_at(q, 17u).x), 1.0);
+        }
+        case 5u: { return studio_bumps(q * vec2f(0.16, 1.6), 18u); }
+        case 6u: { return 0.5 + 0.25 * (cos(turn * turned.x) + cos(turn * turned.y)); }
+        case 7u: { return 0.5 + 0.5 * cos(turn * turned.x); }
+        case 8u: { return max(0.5 + 0.5 * cos(turn * turned.x), 0.5 + 0.5 * cos(turn * turned.y)); }
+        case 9u: { return 0.6 * studio_bumps(q * vec2f(0.12, 1.0), 19u) + 0.4 * studio_bumps(q * vec2f(0.3, 2.7), 20u); }
+        default: { return 1.0 - abs(2.0 * studio_bumps(q * 0.5 + vec2f(studio_bumps(q, 21u), 0.0), 22u) - 1.0); }
+    }
+}
+// How much paint stays on a surface.
+fn studio_grain(height: f32, depth: f32, contrast: f32, press: f32) -> f32 {
+    let soft = 0.02 + 0.4 * (1.0 - contrast);
+    let lost = depth * (1.0 - 0.45 * press) * (1.0 + soft) - soft;
+    return smoothstep(lost - soft, lost + soft, height);
+}
+// Whether there is a hair of the brush `across` the line, from 0 to 1.
+fn studio_bristle(brush: vec4f, across: f32, along: f32, press: f32) -> f32 {
+    let hair = clamp(floor(across * brush.x), 0.0, brush.x - 1.0);
+    // With small gaps, most hairs stick together.
+    let r = random_at(vec2f(hair, brush.w), 23u).x;
+    var wide = 1.0 - brush.y * (r * r * (1.0 - brush.y * brush.y) + brush.y * brush.y);
+    if (brush.z > 0.0) {
+        let paint = 0.6 * studio_bumps(vec2f(along * 0.35, hair * 7.31 + brush.w), 24u) + 0.4 * studio_bumps(vec2f(along * 1.3, hair * 3.17 + brush.w), 25u);
+        let least = brush.z * (0.85 - 0.35 * press);
+        wide *= smoothstep(least - 0.04, least + 0.12, paint);
+    }
+    return f32(abs(fract(across * brush.x) - 0.5) <= 0.5 * wide);
+}
+// Turns the hue by a part of a turn, and makes a color lighter or darker.
+fn studio_varied(color: vec4f, hue: f32, light: f32) -> vec4f {
+    var c = color.rgb;
+    if (hue != 0.0) {
+        let s = 0.57735027 * sin(hue * 6.2831853);
+        let k = cos(hue * 6.2831853);
+        c = max(c * k + (c.zxy - c.yzx) * s + (c.x + c.y + c.z) / 3.0 * (1.0 - k), vec3f(0.0));
+    }
+    return vec4f(select(c * (1.0 + light), c + (color.a - c) * light * light, light > 0.0), color.a);
+}
+// Whether a point is inside of a stamp, whose curves start at `first`.
+fn studio_in_tip(first: u32, count: u32, p: vec2f) -> bool {
+    var winding = 0;
+    for (var i = first; i < first + count; i++) {
+        let c = studio_curves[2u * i] - p.xyxy;
+        let d = studio_curves[2u * i + 1u].xy - p;
+        let above = c.y > 0.0;
+        if (above == (d.y > 0.0)) { continue; }
+        let b = c.y - c.w;
+        let root = sqrt(max(b * b - (c.y - 2.0 * c.w + d.y) * c.y, 0.0));
+        let divisor = b + select(-root, root, above);
+        var t = 0.0;
+        if (divisor != 0.0) { t = clamp(c.y / divisor, 0.0, 1.0); }
+        if (mix(mix(c.x, c.z, t), mix(c.z, d.x, t), t) > 0.0) { winding += select(-1, 1, above); }
+    }
+    return winding != 0;
+}
+
+// The color of a stroke that has a brush. `ink.rs` tells what is in its rows.
+fn studio_brush_color(shape: studio_Shape, at: u32, count: u32, p: vec2f) -> vec4f {
+    let more = shape.first + shape.count;
+    let head = 2u * (more + shape.count);
+    let nib = studio_curves[head];
+    let edge = studio_curves[head + 1u];
+    let grain = studio_curves[head + 2u];
+    let hairs = studio_curves[head + 3u];
+    let mixed = studio_curves[head + 4u];
+    let last = studio_curves[head + 5u];
+    let soft = edge.x;
+    let rough = edge.y;
+    let wet = edge.w;
+    let own = last.w;
+    let kind = u32(grain.x);
+    var high = 1.0;
+    if (kind > 0u) { high = studio_surface(kind, p * grain.y + hairs.xy); }
+    let bump = p * edge.z + vec2f(own, -own);
+
+    if (nib.w == 0.0) {
+        let start = studio_curves[head + 6u];
+        let end = studio_curves[head + 7u];
+        let flat_ends = studio_curves[head + 8u];
+        var ragged = 1.0;
+        if (rough > 0.0) { ragged = 1.0 - 0.7 * rough * studio_bumps(bump, 26u); }
+        let turned = mat2x2f(nib.x, nib.y, nib.y, nib.z);
+        let directed = hairs.z > 0.0 || kind == 9u;
+        var strongest = 0.0;
+        var inside = 1.0;
+        var nearest = 2.0;
+        for (var n = at; n < at + count; n++) {
+            let i = studio_grids[n] >> 2u;
+            let c = studio_curves[2u * (shape.first + i)];
+            let e = studio_curves[2u * (shape.first + i) + 1u];
+            let most = max(e.z, e.w);
+            let low = min(min(c.xy, c.zw), e.xy) - most;
+            let top = max(max(c.xy, c.zw), e.xy) + most;
+            if (any(p < low) || any(p > top)) { continue; }
+            // As in `studio_in_stroke`, but where a flat nib is round.
+            let a = turned * (c.xy - p);
+            let b = turned * (c.zw - c.xy);
+            let k = turned * (e.xy - 2.0 * c.zw + c.xy);
+            let grow = e.w - e.z;
+            var t = 0.0;
+            var best = length(a) - e.z;
+            for (var s = 1u; s <= 4u; s++) {
+                let u = f32(s) * 0.25;
+                let gap = length(a + u * (2.0 * b + u * k)) - (e.z + u * grow);
+                if (gap < best) { best = gap; t = u; }
+            }
+            for (var s = 0u; s < 5u; s++) {
+                let q = a + t * (2.0 * b + t * k);
+                let v = 2.0 * (b + t * k);
+                let speed = dot(v, v);
+                let divisor = max(speed + 2.0 * dot(q, k) - grow * grow, 0.25 * speed);
+                if (divisor > 0.0) { t = clamp(t - (dot(q, v) - grow * length(q)) / divisor, 0.0, 1.0); }
+            }
+            let q = a + t * (2.0 * b + t * k);
+            let radius = e.z + t * grow;
+            if (radius <= 0.0 || length(q) > radius * ragged) { continue; }
+            let m = studio_curves[2u * (more + i)];
+            let o = studio_curves[2u * (more + i) + 1u];
+            let along = mix(m.x, m.y, t);
+            if (along < flat_ends.x && dot(p - start.xy, start.zw) < 0.0) { continue; }
+            if (along > flat_ends.y && dot(p - end.xy, end.zw) > 0.0) { continue; }
+            let away = length(q) / (radius * ragged);
+            let press = mix(o.x, o.y, t);
+            inside = min(inside, away);
+            var strong = mix(m.z, m.w, t);
+            if (soft > 0.0) { strong *= 1.0 - smoothstep(1.0 - soft, 1.0, away); }
+            let v = b + t * k;
+            let fast = max(length(v), 1e-9);
+            // Hairs and streaks go on straight at the ends.
+            let across = (v.x * q.y - v.y * q.x) / fast;
+            let place = along - dot(v, q) / fast / last.z;
+            if (hairs.z > 0.0) { strong *= studio_bristle(vec4f(hairs.zw, mixed.x, own), 0.5 + 0.5 * across / radius, place, press); }
+            if (kind > 0u) {
+                var height = high;
+                if (kind == 9u) { height = studio_surface(kind, vec2f(place * last.z * grain.y, across * grain.y + own)); }
+                strong *= studio_grain(height, grain.z, grain.w, press);
+            }
+            // Those have to follow the nearest part of the line, or the ends of its
+            // curves would show. Everything else is as strong as it gets.
+            if (!directed) {
+                strongest = max(strongest, strong);
+            } else if (away < nearest) {
+                nearest = away;
+                strongest = strong;
+            }
+        }
+        if (wet > 0.0) { strongest *= 1.0 - 0.75 * wet * (1.0 - smoothstep(0.55, 1.0, inside)); }
+        return min(strongest, 1.0) * mixed.w * studio_varied(shape.color, mixed.y, mixed.z);
+    }
+
+    var push = vec2f(0.0);
+    if (rough > 0.0) { push = 1.6 * rough * (vec2f(noise_at(bump, 26u), noise_at(bump + vec2f(31.7, 0.0), 27u)) - 0.5); }
+    let tip = more + shape.count + 5u;
+    let tip_count = u32(last.y);
+    var sum = vec4f(0.0);
+    var unit = vec4f(0.0);
+    var most = 0.0;
+    for (var n = at; n < at + count; n++) {
+        let i = studio_grids[n] >> 2u;
+        let c = studio_curves[2u * (shape.first + i)].xy;
+        let reach = studio_curves[2u * (shape.first + i) + 1u].z;
+        let d = p - c;
+        if (any(abs(d) > vec2f(reach))) { continue; }
+        let m = studio_curves[2u * (more + i)];
+        let o = studio_curves[2u * (more + i) + 1u];
+        let l = vec2f(dot(m.xy, d), dot(m.zw, d)) * (1.0 + 0.5 * rough) + push;
+        var strong = o.x;
+        if (tip_count == 0u) {
+            let away = length(l);
+            if (away > 1.0) { continue; }
+            if (soft > 0.0) { strong *= 1.0 - smoothstep(1.0 - soft, 1.0, away); }
+            if (wet > 0.0) { strong *= 1.0 - 0.75 * wet * (1.0 - smoothstep(0.55, 1.0, away)); }
+        } else if (!studio_in_tip(tip, tip_count, l)) { continue; }
+        if (kind > 0u) { strong *= studio_grain(high, grain.z, grain.w, o.y); }
+        let color = studio_varied(shape.color, o.z, o.w);
+        if (last.x > 0.0) {
+            sum = studio_over(strong * color, sum);
+        } else {
+            // The later one covers the earlier, but it doesn't get any stronger.
+            unit = select(color, mix(unit, color, strong), most > 0.0);
+            most = max(most, strong);
+        }
+    }
+    return mixed.w * select(most * unit, sum, last.x > 0.0);
+}
+
 // The color of some lists of shapes at a point.
 fn shapes_color(shapes: Shapes, p: vec2f) -> vec4f {
     var color = vec4f(0.0);
@@ -194,6 +402,12 @@ fn studio_list_color(front: vec4f, grid: u32, first: u32, p: vec2f) -> vec4f {
     while (at < end) {
         let shape = studio_shapes[first + studio_grids[at]];
         let count = studio_grids[at + 1u];
+        if (shape.kind == 3u) {
+            color = studio_over(color, studio_brush_color(shape, at + 3u, count, p));
+            at += 3u + count;
+            if (color.a >= studio_opaque) { return color; }
+            continue;
+        }
         var opacity = 0.0;
         if (shape.kind == 0u) { opacity = f32(studio_in_fill(shape.first, at + 3u, count, bitcast<i32>(studio_grids[at + 2u]), p)); }
         else if (shape.kind == 1u) { opacity = f32(studio_in_stroke(shape.first, at + 3u, count, p)); }

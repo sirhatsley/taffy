@@ -545,6 +545,7 @@ impl Art {
         self.lines.retain(|l| !l.is_generated());
         let lines = strokes.iter().map(|s| Stroke {
             id: Id::new("s"),
+            brush: vec![],
             extra: vec![(GENERATED.into(), Value::Bool(true))],
             ..s.clone()
         });
@@ -689,6 +690,9 @@ pub struct Stroke {
     /// The width of a pencil stroke, which is the same everywhere. The points of
     /// such a stroke have an opacity from 0 to 1 instead of a width.
     pub pencil: Option<f32>,
+    /// How the brush that drew it looks, as the settings of that brush. Empty for
+    /// a plain round line. What the settings mean is up to whoever draws them.
+    pub brush: Object,
     pub extra: Object,
 }
 
@@ -713,6 +717,7 @@ impl Record for Stroke {
                 })
             })?,
             pencil: f.read_or("pencil", None, |v| v.as_float().map(Some))?,
+            brush: f.read_or("brush", vec![], Value::into_object)?,
             extra: f.rest(),
         })
     }
@@ -720,6 +725,9 @@ impl Record for Stroke {
         let points = self.points.iter().map(|p| write_numbers(&[&p.path.numbers()[..], &[p.width]].concat()));
         let mut known = vec![("id", Value::id(&self.id)), ("color", self.color.write())];
         known.extend(self.pencil.map(|w| ("pencil", Value::float(w))));
+        if !self.brush.is_empty() {
+            known.push(("brush", Value::Object(self.brush.clone())));
+        }
         known.push(("points", Value::Array(points.collect())));
         object(known, &self.extra)
     }

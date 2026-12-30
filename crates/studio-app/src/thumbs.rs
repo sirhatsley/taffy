@@ -241,7 +241,7 @@ mod tests {
         let (red, blue) = (studio_compiler::color::fixed([1.0, 0.0, 0.0, 1.0]), studio_compiler::color::fixed([0.0, 0.0, 1.0, 1.0]));
         let fill = Fill { id: Id::new("f"), color: red, contours: vec![square(20.0, 80.0), hole], extra: vec![] };
         let points = [point(0.0, 90.0), point(100.0, 90.0)].map(|path| StrokePoint { path, width: 10.0 }).to_vec();
-        let stroke = Stroke { id: Id::new("s"), color: blue.clone(), points, pencil: None, extra: vec![] };
+        let stroke = Stroke { id: Id::new("s"), color: blue.clone(), points, pencil: None, brush: vec![], extra: vec![] };
         let art = Art { fills: vec![fill], strokes: vec![stroke], ..Art::default() };
         let image = picture(&art, None, [0.0, 0.0, 100.0, 100.0], |c| if *c == blue { Color32::BLUE } else { Color32::RED });
         assert_eq!(image.resolution(), [144, 144]);

@@ -401,6 +401,12 @@ pub struct Tool {
     /// `Eval::tool_color` read these. They belong to the user, not to the scene,
     /// and tools of one node type share the ones with the same name.
     pub settings: &'static [Setting],
+    /// More of them, for a tool with too many to show beside it. They show in the
+    /// Brushes panel, under headings.
+    pub more: &'static [Section],
+    /// Settings that a preset leaves alone unless it has a value for them, since
+    /// they belong to the hand and not to the brush.
+    pub keeps: &'static [&'static str],
     /// The setting that has the size of the pointer, if any.
     pub size: Option<&'static str>,
     /// Whether using it on an empty or held frame can start a new drawing, if
@@ -438,7 +444,97 @@ impl Resize {
 
 impl Tool {
     pub const fn new(name: &'static str, label: &'static str, hint: &'static str, icon: Icon) -> Tool {
-        Tool { name, label, hint, icon, key: None, settings: &[], size: None, draws: false, stays: false, returns: false }
+        Tool { name, label, hint, icon, key: None, settings: &[], more: &[], keeps: &[], size: None, draws: false, stays: false, returns: false }
+    }
+}
+
+/// Settings of a tool that belong together.
+#[derive(Clone, Copy, Debug)]
+pub struct Section {
+    pub label: &'static str,
+    pub settings: &'static [Setting],
+    /// Whether these do anything, given the other settings of the tool.
+    pub matters: fn(&Object) -> bool,
+}
+
+impl PartialEq for Section {
+    fn eq(&self, other: &Section) -> bool {
+        (self.label, self.settings) == (other.label, other.settings)
+    }
+}
+
+impl Section {
+    pub const fn new(label: &'static str, settings: &'static [Setting]) -> Section {
+        Section { label, settings, matters: |_| true }
+    }
+}
+
+/// Values for the settings of a tool under a name, such as a brush. The user can
+/// save more of them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Preset {
+    pub name: &'static str,
+    /// The heading it is under.
+    pub group: &'static str,
+    /// What it is good for, for the user.
+    pub hint: &'static str,
+    /// The tool that it is for.
+    pub tool: &'static str,
+    /// The settings that aren't the default. Colors stay as they are.
+    pub values: &'static [(&'static str, Given)],
+}
+
+/// A value in a [`Preset`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Given {
+    Number(f32),
+    Switch(bool),
+    Choice(&'static str),
+}
+
+impl Given {
+    pub fn value(self) -> Value {
+        match self {
+            Given::Number(n) => Value::float(n),
+            Given::Switch(on) => Value::Bool(on),
+            Given::Choice(name) => Value::text(name),
+        }
+    }
+}
+
+impl Setting {
+    /// What it starts with, as it is saved. `None` for something without a
+    /// default of its own, such as a peg or a color.
+    pub fn default_value(&self) -> Option<Value> {
+        match self.input {
+            Input::Number { default, .. } => Some(Value::float(default)),
+            Input::Switch { default } => Some(Value::Bool(default)),
+            Input::Choice { options } => options.first().map(|o| Value::text(*o)),
+            Input::Color { .. } | Input::Peg { .. } | Input::List | Input::Sound => None,
+        }
+    }
+}
+
+impl Tool {
+    /// All settings, beside it and under headings.
+    pub fn all_settings(&self) -> impl Iterator<Item = &'static Setting> {
+        self.settings.iter().chain(self.more.iter().flat_map(|s| s.settings))
+    }
+    /// Turns the values of a tool into those of a preset. What the preset doesn't
+    /// have goes back to its default, except for colors.
+    pub fn apply(&self, given: &Object, values: &mut Object) {
+        for setting in self.all_settings() {
+            let Some(default) = setting.default_value() else { continue };
+            let given = find(given, setting.name).cloned();
+            if given.is_none() && self.keeps.contains(&setting.name) {
+                continue;
+            }
+            let new = given.unwrap_or(default);
+            match values.iter_mut().find(|(key, _)| key == setting.name) {
+                Some(old) => old.1 = new,
+                None => values.push((setting.name.into(), new)),
+            }
+        }
     }
 }
 
@@ -546,6 +642,9 @@ pub struct Changes {
     pub change: NodeChange,
     /// Switches to another tool of the node, or to none.
     pub tool: Option<Option<&'static str>>,
+    /// New values for settings of the node's tools, such as a color that was
+    /// picked up from the drawing.
+    pub settings: Object,
     /// Replaces what is on the drawing. Only for nodes that show one.
     pub art: Option<Art>,
     /// Gives a peg another name, on all drawings of the layer and in the nodes
@@ -767,6 +866,17 @@ pub trait NodeType: Send + Sync {
     /// suit its colors.
     fn tool_starting(&self, _colors: &Swatches) -> Object {
         vec![]
+    }
+    /// Ready-made settings for the tools, such as brushes. The Brushes panel shows
+    /// them.
+    fn presets(&self) -> &[Preset] {
+        &[]
+    }
+    /// A picture of what a tool does with some settings, for the Brushes panel. It
+    /// has colors that aren't multiplied by alpha, for a screen. `ink` is the
+    /// color to use.
+    fn sample(&self, _tool: &str, _values: &Object, _ink: [u8; 3], _size: [usize; 2]) -> Option<Vec<[u8; 4]>> {
+        None
     }
     /// The user pressed [ or ]. Returns new values for settings of the tools, by
     /// name. `tool` is the one that is used, and `values` has what was changed
@@ -1019,6 +1129,19 @@ impl<'a> Eval<'a> {
     }
     pub fn tool_switch(&self, name: &str, default: bool) -> bool {
         find(self.tool_values, name).and_then(|v| v.as_bool().ok()).unwrap_or(default)
+    }
+    /// Which of the options is chosen. The first one is the default.
+    pub fn tool_choice(&self, name: &str, options: &[&str]) -> usize {
+        let saved = find(self.tool_values, name).and_then(|v| v.as_str().ok());
+        options.iter().position(|o| Some(*o) == saved).unwrap_or(0)
+    }
+    /// All of them, as far as they were changed.
+    pub fn tool_values(&self) -> &'a Object {
+        self.tool_values
+    }
+    /// The size of a pixel on the screen, in the node's output.
+    pub fn screen(&self) -> f32 {
+        self.pixel * self.scale
     }
     /// A color to put on the drawing. It keeps its color picker.
     pub fn tool_color(&self, name: &str, default: [f32; 4]) -> Color {

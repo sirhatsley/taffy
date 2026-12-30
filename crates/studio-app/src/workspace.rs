@@ -23,6 +23,7 @@ pub enum Panel {
     Timeline,
     Graph,
     Color,
+    Brushes,
     Functions,
     Library,
     Groups,
@@ -35,17 +36,17 @@ pub enum Panel {
 
 impl Panel {
     #[cfg(test)]
-    pub const ALL: [Panel; 14] = {
+    pub const ALL: [Panel; 15] = {
         use Panel::*;
-        [Picture, Tools, Playback, Timeline, Graph, Color, Functions, Library, Groups, Properties, Exposure, Drawings, Notes, History]
+        [Picture, Tools, Playback, Timeline, Graph, Color, Functions, Library, Groups, Properties, Exposure, Drawings, Notes, History, Brushes]
     };
     /// The ones that are always there.
     const ALWAYS: [Panel; 3] = [Panel::Picture, Panel::Tools, Panel::Playback];
     /// The ones that can be closed, float, and share a place. In the order of the
     /// Window menu.
-    pub const FREE: [Panel; 11] = {
+    pub const FREE: [Panel; 12] = {
         use Panel::*;
-        [Timeline, Functions, Exposure, Graph, Library, Groups, Properties, Color, Drawings, Notes, History]
+        [Timeline, Functions, Exposure, Graph, Library, Groups, Properties, Brushes, Color, Drawings, Notes, History]
     };
 
     /// The name in files.
@@ -57,6 +58,7 @@ impl Panel {
             Panel::Timeline => "timeline",
             Panel::Graph => "graph",
             Panel::Color => "color",
+            Panel::Brushes => "brushes",
             Panel::Functions => "functions",
             Panel::Library => "library",
             Panel::Groups => "groups",
@@ -75,6 +77,7 @@ impl Panel {
             Panel::Timeline => "Timeline",
             Panel::Graph => "Graph",
             Panel::Color => "Color",
+            Panel::Brushes => "Brushes",
             Panel::Functions => "Function Editor",
             Panel::Library => "Node Library",
             Panel::Groups => "Node Groups",
@@ -92,6 +95,7 @@ impl Panel {
             Panel::Timeline => "Layers, blocks and keyframes",
             Panel::Graph => "How nodes are connected",
             Panel::Color => "The color of the tool in use",
+            Panel::Brushes => "Brushes to pick, change and save, with all of their settings",
             Panel::Functions => "Animated settings as curves, and formulas",
             Panel::Library => "Every node there is. Drag one into the graph or onto the timeline",
             Panel::Groups => "Presets and the groups of this scene, to add, update and organize",
@@ -123,7 +127,7 @@ impl Panel {
             // Not with the graph, since things are dragged there.
             Library => &[Groups],
             Groups => &[Library],
-            Properties | Exposure | Drawings | Notes | History | Color => &[Color, Properties, Drawings, Exposure, Notes, History],
+            Properties | Exposure | Drawings | Notes | History | Color | Brushes => &[Color, Brushes, Properties, Drawings, Exposure, Notes, History],
             Picture | Tools | Playback | Timeline | Graph => &[],
         }
     }
@@ -486,7 +490,7 @@ impl Layout {
                 (0.35, several(&[Timeline, Functions, Exposure])),
             ]),
             "Drawing" => {
-                let side = several(&[Color, Drawings, Exposure]);
+                let side = split(false, vec![(0.6, one(Brushes)), (0.4, several(&[Color, Drawings, Exposure]))]);
                 rows(vec![(0.74, split(true, vec![(0.78, one(Picture)), (0.22, side)])), (0.0, one(Playback)), (0.26, several(&[Timeline, Graph]))])
             }
             "Nodes" => {
@@ -1030,8 +1034,8 @@ mod tests {
         };
         let mut layout = start();
         for _ in 0..5000 {
-            let panel = Panel::ALL[random(14)];
-            let (near, side) = (Panel::ALL[random(14)], [Side::Left, Side::Right, Side::Top, Side::Bottom][random(4)]);
+            let panel = Panel::ALL[random(15)];
+            let (near, side) = (Panel::ALL[random(15)], [Side::Left, Side::Right, Side::Top, Side::Bottom][random(4)]);
             let group = layout.groups().into_iter().find(|g| g.panels.contains(&panel)).cloned();
             match random(8) {
                 0 => layout.close(&[panel]),

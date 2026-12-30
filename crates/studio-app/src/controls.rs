@@ -237,6 +237,8 @@ pub struct Out {
     pub new_drawing: bool,
     /// Work that a node asked for.
     pub job: Option<(Target, Job)>,
+    /// New values for settings of tools, and the type of node they are for.
+    pub settings: Option<(String, Object)>,
 }
 
 /// Something from the node, where it is on the screen.
@@ -1003,8 +1005,18 @@ impl Controls {
             }
             Err(e) => return out.changes.push(Err(e.to_string())),
         }
+        if !changes.settings.is_empty() {
+            out.settings = Some((effect.node.kind.clone(), changes.settings));
+        }
         if let Some(tool) = changes.tool {
-            self.picked = tool.map(|tool| (effect.id.clone(), tool));
+            // One that stays is used for every node of the type.
+            let stays = |name: &&'static str| self.tool().is_some_and(|t| t.stays && t.name != *name);
+            if let Some(name) = tool.filter(stays) {
+                self.kept.insert(effect.node.kind.clone(), name);
+                self.picked = None;
+            } else {
+                self.picked = tool.map(|tool| (effect.id.clone(), tool));
+            }
         }
     }
 

@@ -8,7 +8,7 @@ use studio_model::*;
 fn stroke(red: f32) -> Stroke {
     let point = |x| StrokePoint { path: PathPoint { position: [x, 0.0], ..Default::default() }, width: 2.0 };
     let color = Color::Fixed { space: "linear-srgb".into(), rgba: [red, 0.0, 0.0, 1.0] };
-    Stroke { id: Id::new("s"), color, points: vec![point(0.0), point(10.0)], pencil: None, extra: vec![] }
+    Stroke { id: Id::new("s"), color, points: vec![point(0.0), point(10.0)], pencil: None, brush: vec![], extra: vec![] }
 }
 
 fn run(e: &mut Editor, f: impl FnOnce(&Scene) -> Result<(Transaction, Id), cmd::Refused>) -> Id {
@@ -210,7 +210,7 @@ fn converted_curves_stay_close_and_join_exactly() {
     assert!(fill.curves.iter().all(|c| ends.contains(&[c[0], c[1]]) || level(c[1]) >= 2));
 
     let points = path.map(|path| StrokePoint { path, width: 3.0 }).to_vec();
-    let line = Shape::stroke(&Stroke { id: Id::new("s"), color, points, pencil: None, extra: vec![] }).unwrap();
+    let line = Shape::stroke(&Stroke { id: Id::new("s"), color, points, pencil: None, brush: vec![], extra: vec![] }).unwrap();
     let near = |x: f64, y: f64| {
         let samples = line.curves.iter().flat_map(|c| (0..=400).map(move |i| (c.map(f64::from), f64::from(i) / 400.0)));
         let distance = samples.map(|(c, t)| {

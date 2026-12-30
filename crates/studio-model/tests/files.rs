@@ -25,7 +25,7 @@ fn sample() -> (Scene, Id) {
     for (frame, x) in [(0, 0.1), (1, 1e-7), (2, 16777217.0)] {
         let point = StrokePoint { path: PathPoint { position: [x, -x], ..Default::default() }, width: 1.0 / 3.0 };
         let color = Color::Fixed { space: "linear-srgb".into(), rgba: [12.5, 0.0, 0.0, 1.0] };
-        let stroke = Stroke { id: Id::new("s"), color, points: vec![point; 2], pencil: None, extra: vec![] };
+        let stroke = Stroke { id: Id::new("s"), color, points: vec![point; 2], pencil: None, brush: vec![], extra: vec![] };
         let t = cmd::draw_stroke(e.scene(), &layer, frame, stroke, true).unwrap();
         e.apply(t).unwrap();
     }

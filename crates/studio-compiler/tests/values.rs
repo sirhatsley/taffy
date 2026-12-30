@@ -255,7 +255,7 @@ fn colors_follow_the_picture_of_a_color_model() {
 
     let layer = t.drawings("a", &[]);
     let point = StrokePoint { path: PathPoint::default(), width: 2.0 };
-    t.act(|s| cmd::draw_stroke(s, &layer, 0, Stroke { id: Id::new("s"), color: color.clone(), points: vec![point], pencil: None, extra: vec![] }, false));
+    t.act(|s| cmd::draw_stroke(s, &layer, 0, Stroke { id: Id::new("s"), color: color.clone(), points: vec![point], pencil: None, brush: vec![], extra: vec![] }, false));
     let solid = t.node("core.solid", &[("color", color.write())]);
     t.act(|s| Ok(cmd::connect(s, &solid, &cmd::composite(s, &Id::root()).unwrap(), "image")));
     let shown = |t: &mut Test| {

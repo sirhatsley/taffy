@@ -70,6 +70,8 @@ pub struct App {
     prefs: Prefs,
     /// The settings as they were last saved.
     saved_prefs: Prefs,
+    /// Loaded when the start screen first shows.
+    logo: Option<egui::TextureHandle>,
     start: Start,
     /// The side button of the pen.
     side: pen::Shared,
@@ -837,7 +839,7 @@ impl App {
         });
         theme::install(&cc.egui_ctx);
         side.borrow_mut().wakes(&cc.egui_ctx);
-        let mut app = App { gpu, open: None, message: None, waiting: None, closing: false, prefs: Prefs::load(), saved_prefs: Prefs::load(), start: Start::default(), side, dock: Dock::default() };
+        let mut app = App { gpu, open: None, message: None, waiting: None, closing: false, prefs: Prefs::load(), saved_prefs: Prefs::load(), logo: None, start: Start::default(), side, dock: Dock::default() };
         if let Some(dir) = dir {
             app.load(&cc.egui_ctx, &dir, 0);
         }
@@ -1075,14 +1077,15 @@ impl App {
         // In a low window, first the logo is smaller, then the list scrolls.
         let room = ui.max_rect().shrink(EDGE);
         let list = if recent.is_empty() { 0.0 } else { 38.0 + 45.0 * recent.len() as f32 };
-        let logo = (room.height() - 90.0 - list).clamp(80.0, 172.0);
-        let height = (logo + 90.0 + list).min(room.height());
+        let logo_height = (room.height() - 90.0 - list).clamp(80.0, 140.0);
+        let height = (logo_height + 90.0 + list).min(room.height());
         let place = Rect::from_center_size(room.center(), vec2(WIDTH, height));
-        // The recent projects have a back of their own.
-        self.start.background(ui, Rect::from_min_size(place.min, vec2(WIDTH, logo + 90.0)).expand(EDGE));
+        self.start.background(ui);
         let mut to = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(place), |ui| {
-            self.start.logo(ui, logo);
+            let logo = self.logo.get_or_insert_with(|| brand::logo(ui.ctx()));
+            let size = logo.resolution_vec2() * (logo_height / logo.resolution_vec2().y);
+            ui.add(egui::Image::new(&*logo).fit_to_exact_size(size).alt_text(brand::NAME));
             ui.add_space(8.0);
             ui.weak(brand::TAGLINE);
             ui.add_space(14.0);

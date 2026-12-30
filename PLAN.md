@@ -293,7 +293,7 @@ Tiles (32 pixels) skip whole drawings; a grid inside each drawing finds the curv
 
 ## Look
 
-`crates/studio-app/src/theme.rs` has every color, font and icon of the interface, and the parts that all panels share. The brand colors are in `brand.rs`, and the interface is made from them: panels are Licorice, text is Wax paper, and Strawberry pink always means "chosen" or the main button. The playhead is Wax paper. On Windows, the menu bar is also the title bar (`window.rs`). Drawings are blue, effects purple, groups green and sounds teal, in the timeline as in the graph. The start screen (`start.rs`) has pieces of taffy in the shape of the icon that move in loops of their own; they are functions of the time, drawn as meshes. The letters are [Inter](https://rsms.me/inter/), which is included under the SIL Open Font License.
+`crates/studio-app/src/theme.rs` has every color, font and icon of the interface, and the parts that all panels share. The brand colors are in `brand.rs`, and the interface is made from them: panels are Licorice, text is Wax paper, and Strawberry pink always means "chosen" or the main button. The playhead is Wax paper. On Windows, the menu bar is also the title bar (`window.rs`). Drawings are blue, effects purple, groups green and sounds teal, in the timeline as in the graph. The start screen (`start.rs`) has layers of color that roll slowly, like folded taffy; they are functions of the time, drawn as meshes. The letters are [Inter](https://rsms.me/inter/), which is included under the SIL Open Font License.
 
 ## UI toolkit
 

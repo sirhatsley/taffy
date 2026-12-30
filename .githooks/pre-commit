@@ -1,0 +1,16 @@
+#!/bin/sh
+# Refuses commits on main, and commits that leave out new source files.
+
+if [ "$(git symbolic-ref --quiet --short HEAD)" = main ]; then
+    echo "Commits don't go on main. Make a branch first (your changes come along):" >&2
+    echo "  git switch -c feature/short-name" >&2
+    exit 1
+fi
+
+new=$(git ls-files --others --exclude-standard -- ':/crates')
+if [ -n "$new" ]; then
+    echo "These new files aren't in the commit, so it may not build for others:" >&2
+    echo "$new" | sed 's/^/  /' >&2
+    echo "Add them with git add, or stash or ignore them." >&2
+    exit 1
+fi

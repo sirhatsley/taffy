@@ -312,7 +312,7 @@ fn a_blur_keeps_the_amount_of_color_and_a_boil_changes_over_time() {
 
     let mut e = Editor::new(Scene::new("Test", 12));
     let drawing = square(&mut e, [40.0, 40.0], 40.0, [1.0; 4]);
-    let boil = modifier_with(&mut e, Some(&drawing), "core.boil", &[("amount", vec![6.0]), ("size", vec![20.0])]);
+    let boil = modifier_with(&mut e, Some(&drawing), "core.boil", &[("amount", vec![6.0]), ("size", vec![20.0]), ("hold", vec![2.0])]);
     for layer in [&drawing, &boil] {
         let block = e.scene().layers[layer].blocks[0].clone();
         act(&mut e, |s| cmd::resize_block(s, &block, 12));

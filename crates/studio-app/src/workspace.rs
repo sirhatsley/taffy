@@ -490,7 +490,7 @@ impl Layout {
                 (0.35, several(&[Timeline, Functions, Exposure])),
             ]),
             "Drawing" => {
-                let side = split(false, vec![(0.6, one(Brushes)), (0.4, several(&[Color, Drawings, Exposure]))]);
+                let side = split(false, vec![(0.68, one(Brushes)), (0.32, several(&[Color, Drawings, Exposure]))]);
                 rows(vec![(0.74, split(true, vec![(0.78, one(Picture)), (0.22, side)])), (0.0, one(Playback)), (0.26, several(&[Timeline, Graph]))])
             }
             "Nodes" => {

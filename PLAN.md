@@ -29,6 +29,7 @@ Status: 2026-12-30. The goal is one thin path through the whole program: **draw 
 | 20. Pictures and videos | Bitmaps on drawings, picture sequences and videos, copied into the project or referred to | **Built**; to be tried. See "Pictures and videos" |
 | 21. Drawing Peg, Path Peg, inputs in any order | Pegs as a node of their own in every drawing, a peg that travels along a path, and composites whose inputs can be dragged into order | **Built**; to be tried. See "Pegs", "Path Peg" and "Graph view" |
 | 22. Function Editor and more panels | Curves with handles, formulas, a Node Library, Node Groups, Properties, an X-Sheet, Drawings, Notes and History | **Built**; to be tried. See "Function Editor" and "The other panels" |
+| 23. Brushes | Flat nibs, stamps, edges, bristles and grain on strokes that stay curves, 73 brushes in a library, a stabilizer, and tools that change strokes | **Built**; to be tried. See "Brushes" |
 
 Left out of the first version: installing external plugins. The built-in stroke, fill and composite nodes will still use the public node API, so it gets tested early.
 
@@ -60,9 +61,10 @@ cargo run --release -p studio-app -- my-demo
 cargo run -p studio-cli -- render my-demo 5 frame5.png
 cargo run -p studio-cli -- preview my-demo preview.html
 cargo run --release -p studio-render --example speed
+cargo run --release -p studio-render --example brushes brushes.png
 ```
 
-`studio-app` opens Taffy. The built programs are `taffy` and `taffy-cli`; the crates keep their `studio` names. `demo` makes the running girl from the pictures in the README, and `demo my-demo walk` makes a plain walking figure, which is smaller and quicker to draw. `render` draws one frame on the graphics card. `preview.html` plays the scene in Chrome or Edge, which is useful for sharing. `speed` times the renderer.
+`studio-app` opens Taffy. The built programs are `taffy` and `taffy-cli`; the crates keep their `studio` names. `demo` makes the running girl from the pictures in the README, and `demo my-demo walk` makes a plain walking figure, which is smaller and quicker to draw. `render` draws one frame on the graphics card. `preview.html` plays the scene in Chrome or Edge, which is useful for sharing. `speed` times the renderer, and `brushes` draws every brush there is.
 
 | In the program | Does |
 |---|---|
@@ -71,6 +73,10 @@ cargo run --release -p studio-render --example speed
 | Home, End | First or last frame |
 | Drag on the ruler | Scrub |
 | B, E | Brush and eraser, which belong to the Stroke node. E again goes back to the tool before, so a pen button set to E switches between the two |
+| Shift, and Ctrl as well, with the brush | A straight line, and one in steps of 15 degrees |
+| U | Shapes: lines, rectangles and ellipses with the brush. Shift makes them even, Ctrl starts in the middle |
+| R | Reshape: push, smooth, thicken or thin strokes |
+| K, Y | Restyle: gives strokes the brush that is chosen now. Pick brush: goes on with that of a stroke |
 | [, ] | Smaller or larger brush or eraser. With a tool that has no size, this changes the Brush |
 | G, L | Fill, and lines that close gaps, which belong to the Fill node. Shift+click removes a fill |
 | P | Peg, which belongs to the Drawing Peg node |
@@ -148,6 +154,51 @@ The buttons above it set the type of the selected keyframes. The frame and the v
 Tools belong to the selected node, and the bar at the top shows them with their settings. Clicking a drawing on the timeline selects its Stroke node. The letter of a tool of the Fill node selects that node, and the other way round.
 
 **Right-clicking the picture** opens two lists. On the right are commands. On the left are the nodes beside the selected one, such as Stroke and Fill, and below them what is one level up, such as other layers in the group. Typing searches both.
+
+## Brushes
+
+The **Brushes** panel has every brush, with a picture of what it draws. It is part of the Drawing workspace. In others, open it from the Window menu, or click the name of the brush in the bar at the top.
+
+- **Library:** 73 brushes under eleven headings, a search, and favorites with the star. Clicking one changes the brush, but not the color or the stabilizer.
+- **Settings:** everything about the brush. The picture at the top follows. A double click on a slider goes back to the default.
+- **Your own:** "Save as..." keeps the settings under a name. A right click renames or deletes it. "More" saves all of yours to a file, and reads such files. They belong to the program and not to a project.
+
+**It stays a vector brush.** A stroke is still a curve with a width at each point. The brush is saved beside it, as its settings, and what it looks like is worked out for each sample. So it is sharp at any size, it bends along with deformers, and another brush can be put on it later. A plain round line has no brush at all, and draws as quickly as before.
+
+| Settings | What they do |
+|---|---|
+| Size, Opacity, Stabilizer | In the bar at the top. The stabilizer evens out the path without falling behind the pen |
+| Pen | Width and opacity of the lightest touch, how pressure feels, and what speed does |
+| Path | Tapers at both ends, a string that pulls the brush, and drawing behind the other strokes |
+| Tip | A line or one of 23 stamps, roundness and angle for flat nibs, softness, flat ends |
+| Stamps | Spacing, count, scatter, flow, building up, and how much size, angle and flow vary |
+| Edge | Roughness, and paint that gathers at the edge |
+| Bristles | Hairs, the gaps between them, and how dry they are |
+| Grain | Paper, canvas, chalk, dots, hatching and others. It stays on the page, or is new for each stroke, which makes it move with the animation |
+| Color | Hue and lightness that vary from stamp to stamp, or from stroke to stroke |
+
+**What the hand does is kept in the curve:** pressure, speed, tapers and the stabilizer change its places and widths while drawing. Everything else is only the look, and can be changed with **Restyle** (K).
+
+- **Opacity follows the width.** Where a stroke is narrower, the pen was pressed less. If the width hardly changes (Lightest from 95% on), the points keep an opacity instead, like those of a sketch.
+- **The eraser** also takes whole strokes, or what sticks out behind a crossing. What is left keeps its stamps where they were, and so do strokes that grow with Draw On.
+- **Fills** go by the line in the middle and its width, not by the look. A stamp or a rough edge doesn't change where a fill ends.
+- **Speed** is the distance between two reports of the pen, so it depends a little on the tablet. A mouse has no pressure, but speed and tapers work.
+- Pictures in lists show every stroke as a plain line.
+
+### Compared with other programs
+
+What other programs have for the same things, and what Taffy does:
+
+| Elsewhere | Here |
+|---|---|
+| Toon Boom Harmony: solid vector brushes with a size, roundness and angle, and textured vector brushes that use bitmaps | Both in one. Grain and stamps are formulas and curves instead of bitmaps |
+| Harmony: smoothing of the center line; Procreate: StreamLine; Clip Studio Paint: stabilization | Stabilizer, and Pull string |
+| Illustrator: calligraphic, scatter, art, bristle and pattern brushes | Flat nibs, stamps with scatter, bristles, and stamps that follow the line. Stretching a picture along the line (art brushes) is missing |
+| Procreate: taper, shape, grain, and dynamics for speed and jitter. Harmony: size by pressure, speed or tilt, and tapers | Path, Tip, Grain, Pen and the Vary settings. Tilt is missing |
+| Krita: sensors for pressure, speed, drawing angle, and random values for each dab or stroke | Pressure, speed, Follow the line, and random values. Each sensor has a fixed purpose here |
+| Clip Studio Paint: spraying effect, starting and ending, watercolor edge, vector eraser, redrawing the width of lines | Scatter and Count, tapers, Wet edge, "Up to crossings", and Reshape |
+
+Sources: [Harmony: Brush Tool Properties](https://docs.toonboom.com/help/harmony-25/essentials/reference/tool-properties/brush-tool-properties.html), [Harmony: Creating a Solid Brush](https://docs.toonboom.com/help/harmony-24/premium/drawing/create-solid-brush.html), [Illustrator: Brushes](https://learn.adobe.com/illustrator/using/brushes.html), [Procreate: Brush Studio Settings](https://help.procreate.com/procreate/handbook/brushes/brush-studio-settings), [Krita: Sensors](https://docs.krita.org/Sensors), [Clip Studio Paint: Customizing brush tools](https://help.clip-studio.com/en-us/manual_en/240_brushes/Customizing_brush_tools.htm).
 
 ## Pegs
 
@@ -497,7 +548,10 @@ The output itself has one input, so connecting something else replaces what was 
 - Rows on the timeline for each animated setting, and copying keyframes in the Function Editor
 - Formulas that read other nodes. Wires can do that for now
 - Typing drawing names into the X-Sheet
-- Selecting and changing strokes, and a smoothing setting for the pen
+- Selecting strokes with a box, and moving their single points. Reshape and Restyle change strokes that are there
+- The tilt and the turn of a pen, which the window library doesn't pass on
+- Stamps drawn by the user, and pictures that are stretched along a stroke
+- A second brush inside of a brush, and blending with what is under a stroke
 - Erasing only part of a line's width, and erasing boundary lines one at a time. The eraser cuts strokes along their length
 - Adding named colors
 - Lip-sync for several voices on one layer, and changing single mouths by hand

@@ -73,6 +73,7 @@ See `COMPILER.md` for the full design.
 - Each sample casts a ray and counts curve crossings to decide inside or outside.
 - Each drawing has a grid that lists the curves near each cell, so a sample tests only a few.
 - A stroke is the area covered by a round brush that changes size along its centerline. Samples are tested against that directly, so no outline is needed.
+- A stroke can have a brush: a flat nib or stamps, with edges, bristles and grain. These are curves and formulas too, never pictures, and are kept as settings beside the curve.
 - The Slug algorithm is useful prior art. Its patent has been dedicated to the public domain.
 
 ### 4.5 Depth and compositing

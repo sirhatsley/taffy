@@ -12,7 +12,9 @@ Taffy is a free, open-source 2D animation program for people who like to play. D
 
 ## What it does
 
-- **Drawing** with pen pressure, an eraser, onion skin, sketch layers, and fills that close small gaps
+- **Drawing** with pen pressure, a stabilizer, onion skin, sketch layers, and fills that close small gaps
+- **A library of vector brushes:** inks, pencils, charcoal, paint, calligraphy, sprays and stamps that stay sharp at any size, with settings to make your own
+- **Changing strokes** that are there: push, smooth or thicken them, give them another brush, or erase up to a crossing
 - **Bending drawings** with curves, a mesh, or brushes that push the picture around
 - **A timeline** with keyframes, looping blocks, and drawing on twos or threes, and an X-sheet
 - **A function editor** with curves and formulas

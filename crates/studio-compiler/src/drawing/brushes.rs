@@ -6,10 +6,10 @@
 
 use super::stroke::BRUSH;
 use crate::node::Given::{self, Choice as C, Number as N, Switch as S};
-use crate::node::Preset;
+use crate::node::ToolPreset;
 
-const fn preset(group: &'static str, name: &'static str, hint: &'static str, values: &'static [(&'static str, Given)]) -> Preset {
-    Preset { name, group, hint, tool: BRUSH, values }
+const fn preset(group: &'static str, name: &'static str, hint: &'static str, values: &'static [(&'static str, Given)]) -> ToolPreset {
+    ToolPreset { name, group, hint, tool: BRUSH, values }
 }
 
 const BASIC: &str = "Basic";
@@ -24,7 +24,7 @@ const TONE: &str = "Tone and texture";
 const NATURE: &str = "Nature";
 const DECOR: &str = "Decoration";
 
-pub const PRESETS: &[Preset] = &[
+pub const PRESETS: &[ToolPreset] = &[
     preset(BASIC, "Round", "A plain round brush. The quickest to draw", &[]),
     preset(BASIC, "Even line", "One width, whatever the pressure", &[("size", N(5.0)), ("lightest", N(100.0))]),
     preset(BASIC, "Bold round", "For thick outlines", &[("size", N(22.0)), ("lightest", N(35.0))]),
@@ -138,5 +138,15 @@ mod tests {
         let mut groups: Vec<&str> = PRESETS.iter().map(|p| p.group).collect();
         groups.dedup();
         assert_eq!(groups.len(), groups.iter().collect::<BTreeSet<_>>().len());
+    }
+
+    #[test]
+    fn every_brush_shows_something_in_its_picture() {
+        for p in PRESETS {
+            let values = p.values.iter().map(|(name, v)| (name.to_string(), v.value())).collect();
+            let picture = Stroke.sample(BRUSH, &values, [0; 3], [96, 32]).unwrap();
+            let covered = picture.iter().map(|c| f32::from(c[3]) / 255.0).sum::<f32>() / picture.len() as f32;
+            assert!((0.004..0.8).contains(&covered), "{}: {covered}", p.name);
+        }
     }
 }

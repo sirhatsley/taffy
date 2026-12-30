@@ -172,8 +172,13 @@ fn mapped(result: MapResult, node: &str) -> Result<[f32; 2], (MapResult, &str)> 
 
 /// A stroke alone, as the shapes of a cel.
 fn only(stroke: &Stroke) -> CelShapes {
-    let alone = Arc::new(ShapeSet::new(Shape::stroke(stroke).into_iter().collect()));
-    if stroke.pencil.is_some() { CelShapes { sketches: alone, ..CelShapes::default() } } else { CelShapes { strokes: alone, ..CelShapes::default() } }
+    let set = |shape: Option<Shape>| Arc::new(ShapeSet::new(shape.into_iter().collect()));
+    // Some brushes give their points an opacity as well, but a sketch has no brush.
+    if stroke.pencil.is_some() && stroke.brush.is_empty() {
+        CelShapes { sketches: set(Shape::stroke(stroke)), ..CelShapes::default() }
+    } else {
+        CelShapes { strokes: set(Shape::line(stroke)), ..CelShapes::default() }
+    }
 }
 
 /// Compiles frames. Keep one for as long as a project is open, so shaders and

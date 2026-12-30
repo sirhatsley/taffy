@@ -5,13 +5,13 @@ use super::brushes::PRESETS;
 use super::erase::{Amount, Eraser};
 use super::reshape::{HOW, Reshaping};
 use super::restyle::{self, Restyling, WHAT};
-use super::{NO_ART, SHAPES_KERNEL, SOFT_BLACK, copied, shapes_area, tolerance};
+use super::{NO_ART, SOFT_BLACK, copied, shapes_area, tolerance};
 use crate::area::Area;
 use crate::color::Swatches;
 use crate::icons;
 use crate::ink;
 use crate::node::{
-    Changes, Data, Eval, Gesture, GpuType, GpuValue, Line, NodeType, Overlay, Pointer, Preset, Preview, Role, Section, Setting, Socket, Style,
+    Changes, Data, Eval, Gesture, GpuType, GpuValue, Line, NodeType, Overlay, Pointer, ToolPreset, Preview, Role, Section, Setting, Socket, Style,
     Tool, ValueType,
 };
 use crate::shape::Shape;
@@ -207,7 +207,7 @@ impl NodeType for Stroke {
         let line = colors.find(|name| name.eq_ignore_ascii_case("line"));
         line.map_or(vec![], |c| vec![("color".into(), c.write())])
     }
-    fn presets(&self) -> &[Preset] {
+    fn presets(&self) -> &[ToolPreset] {
         PRESETS
     }
     fn sample(&self, tool: &str, values: &Object, ink: [u8; 3], size: [usize; 2]) -> Option<Vec<[u8; 4]>> {
@@ -267,7 +267,10 @@ impl NodeType for Stroke {
         shapes_area(values)
     }
     fn kernel(&self) -> &str {
-        SHAPES_KERNEL
+        "
+fn sample(p: vec2f, ctx: Ctx) -> vec4f {
+    return strokes_color(params.shapes, p);
+}"
     }
 }
 
@@ -442,7 +445,8 @@ fn sample(values: &Object, ink: [u8; 3], [wide, tall]: [usize; 2]) -> Vec<[u8; 4
     // Everything gets smaller together if the brush doesn't fit.
     let stamps = !is_line(values);
     let spread = if stamps { 1.0 + number("scatter", 0.0) / 100.0 * 1.4 } else { 1.0 };
-    let shown = size.clamp(if stamps { h * 0.2 } else { h * 0.05 }, h * if stamps { 0.5 } else { 0.42 } / spread.powf(0.6));
+    let most = h * if stamps { 0.5 } else { 0.42 } / spread.powf(0.6);
+    let shown = size.clamp((h * if stamps { 0.2 } else { 0.05 }).min(most), most);
     let scale = shown / size;
     let points: Vec<_> = (0..=120).map(|i| {
         let t = i as f32 / 120.0;
@@ -453,7 +457,11 @@ fn sample(values: &Object, ink: [u8; 3], [wide, tall]: [usize; 2]) -> Vec<[u8; 4
     }).collect();
     let part = |name| number(name, 0.0) / 100.0;
     let hand = Brush { feel: part("feel"), taper: [part("taperIn"), part("taperOut")], ..Brush::plain(size, number("lightest", 10.0) / 100.0) };
-    let stroke = drawn(&points, &hand, values, &Id::parse("s-sample").expect("is valid"), scale, 0.05);
+    let mut stroke = drawn(&points, &hand, values, &Id::parse("s-sample").expect("is valid"), scale, 0.05);
+    // A plain line has no brush, but `color_at` needs one, even without settings.
+    if stroke.brush.is_empty() {
+        stroke.brush = vec![("seed".into(), Value::int(0))];
+    }
     let mut out = vec![[ink[0], ink[1], ink[2], 0]; wide * tall];
     let Some(shape) = Shape::stroke(&stroke) else { return out };
     // Gray has no hue to vary.

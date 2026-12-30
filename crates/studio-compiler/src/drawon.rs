@@ -196,7 +196,7 @@ impl NodeType for DrawOn {
         let Some(Data::Shapes(strokes)) = eval.input(STROKES) else { return vec![GpuValue::Shapes(Arc::default())] };
         let part = |name, default| (eval.number(name, default) / 100.0).clamp(0.0, 1.0);
         let strokes = drawn(&strokes, part("start", 0.0), part("end", 100.0), eval.choice("order", &ORDER) == 1, eval.switch("reverse", false), eval.number("taper", 0.0).max(0.0));
-        vec![GpuValue::Shapes(Arc::new(ShapeSet::new(strokes.iter().filter_map(Shape::stroke).collect())))]
+        vec![GpuValue::Shapes(Arc::new(ShapeSet::new(strokes.iter().filter_map(Shape::line).collect())))]
     }
     fn area(&self, values: &[GpuValue], _input: Area) -> Area {
         match values {
@@ -211,7 +211,7 @@ impl NodeType for DrawOn {
         MapResult::Point(point)
     }
     fn kernel(&self) -> &str {
-        "fn sample(p: vec2f, ctx: Ctx) -> vec4f { return shapes_color(params.shapes, p); }"
+        "fn sample(p: vec2f, ctx: Ctx) -> vec4f { return strokes_color(params.shapes, p); }"
     }
 }
 

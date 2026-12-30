@@ -751,3 +751,20 @@ fn pictures_hold_where_the_rate_is_lower() {
     let shown: Vec<f32> = (0..10).map(|f| reds(&compile(&mut c, &e, f))[0]).collect();
     assert_eq!(shown, [0.0, 1.0, 2.0, 2.0, 2.0, 5.0, 5.0, 7.0, 8.0, 9.0]);
 }
+
+#[test]
+fn a_brush_that_only_changes_its_opacity_is_drawn_with_the_strokes_and_not_the_sketch() {
+    let (mut e, mut c) = (editor(), compiler());
+    c.set_editing(BTreeMap::new());
+    let layer = drawing(&mut e, &Id::root(), 1.0);
+    act(&mut e, |s| cmd::add_part_to_layer(s, &layer, &Node::new("core.sketch"), true));
+    let cel = e.scene().cel_at(&layer, 0).unwrap().clone();
+    let kinds = |c: &mut Compiler, stroke: &Stroke| -> Vec<Kind> {
+        c.compile_live(e.scene(), &BTreeMap::new(), 0, &cel, stroke).shapes.iter().map(|s| s.kind).collect()
+    };
+    let pencil = Stroke { pencil: Some(9.0), ..stroke(2.0) };
+    assert!(kinds(&mut c, &pencil).contains(&Kind::Pencil));
+    let airbrush = Stroke { brush: vec![("softness".into(), json::Value::float(80.0))], ..pencil };
+    let all = kinds(&mut c, &airbrush);
+    assert!(all.contains(&Kind::Brush) && !all.contains(&Kind::Pencil), "{all:?}");
+}

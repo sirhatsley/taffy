@@ -19,6 +19,7 @@
 use crate::node::{Input, Setting};
 use crate::shape::{Curve, Kind, Shape, cubic, quadratics};
 use crate::tips::{self, TIPS};
+use std::f32::consts::{FRAC_1_SQRT_2, PI, TAU};
 use studio_model::json::{Object, Value};
 use studio_model::{Stroke, StrokePoint};
 
@@ -32,6 +33,7 @@ const THIN: f32 = 0.05;
 
 pub const GRAINS: [&str; 11] = ["None", "Paper", "Canvas", "Chalk", "Speckle", "Fibers", "Dots", "Lines", "Crosshatch", "Streaks", "Marble"];
 const STREAKS: usize = 9;
+const MARBLE: usize = 10;
 
 pub const TIP: &[Setting] = &[
     Setting::choice("tip", "Shape", &TIPS).hint("What the brush leaves behind. \"Line\" covers the whole line, and everything else is stamped along it"),
@@ -197,9 +199,10 @@ pub fn after(stroke: &Stroke, gone: &[StrokePoint]) -> Object {
     brush
 }
 
-/// Four numbers from 0 to 1 that always are the same for these.
-fn random(seed: u32, index: u32, more: u32) -> [f32; 4] {
-    let mut n = (u64::from(seed) << 32 | u64::from(index)).wrapping_add(u64::from(more).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+/// Eight numbers from 0 to 1 that always are the same for these.
+fn random(seed: u32, index: u32, more: u32) -> [f32; 8] {
+    // Each takes eight steps, so none of them comes twice.
+    let mut n = (u64::from(seed) << 32 | u64::from(index)).wrapping_add(8 * u64::from(more)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     std::array::from_fn(|_| {
         n = n.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = n;
@@ -337,16 +340,18 @@ pub(crate) fn shape(stroke: &Stroke) -> Option<Shape> {
         let (flow, hue, light) = (part("flow"), part("hue"), part("light"));
         let mut stamp = |at: P, way: P, width: f32, index: u32| {
             for i in 0..count as u32 {
-                let (a, b) = (random(seed, index, 2 * i), random(seed, index, 2 * i + 1));
+                // Up to 16 stamps in one place, with eight numbers each.
+                let r = random(seed, index.wrapping_mul(128), i);
+                let (a, b) = ([r[0], r[1], r[2], r[3]], [r[4], r[5], r[6]]);
                 let half = width / 2.0 * (1.0 - vary_size * a[0]);
                 if half < 1e-4 * full {
                     continue;
                 }
-                let (sin, cos) = (a[1] * std::f32::consts::TAU).sin_cos();
+                let (sin, cos) = (a[1] * TAU).sin_cos();
                 let away = scatter * width * a[2].sqrt();
                 let at = [at[0] + away * cos, at[1] + away * sin];
                 let along = if follow { way[1].atan2(way[0]) } else { 0.0 };
-                let (sin, cos) = (turn + along + vary_angle * (a[3] - 0.5) * std::f32::consts::TAU).sin_cos();
+                let (sin, cos) = (turn + along + vary_angle * (a[3] - 0.5) * TAU).sin_cos();
                 let (p, o) = match stroke.pencil {
                     // The width of a pencil is the same everywhere.
                     Some(_) => (1.0, 1.0),
@@ -382,7 +387,7 @@ pub(crate) fn shape(stroke: &Stroke) -> Option<Shape> {
         fade_stamps(stroke, &rows, &mut more);
     }
 
-    let own = random(seed, 0, 1_000);
+    let own = random(seed, u32::MAX, 0);
     let whole = tip == tips::LINE;
     let [hue, light] = if whole { [part("hue") * (own[0] - 0.5), part("light") * (2.0 * own[1] - 1.0)] } else { [0.0; 2] };
     let moved = if switch(brush, "grainMoves") { [own[2] * 512.0, own[3] * 512.0] } else { [0.0; 2] };
@@ -439,12 +444,12 @@ fn noise_at(p: P, seed: u32) -> f32 {
     let s = t.map(|t| t * t * t * (t * (t * 6.0 - 15.0) + 10.0));
     let lattice = |x: i32, y: i32| {
         let at = [corner[0] as i32 + x, corner[1] as i32 + y].map(|n| n as u32);
-        let angle = 6.2831853 * hash([at[0].wrapping_add(seed.wrapping_mul(7919)), at[1]])[0];
+        let angle = TAU * hash([at[0].wrapping_add(seed.wrapping_mul(7919)), at[1]])[0];
         angle.cos() * (t[0] - x as f32) + angle.sin() * (t[1] - y as f32)
     };
     let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
     let n = mix(mix(lattice(0, 0), lattice(1, 0), s[0]), mix(lattice(0, 1), lattice(1, 1), s[0]), s[1]);
-    (0.5 + 0.7071 * n).clamp(0.0, 1.0)
+    (0.5 + FRAC_1_SQRT_2 * n).clamp(0.0, 1.0)
 }
 /// Noise that uses the whole range from 0 to 1.
 fn bumps(p: P, seed: u32) -> f32 {
@@ -460,30 +465,34 @@ fn fract(n: f32) -> f32 {
 
 /// How high the surface is at a place, from 0 to 1.
 fn surface(kind: usize, q: P) -> f32 {
-    const TURN: f32 = 6.2831853;
-    let turned = [(q[0] + q[1]) * 0.7071068, (q[1] - q[0]) * 0.7071068];
-    let times = |x: f32, y: f32| [q[0] * x, q[1] * y];
-    match kind {
-        1 => 0.65 * bumps(q, 11) + 0.35 * bumps(times(2.3, 2.3), 12),
-        2 => {
-            let cell = q.map(f32::floor);
-            let over = fract((cell[0] + cell[1]) * 0.5) > 0.25;
-            let thread = (std::f32::consts::PI * fract(if over { q[1] } else { q[0] })).sin();
-            0.6 * thread + 0.4 * bumps(times(0.8, 0.8), 13)
-        }
-        3 => 0.45 * bumps(times(0.4, 0.4), 14) + 0.55 * bumps(times(2.2, 2.2), 15),
+    let turned = [(q[0] + q[1]) * FRAC_1_SQRT_2, (q[1] - q[0]) * FRAC_1_SQRT_2];
+    // The scales of two layers of noise, and how much the second one counts.
+    let (coarse, fine, share) = match kind {
+        1 => ([1.0; 2], [2.3; 2], 0.35),
+        2 => ([1.0; 2], [0.8; 2], 0.4),
+        3 => ([0.4; 2], [2.2; 2], 0.55),
         4 => {
             let r = random_at(q, 16);
-            let (dx, dy) = (fract(q[0]) - 0.25 - 0.5 * r[0], fract(q[1]) - 0.25 - 0.5 * r[1]);
-            (dx.hypot(dy) * (1.3 + 3.0 * random_at(q, 17)[0])).min(1.0)
+            let away = (fract(q[0]) - 0.25 - 0.5 * r[0]).hypot(fract(q[1]) - 0.25 - 0.5 * r[1]);
+            return (away * (1.3 + 3.0 * fract(16.0 * (r[0] + r[1])))).min(1.0);
         }
-        5 => bumps(times(0.16, 1.6), 18),
-        6 => 0.5 + 0.25 * ((TURN * turned[0]).cos() + (TURN * turned[1]).cos()),
-        7 => 0.5 + 0.5 * (TURN * turned[0]).cos(),
-        8 => (0.5 + 0.5 * (TURN * turned[0]).cos()).max(0.5 + 0.5 * (TURN * turned[1]).cos()),
-        9 => 0.6 * bumps(times(0.12, 1.0), 19) + 0.4 * bumps(times(0.3, 2.7), 20),
-        _ => 1.0 - (2.0 * bumps([q[0] * 0.5 + bumps(q, 21), q[1] * 0.5], 22) - 1.0).abs(),
+        5 => ([0.16, 1.6], [0.4, 4.0], 0.2),
+        6 => return 0.5 + 0.25 * ((TAU * turned[0]).cos() + (TAU * turned[1]).cos()),
+        7 => return 0.5 + 0.5 * (TAU * turned[0]).cos(),
+        8 => return 0.5 + 0.5 * (TAU * turned[0]).cos().max((TAU * turned[1]).cos()),
+        STREAKS => ([0.12, 1.0], [0.3, 2.7], 0.4),
+        _ => ([1.0; 2], [0.5; 2], 1.0),
+    };
+    let mut a = bumps([q[0] * coarse[0], q[1] * coarse[1]], 11);
+    let warp = if kind == MARBLE { a } else { 0.0 };
+    let b = bumps([q[0] * fine[0] + warp, q[1] * fine[1]], 12);
+    if kind == 2 {
+        // Threads that go over and under each other.
+        let over = fract((q[0].floor() + q[1].floor()) * 0.5) > 0.25;
+        a = (PI * fract(if over { q[1] } else { q[0] })).sin();
     }
+    let height = a + (b - a) * share;
+    if kind == MARBLE { 1.0 - (2.0 * height - 1.0).abs() } else { height }
 }
 /// How much paint stays on a surface.
 fn grain(height: f32, depth: f32, contrast: f32, press: f32) -> f32 {
@@ -511,7 +520,7 @@ fn varied(color: [f32; 4], hue: f32, light: f32) -> [f32; 4] {
     let [r, g, b, a] = color;
     let mut c = [r, g, b];
     if hue != 0.0 {
-        let (sin, cos) = (hue * 6.2831853).sin_cos();
+        let (sin, cos) = (hue * TAU).sin_cos();
         let gray = (r + g + b) / 3.0 * (1.0 - cos);
         let k = 0.57735027 * sin;
         c = [r * cos + (b - g) * k + gray, g * cos + (r - b) * k + gray, b * cos + (g - r) * k + gray].map(|n| n.max(0.0));
@@ -551,7 +560,7 @@ pub fn color_at(shape: &Shape, color: [f32; 4], p: P) -> [f32; 4] {
     let kind = h1[0] as usize;
     let own = h2[7];
     let q = [p[0] * h1[1] + h1[4], p[1] * h1[1] + h1[5]];
-    let high = if kind > 0 { surface(kind, q) } else { 1.0 };
+    let high = if kind > 0 && (kind != STREAKS || h0[3] > 0.0) { surface(kind, q) } else { 1.0 };
     let bump = [p[0] * freq + own, p[1] * freq - own];
     let near = |c: &Curve| {
         let r = c[6].max(c[7]);
@@ -561,7 +570,9 @@ pub fn color_at(shape: &Shape, color: [f32; 4], p: P) -> [f32; 4] {
         let edge = if rough > 0.0 { 1.0 - 0.7 * rough * bumps(bump, 26) } else { 1.0 };
         let nib = |v: P| [h0[0] * v[0] + h0[1] * v[1], h0[1] * v[0] + h0[2] * v[1]];
         let directed = h1[6] > 0.0 || kind == STREAKS;
-        let (mut strongest, mut inside, mut nearest) = (0.0f32, 1.0f32, 2.0f32);
+        let (mut strongest, mut inside) = (0.0f32, 1.0f32);
+        // How far along and across the line it is there, and the pressure.
+        let (mut nearest, mut thick) = ([0.0, 0.0, 1.0, 2.0], 1.0);
         for (c, m) in shape.curves.iter().zip(more).filter(|(c, _)| near(c)) {
             let a = nib([c[0] - p[0], c[1] - p[1]]);
             let b = nib([c[2] - c[0], c[3] - c[1]]);
@@ -608,19 +619,27 @@ pub fn color_at(shape: &Shape, color: [f32; 4], p: P) -> [f32; 4] {
             // Hairs and streaks go on straight at the ends.
             let across = (v[0] * q[1] - v[1] * q[0]) / fast;
             let along = along - (v[0] * q[0] + v[1] * q[1]) / fast / h2[6];
-            if h1[6] > 0.0 {
-                strong *= bristle([h1[6], h1[7], h2[0], own], 0.5 + 0.5 * across / radius, along, press);
-            }
-            if kind > 0 {
-                let height = if kind == STREAKS { surface(kind, [along * h2[6] * h1[1], across * h1[1] + own]) } else { high };
-                strong *= grain(height, h1[2], h1[3], press);
-            }
             // Those have to follow the nearest part of the line, or the ends of its
             // curves would show. Everything else is as strong as it gets.
-            if !directed {
-                strongest = strongest.max(strong);
-            } else if away < nearest {
-                (nearest, strongest) = (away, strong);
+            if directed {
+                if away < nearest[3] {
+                    (nearest, thick, strongest) = ([along, across, press, away], radius, strong);
+                }
+                continue;
+            }
+            if kind > 0 {
+                strong *= grain(high, h1[2], h1[3], press);
+            }
+            strongest = strongest.max(strong);
+        }
+        if directed && strongest > 0.0 {
+            let [along, across, press, _] = nearest;
+            if h1[6] > 0.0 {
+                strongest *= bristle([h1[6], h1[7], h2[0], own], 0.5 + 0.5 * across / thick, along, press);
+            }
+            let height = if kind == STREAKS { surface(kind, [along * h2[6] * h1[1], across * h1[1] + own]) } else { high };
+            if kind > 0 {
+                strongest *= grain(height, h1[2], h1[3], press);
             }
         }
         if wet > 0.0 {
@@ -663,4 +682,86 @@ pub fn color_at(shape: &Shape, color: [f32; 4], p: P) -> [f32; 4] {
     }
     let all = if h2[4] > 0.0 { sum } else { unit.map(|n| n * most) };
     all.map(|n| n * h2[3])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use studio_model::{Color, Id, PathPoint};
+
+    fn line(brush: Object) -> Stroke {
+        let point = |x: f32, width| StrokePoint { path: PathPoint { position: [x, 0.0], handle_in: [-100.0, 0.0], handle_out: [100.0, 0.0] }, width };
+        let color = Color::Fixed { space: "linear-srgb".into(), rgba: [0.0, 0.0, 0.0, 1.0] };
+        Stroke { id: Id::new("s"), color, points: vec![point(0.0, 10.0), point(300.0, 20.0)], pencil: None, brush, extra: vec![] }
+    }
+    fn brush(values: &[(&str, Value)]) -> Object {
+        save(&values.iter().map(|(name, v)| (name.to_string(), v.clone())).collect(), 20.0, 0.1, 1.0, 9)
+    }
+    fn stamps() -> Object {
+        brush(&[("tip", Value::text("Leaf")), ("spacing", Value::float(80.0)), ("scatter", Value::float(50.0)), ("sizeJitter", Value::float(50.0)), ("angleJitter", Value::float(50.0))])
+    }
+
+    #[test]
+    fn stamps_are_as_far_apart_as_the_line_is_wide() {
+        let even = brush(&[("tip", Value::text("Star")), ("spacing", Value::float(100.0))]);
+        let shape = shape(&line(even)).unwrap();
+        let x: Vec<f32> = shape.curves.iter().map(|c| c[0]).collect();
+        let gaps: Vec<f32> = x.windows(2).map(|x| x[1] - x[0]).collect();
+        assert!(x[0] == 0.0 && gaps.is_sorted() && (gaps[0] - 10.2).abs() < 0.3 && (gaps[gaps.len() - 1] - 19.5).abs() < 0.6, "{gaps:?}");
+        assert!((shape.curves[0][6] - 5.0).abs() < 0.1, "half as large as the line is wide");
+    }
+
+    #[test]
+    fn what_is_left_of_a_stroke_keeps_its_stamps_where_they_were() {
+        let whole = line(stamps());
+        let cut = |stroke: &Stroke, from: f32| {
+            // The part of the straight line from `from` on, and the one before.
+            let width = |x: f32| 10.0 + 10.0 * x / 300.0;
+            let point = |x: f32, third: f32| StrokePoint { path: PathPoint { position: [x, 0.0], handle_in: [-third, 0.0], handle_out: [third, 0.0] }, width: width(x) };
+            let start = stroke.points[0].path.position[0];
+            let gone = [point(start, (from - start) / 3.0), point(from, (from - start) / 3.0)];
+            Stroke { points: vec![point(from, (300.0 - from) / 3.0), point(300.0, (300.0 - from) / 3.0)], brush: after(stroke, &gone), ..stroke.clone() }
+        };
+        let once = cut(&whole, 120.0);
+        // Cutting twice is the same as cutting once.
+        let twice = cut(&cut(&whole, 50.0), 120.0);
+        let all = shape(&whole).unwrap();
+        for part in [once, twice] {
+            let part = shape(&part).unwrap();
+            assert!((8..all.curves.len()).contains(&part.curves.len()));
+            let skipped = all.curves.len() - part.curves.len();
+            for (i, c) in part.curves.iter().enumerate() {
+                let before = all.curves[skipped + i];
+                assert!((0..8).all(|k| (c[k] - before[k]).abs() < 0.2), "stamp {i}: {c:?} {before:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn settings_survive_on_a_stroke_and_strange_ones_do_no_harm() {
+        let values: Object = [("tip", Value::text("Leaf")), ("grain", Value::text("Chalk")), ("grainSize", Value::float(5.0)), ("scatter", Value::float(40.0))].map(|(k, v)| (k.to_string(), v)).to_vec();
+        // The drawing is shown at half its size.
+        let stroke = line(save(&values, 20.0, 0.25, 2.0, 1));
+        assert_eq!(number(&stroke.brush, "grainSize"), 10.0);
+        let back = load(&stroke, 2.0);
+        for (name, value) in values.iter().chain(&vec![("size".into(), Value::float(10.0)), ("lightest".into(), Value::float(25.0))]) {
+            assert_eq!(find(&back, name), Some(value), "{name}");
+        }
+        let odd = [
+            vec![("tip".to_string(), Value::text("Of another version"))],
+            vec![("tip".into(), Value::text("Dot")), ("spacing".into(), Value::float(-4.0)), ("count".into(), Value::float(1e9)), ("full".into(), Value::float(-1.0))],
+            vec![("grain".into(), Value::Bool(true)), ("grainSize".into(), Value::float(0.0)), ("least".into(), Value::float(7.0)), ("seed".into(), Value::text("x")), ("start".into(), Value::Array(vec![]))],
+            vec![("roundness".into(), Value::Null), ("roughSize".into(), Value::float(0.0)), ("bristles".into(), Value::float(-3.0))],
+        ];
+        for brush in odd {
+            let mut stroke = line(brush);
+            let shape = super::shape(&stroke).unwrap();
+            assert!(shape.curves.len() <= 17 * MOST as usize && color_at(&shape, [0.0, 0.0, 0.0, 1.0], [150.0, 1.0]).iter().all(|n| n.is_finite()));
+            // Without any width, there may be nothing to draw.
+            stroke.points.iter_mut().for_each(|p| p.width = 0.0);
+            super::shape(&stroke);
+            stroke.points.clear();
+            assert!(super::shape(&stroke).is_none());
+        }
+    }
 }

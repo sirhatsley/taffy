@@ -91,7 +91,7 @@ fn sample(p: vec2f, ctx: Ctx) -> vec4f {
 }
 ```
 
-`params`, `input_image`, `Ctx`, `shapes_color` (which draws a list of strokes or fills), `number_at` and `point_at` (which read a list of numbers) and `random` are supplied by the compiler. In Rust, the node lists its parameters, works out their values for each frame, and states its role:
+`params`, `input_image`, `Ctx`, `shapes_color` (which draws a list of strokes or fills; `strokes_color`, `fills_color` and `pencils_color` draw only one kind, and make a much smaller shader), `number_at` and `point_at` (which read a list of numbers) and `random` are supplied by the compiler. In Rust, the node lists its parameters, works out their values for each frame, and states its role:
 
 | Role | Meaning |
 |---|---|
@@ -112,6 +112,7 @@ What the user sees over the picture is part of the node type, so plugins have th
 - **Tools** are listed in `tools()`, each with an icon made of lines, a letter, and settings of its own, such as a brush size. The program shows them, keeps their values, and passes on what the pen does, with its **pressure**. There are two ways to receive it:
   - `gesture(eval)` returns an object that gets every position from a press to a release, can show a preview, and makes one change at the end. Brushes and erasers work like this. The preview is asked for in every redraw, so a brush can go on while the pen is still. It can also change the node's settings, which is how the Displacement Brush shows its work.
   - `pointer(eval, pointer)` receives presses, drags, double presses, Enter and Esc one by one, and can change something each time.
+- **Presets** are ready-made settings for tools, from `presets()`, such as brushes. A tool with more settings than fit beside it lists them in `more`, under headings. The Brushes panel shows both, and gets its pictures from `sample(tool, values, ink, size)`. `Changes::settings` gives a tool new values, such as those picked up from a stroke. Settings in `keeps` belong to the hand, so presets leave them alone.
 - A tool with `draws` can start a new drawing on an empty or held frame. One with `stays` remains picked when another node of the same type is selected. With `returns`, as erasers have, its letter goes back to the tool before when it is already used. `first_tool` starts one by itself. `Eval::tool` tells `evaluate` as well, so the node can show the drawing without the effect.
 - **The [ and ] keys** go to `resize(tool, values, to)`, whatever tool is used. It returns new values for settings of the tools. By default, that is the `size` of the tool, or of the node's first tool with one. If it returns nothing, the Stroke node gets the key instead.
 - **Fields** are buttons, names and notes that aren't settings, such as "Generate lines" or the names of pegs.
@@ -205,8 +206,8 @@ for (var i = tiles[t]; i < tiles[t + 1] && acc.a < 0.9999; i++) {
 | Layers | Program number, first slot, and for other frames in the onion skin their color and opacity, sorted front to back |
 | Slots | For each node in a layer, where its parameters start |
 | Parameters | All node parameters, packed together, with the lists of numbers they point to |
-| Shapes | Color, kind and first curve of each stroke or fill, and the width of a pencil stroke |
-| Curves | Quadratic Béziers for all visible shapes |
+| Shapes | Color, kind and first curve of each stroke or fill, how many curves it has, and the width of a pencil stroke |
+| Curves | Quadratic Béziers for all visible shapes, and after those of a stroke with a brush what the brush needs |
 | Tiles | For each tile, where its list of layers starts, then all the lists |
 | Grids | For each drawing, the curves near each cell |
 | Pictures | A texture with pieces of 256 x 256 pixels. Where each piece of a picture is comes after the other parameters |
@@ -228,6 +229,17 @@ Each drawing's strokes and fills have their own grid, in the drawing's own space
 - Cells start small and are made larger when wide strokes or large fills would make the grid too big.
 
 The format is described in `grid.rs`.
+
+### Brushes
+
+A stroke with a `brush` is a kind of shape of its own. `ink.rs` turns the settings into rows beside its curves, whenever the drawing changes:
+
+- **A line** has the curves of the stroke. A flat nib is a round one in a space that is stretched, so the search for the nearest place stays the same. How far along the stroke a curve is, its opacity and the pressure come in a second row for each curve.
+- **Stamps** have one curve each, which is only a place and a size, so the grid finds them like any other. The second row turns a point into the stamp's own space. The outline of the stamp is there once for the whole stroke, and tested like a fill.
+
+Edges, bristles and grain are formulas in `studio_brush_color`. The same calculation is in `ink::color_at` for small pictures, and a test compares the two for every brush. Change both together.
+
+Graphics drivers copy such functions into every program that uses them, so their length counts many times when a shader is built. Noise, grain and bristles are therefore worked out in as few places as possible, and a node that has no strokes doesn't include them.
 
 ### Keeping drawings on the GPU
 

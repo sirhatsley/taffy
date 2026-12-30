@@ -31,9 +31,9 @@ use std::sync::{Arc, Mutex};
 use studio_model::json::{Object, Value};
 use studio_model::{Art, Id, Record, Stroke as Line2d};
 
-const SHAPES_KERNEL: &str = "
+const FILLS_KERNEL: &str = "
 fn sample(p: vec2f, ctx: Ctx) -> vec4f {
-    return shapes_color(params.shapes, p);
+    return fills_color(params.shapes, p);
 }";
 
 const SOFT_BLACK: [f32; 4] = [0.01, 0.01, 0.02, 1.0];
@@ -233,7 +233,7 @@ impl NodeType for Fill {
         shapes_area(values)
     }
     fn kernel(&self) -> &str {
-        SHAPES_KERNEL
+        FILLS_KERNEL
     }
 }
 

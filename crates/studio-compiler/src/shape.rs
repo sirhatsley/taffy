@@ -78,7 +78,7 @@ impl ShapeSet {
         &self.grid
     }
     pub fn strokes(art: &Art) -> ShapeSet {
-        ShapeSet::new(art.strokes.iter().filter_map(Shape::stroke).collect())
+        ShapeSet::new(art.strokes.iter().filter_map(Shape::line).collect())
     }
     pub fn sketches(art: &Art) -> ShapeSet {
         ShapeSet::new(art.sketches.iter().filter_map(Shape::stroke).collect())
@@ -183,6 +183,15 @@ impl Shape {
         self.curves.len() + self.extra.len()
     }
 
+    /// The shape for `strokes_color` in the shader, which has no pencils. A pencil
+    /// stroke is drawn with a brush instead, and looks the same.
+    pub fn line(stroke: &Stroke) -> Option<Shape> {
+        if stroke.pencil.is_none() || !stroke.brush.is_empty() {
+            return Shape::stroke(stroke);
+        }
+        let brush = vec![("seed".into(), studio_model::json::Value::int(0))];
+        Shape::stroke(&Stroke { brush, ..stroke.clone() })
+    }
     /// Returns `None` if there is nothing to draw.
     pub fn stroke(stroke: &Stroke) -> Option<Shape> {
         if !stroke.brush.is_empty() {

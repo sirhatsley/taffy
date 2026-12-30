@@ -472,7 +472,7 @@ impl Section {
 /// Values for the settings of a tool under a name, such as a brush. The user can
 /// save more of them.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Preset {
+pub struct ToolPreset {
     pub name: &'static str,
     /// The heading it is under.
     pub group: &'static str,
@@ -484,7 +484,7 @@ pub struct Preset {
     pub values: &'static [(&'static str, Given)],
 }
 
-/// A value in a [`Preset`].
+/// A value in a [`ToolPreset`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Given {
     Number(f32),
@@ -869,7 +869,7 @@ pub trait NodeType: Send + Sync {
     }
     /// Ready-made settings for the tools, such as brushes. The Brushes panel shows
     /// them.
-    fn presets(&self) -> &[Preset] {
+    fn presets(&self) -> &[ToolPreset] {
         &[]
     }
     /// A picture of what a tool does with some settings, for the Brushes panel. It

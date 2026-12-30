@@ -107,15 +107,15 @@ fn contours(tip: usize) -> Vec<Vec<PathPoint>> {
         }
         "Drop" => vec![path(&[Corner(1.0, 0.0), Round(0.1, 0.34), Round(-0.5, 0.48), Round(-0.97, 0.0), Round(-0.5, -0.48), Round(0.1, -0.34)])],
         "Splat" => {
-            let dot = |turn: f32, away: f32, radius: f32| moved(circle(radius, false), polar(turn, away));
+            let dot = |turn: f32, away: f32, radius: f32| moved(blob(&[radius; 4], true), polar(turn, away));
             // Runs that end in a drop, around a blot.
             let runs = [(0.0, 0.62, 0.2), (0.13, 0.5, 0.17), (0.27, 0.66, 0.15), (0.41, 0.52, 0.22), (0.56, 0.7, 0.13), (0.68, 0.5, 0.18), (0.83, 0.6, 0.16)];
             let drops = [(0.2, 0.9, 0.08), (0.47, 0.88, 0.06), (0.6, 0.94, 0.05), (0.92, 0.86, 0.09)];
-            let neck = |(turn, away, radius): (f32, f32, f32)| {
+            let run = |(turn, away, radius): (f32, f32, f32)| {
                 let at = |t: f32, r: f32| round(polar(turn + t, r));
-                path(&[at(-0.09, 0.3), at(-radius * 0.09, away), at(radius * 0.09, away), at(0.09, 0.3)])
+                path(&[at(-0.07, 0.3), at(-radius * 0.2, away), at(0.0, away + radius * 0.8), at(radius * 0.2, away), at(0.07, 0.3)])
             };
-            let all = runs.into_iter().flat_map(|r| [neck(r), dot(r.0, r.1, r.2 * 0.75)]);
+            let all = runs.into_iter().map(run);
             all.chain(drops.map(|(t, a, r)| dot(t, a, r))).chain([circle(0.42, false)]).collect()
         }
         "Rock" => vec![blob(&[0.95, 0.8, 0.98, 0.72, 0.9, 0.7, 1.0], false)],

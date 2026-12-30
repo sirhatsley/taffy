@@ -132,7 +132,7 @@ impl NodeType for Sketch {
     fn kernel(&self) -> &str {
         "
 fn sample(p: vec2f, ctx: Ctx) -> vec4f {
-    return params.opacity * shapes_color(params.shapes, p);
+    return params.opacity * pencils_color(params.shapes, p);
 }"
     }
 }

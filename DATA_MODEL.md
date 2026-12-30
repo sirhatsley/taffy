@@ -181,6 +181,8 @@ Nodes and groups can have a `position`, `[x, y]`, which is where they are in the
 
 Each stroke point is `x, y, handle in x, y, handle out x, y, width`. Handles are relative to the point.
 
+A stroke can also have a `brush`, such as `{ "tip": "Leaf", "scatter": 40, "full": 26, "least": 0.5, "seed": 9120 }`. It has the settings of the brush that aren't the default, under the names that `ink.rs` in the compiler lists, and four more: `full` is the width at full pressure, `least` how wide the lightest touch is as a part of that, `seed` decides everything random, and `start` tells how far along the brush the stroke begins, if something was cut off before. Without a `brush`, it is a plain round line. A version that doesn't know the field keeps it, and draws the plain line.
+
 A sound on a layer has a `file` in the project folder, such as `sounds/steps.wav`, and in frames its `start`, its `length`, and `from`, which is how much of the file is skipped. `volume` is 1 for no change.
 
 A cel can also have `sketches`. Those strokes have a width of their own, `pencil`, and the last number of each point is an opacity from 0 to 1 instead.

@@ -12,6 +12,8 @@ use studio_compiler::{Control, Input, NodeType, Setting, Tool};
 use studio_model::json::{self, Fields, Object, Value};
 
 const ROW: f32 = 40.0;
+/// The least width of a column in the list.
+const COLUMN: f32 = 225.0;
 /// The size of the pictures in the list, in pixels. They show at half of it on
 /// screens with an ordinary resolution.
 const PICTURE: [usize; 2] = [192, 64];
@@ -271,11 +273,9 @@ impl Brushes {
             }
             return;
         }
-        ui.horizontal(|ui| {
-            let title = if changed { format!("{name} (changed)") } else { name.clone() };
-            ui.add(egui::Label::new(RichText::new(title).font(theme::bold(12.5)).color(theme::STRONG)).truncate());
-        });
         ui.horizontal_wrapped(|ui| {
+            let title = if changed { format!("{name} (changed)") } else { name.clone() };
+            ui.label(RichText::new(title).font(theme::bold(12.5)).color(theme::STRONG));
             if ui.button("Save as...").on_hover_text("Keep these settings as a brush of your own").clicked() {
                 self.naming = Some((None, if changed { format!("{name} 2") } else { String::new() }));
             }
@@ -381,16 +381,26 @@ impl Brushes {
                 if heading(ui, group, entries.len(), open).clicked() && !self.closed.remove(group) {
                     self.closed.insert(group.into());
                 }
-                for entry in entries.into_iter().filter(|_| open) {
-                    self.row(ui, kind, group, entry, values, &mut left, out);
+                if !open {
+                    continue;
+                }
+                let columns = ((ui.available_width() / COLUMN) as usize).max(1);
+                let width = ui.available_width() / columns as f32;
+                for entries in entries.chunks(columns) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        for entry in entries {
+                            self.row(ui, kind, group, entry, width, values, &mut left, out);
+                        }
+                    });
                 }
             }
         });
     }
 
     #[expect(clippy::too_many_arguments)]
-    fn row(&mut self, ui: &mut Ui, kind: &dyn NodeType, group: &str, entry: &Entry, values: &mut Object, left: &mut usize, out: &mut Outcome) {
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    fn row(&mut self, ui: &mut Ui, kind: &dyn NodeType, group: &str, entry: &Entry, width: f32, values: &mut Object, left: &mut usize, out: &mut Outcome) {
+        let (rect, response) = ui.allocate_exact_size(vec2(width, ROW), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &entry.name));
         if !ui.is_rect_visible(rect) {
             return;

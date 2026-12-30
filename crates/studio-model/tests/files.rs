@@ -128,9 +128,9 @@ fn newer_files_are_refused() {
     let (dir, (scene, _)) = (Folder::new(), sample());
     store::save_scene(&dir.0, &scene, None).unwrap();
     let path = scene_file(&dir.0, &scene);
-    let text = fs::read_to_string(&path).unwrap().replacen(r#""version": 5"#, r#""version": 6"#, 1);
+    let text = fs::read_to_string(&path).unwrap().replacen(r#""version": 6"#, r#""version": 7"#, 1);
     fs::write(&path, text).unwrap();
-    assert!(matches!(store::load_scene(&dir.0, &scene.info.id), Err(store::Error::TooNew(_, 6))));
+    assert!(matches!(store::load_scene(&dir.0, &scene.info.id), Err(store::Error::TooNew(_, 7))));
 }
 
 #[test]
@@ -191,7 +191,9 @@ fn scenes_from_before_composites_get_them() {
       "format": "studio.scene", "version": 1, "id": "ID", "name": "Old", "settings": { "length": 9 },
       "nodes": {
         "n-s": { "type": "core.stroke", "typeVersion": 1, "drawing": "d-1", "params": {} },
-        "n-f": { "type": "core.fill", "typeVersion": 1, "drawing": "d-1", "params": {} }
+        "n-f": { "type": "core.fill", "typeVersion": 1, "drawing": "d-1", "params": {} },
+        "n-2": { "type": "two", "typeVersion": 1, "params": {} }, "n-3": { "type": "three", "typeVersion": 1, "params": {} },
+        "n-4": { "type": "four", "typeVersion": 1, "params": {} }
       },
       "wires": {
         "w-1": { "from": "l-1", "to": "root", "socket": "image", "automatic": true },
@@ -203,8 +205,10 @@ fn scenes_from_before_composites_get_them() {
         "root": { "name": "Old", "rows": ["l-1", "l-2", "l-3", "l-4"], "nodes": [], "output": "passThrough", "outputPosition": [9, 8] },
         "g-1": { "name": "one-1", "rows": [], "nodes": ["n-s", "n-f"], "output": "flattened" }
       },
-      "layers": { "l-1": { "name": "one", "blocks": ["b-1"] }, "l-2": { "name": "two", "blocks": [] }, "l-3": { "name": "three", "blocks": [] }, "l-4": { "name": "four", "blocks": [] } },
-      "blocks": { "b-1": { "places": "g-1", "start": 0, "contentLength": 1, "visibleLength": 1, "loop": false, "cels": [] } },
+      "layers": { "l-1": { "name": "one", "blocks": ["b-1"] }, "l-2": { "name": "two", "blocks": ["b-2"], "position": [3, 4] }, "l-3": { "name": "three", "blocks": ["b-3"] }, "l-4": { "name": "four", "blocks": ["b-4"] } },
+      "blocks": { "b-1": { "places": "g-1", "start": 0, "contentLength": 1, "visibleLength": 1, "loop": false, "cels": [] },
+        "b-2": { "places": "n-2", "start": 0, "contentLength": 1, "visibleLength": 1 }, "b-3": { "places": "n-3", "start": 0, "contentLength": 1, "visibleLength": 1 },
+        "b-4": { "places": "n-4", "start": 0, "contentLength": 1, "visibleLength": 1 } },
       "drawings": { "d-1": { "cels": [] } }, "cels": {}
     }"#;
     fs::write(&path, old.replace("ID", scene.info.id.as_str())).unwrap();
@@ -214,16 +218,56 @@ fn scenes_from_before_composites_get_them() {
     let id = |s: &str| Id::parse(s).unwrap();
     let (outer, inner) = (cmd::composite(&new, &Id::root()).unwrap(), cmd::composite(&new, &id("g-1")).unwrap());
     let inputs = |to: &Id| new.wires.values().filter(|w| w.to == *to).map(|w| w.from.clone()).collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(inputs(&outer), [id("l-1"), id("l-2")].into());
+    assert_eq!(inputs(&outer), [id("g-1"), id("n-2")].into());
     assert_eq!(inputs(&inner), [id("n-s"), id("n-f")].into());
     assert_eq!((inputs(&Id::root()), inputs(&id("g-1"))), ([outer.clone()].into(), [inner.clone()].into()));
     assert_eq!((new.nodes[&outer].params.len(), new.nodes[&inner].params.len()), (0, 1));
     assert_eq!(new.nodes[&outer].position, Some([9.0, 8.0]));
     // The layer with two inputs gets a composite of its own.
-    let [between] = inputs(&id("l-2")).into_iter().collect::<Vec<_>>().try_into().unwrap();
-    assert!(cmd::is_composite(&new, &between) && inputs(&between) == [id("l-3"), id("l-4")].into());
+    let [between] = inputs(&id("n-2")).into_iter().collect::<Vec<_>>().try_into().unwrap();
+    assert!(cmd::is_composite(&new, &between) && inputs(&between) == [id("n-3"), id("n-4")].into());
+    assert_eq!((new.nodes[&id("n-2")].position, new.layers[&id("l-2")].position), (Some([3.0, 4.0]), None));
     // It is only done once.
     store::save_scene(&dir.0, &new, None).unwrap();
     assert_eq!(store::load_scene(&dir.0, &scene.info.id).unwrap().value, new);
     assert!(!fs::read_to_string(&path).unwrap().contains("passThrough") && scene.layers.contains_key(&layer));
+}
+
+#[test]
+fn wires_of_a_layer_go_to_everything_on_it() {
+    let (dir, (scene, _)) = (Folder::new(), sample());
+    store::save_scene(&dir.0, &scene, None).unwrap();
+    // Format 5: a layer with two drawings, another one that shares the first of
+    // them, and one with two effects. An empty layer lets the first one through.
+    let part = |n: u32| format!(r#""n-{n}": {{ "type": "core.stroke", "typeVersion": 1, "drawing": "d-1", "params": {{}} }}"#);
+    let group = |n: u32| format!(r#""g-{n}": {{ "name": "arm-{n}", "rows": [], "nodes": ["n-{n}"] }}"#);
+    let block = |b: &str, places: &str, start: u32| format!(r#""{b}": {{ "places": "{places}", "start": {start}, "contentLength": 2, "visibleLength": 2 }}"#);
+    let old = format!(r#"{{
+      "format": "studio.scene", "version": 5, "id": "ID", "name": "Old", "settings": {{ "length": 9 }},
+      "nodes": {{ {}, {}, "n-5": {{ "type": "one", "typeVersion": 1, "params": {{}} }}, "n-6": {{ "type": "two", "typeVersion": 1, "params": {{}} }},
+        "n-c": {{ "type": "core.composite", "typeVersion": 1, "params": {{}} }} }},
+      "wires": {{
+        "w-1": {{ "from": "l-1", "to": "l-0", "socket": "image", "automatic": false }},
+        "w-2": {{ "from": "l-0", "to": "l-3", "socket": "image", "automatic": false }},
+        "w-3": {{ "from": "l-3", "to": "n-c", "socket": "image", "automatic": true }},
+        "w-4": {{ "from": "l-2", "to": "n-c", "socket": "image", "automatic": true }},
+        "w-5": {{ "from": "n-c", "to": "root", "socket": "image", "automatic": true }}
+      }},
+      "groups": {{ "root": {{ "name": "Old", "rows": ["l-0", "l-1", "l-2", "l-3"], "nodes": ["n-c"] }}, {}, {} }},
+      "layers": {{ "l-0": {{ "name": "empty", "blocks": [] }}, "l-1": {{ "name": "arm", "blocks": ["b-2", "b-1"], "position": [1, 2] }},
+        "l-2": {{ "name": "copy", "blocks": ["b-3"] }}, "l-3": {{ "name": "effects", "blocks": ["b-4", "b-5"] }} }},
+      "blocks": {{ {}, {}, {}, {}, {} }},
+      "drawings": {{ "d-1": {{ "cels": [] }} }}, "cels": {{}}
+    }}"#, part(1), part(2), group(1), group(2), block("b-1", "g-1", 0), block("b-2", "g-2", 4), block("b-3", "g-1", 0), block("b-4", "n-5", 0), block("b-5", "n-6", 4));
+    fs::write(scene_file(&dir.0, &scene), old.replace("ID", scene.info.id.as_str())).unwrap();
+    let loaded = store::load_scene(&dir.0, &scene.info.id).unwrap();
+    assert_eq!(loaded.problems, []);
+    let new = loaded.value;
+    let id = |s: &str| Id::parse(s).unwrap();
+    let inputs = |to: &str| new.wires.values().filter(|w| w.to == id(to)).map(|w| w.from.clone()).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!((inputs("n-5"), inputs("n-6")), ([id("g-1"), id("g-2")].into(), [id("g-1"), id("g-2")].into()));
+    let copy = new.blocks[&id("b-3")].places.clone();
+    assert!(copy != id("g-1") && new.drawing_of(&copy) == Some(&id("d-1")), "it has nodes of its own, and shares the drawings");
+    assert_eq!(inputs("n-c"), [id("n-5"), id("n-6"), copy].into());
+    assert_eq!((new.groups[&id("g-1")].position, new.groups[&id("g-2")].position), (Some([1.0, 2.0]), None));
 }

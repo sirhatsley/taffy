@@ -70,6 +70,7 @@ impl NodeType for Sketch {
                     settings: &[Setting::size("eraser", "Size", 30.0, 0.5, 200.0)],
                     size: Some("eraser"),
                     stays: true,
+                    returns: true,
                     ..Tool::new(ERASER, "Eraser", "Erase parts of the sketch on this drawing", icons::ERASER)
                 },
             ]

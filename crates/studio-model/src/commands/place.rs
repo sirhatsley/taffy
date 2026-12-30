@@ -9,33 +9,16 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 impl Builder {
-    /// Moves every wire of one thing to another.
-    fn move_wires(&mut self, from: &Id, to: &Id) {
-        for w in self.unwire(|w| w.from == *from || w.to == *from) {
-            let new = |id: &Id| if id == from { to.clone() } else { id.clone() };
-            let wire = Wire { from: new(&w.from), to: new(&w.to), ..Wire::clone(&w) };
-            self.push(Edit::Wire(Id::new("w"), Some(Arc::new(wire))));
-        }
-    }
-
-    /// An effect that is always active stays when its last block is deleted. It
-    /// takes the layer's place in the graph.
+    /// An effect that is always active stays in the graph when its last block is
+    /// deleted, unless something else on its layer goes on doing its job.
     pub(super) fn return_to_graph(&mut self, block: &Block, layer: &Id) -> Result<()> {
         let empty = self.scene.layers.get(layer).is_some_and(|l| l.blocks.is_empty());
         let Some(home) = parent(&self.scene, layer).filter(|_| empty && self.scene.is_always_active(&block.places)) else { return Ok(()) };
         if !layers_with(&self.scene, &block.places).is_empty() {
             return Ok(());
         }
-        let position = self.scene.layers[layer].position;
-        self.move_wires(layer, &block.places);
-        self.edit_node(&block.places, |n| {
-            n.position = position;
-            n.keys.values_mut().flatten().for_each(|k| k.frame = k.frame.saturating_add(block.start));
-        })?;
-        self.edit_group(&home, |g| g.nodes.push(block.places.clone()))?;
-        self.edit_layer(layer, |l| l.position = None)?;
-        self.restore_automatic(layer);
-        Ok(())
+        self.edit_node(&block.places, |n| n.keys.values_mut().flatten().for_each(|k| k.frame = k.frame.saturating_add(block.start)))?;
+        self.edit_group(&home, |g| g.nodes.push(block.places.clone()))
     }
 
     /// The frontmost row that feeds something, or else the front.
@@ -46,7 +29,7 @@ impl Builder {
             if !seen.insert(id) {
                 continue;
             }
-            match home.rows.iter().position(|r| r == id) {
+            match home.rows.iter().position(|r| r == id || self.scene.layer_of(id) == Some(r)) {
                 Some(i) => found = found.min(i),
                 None => stack.extend(self.scene.wires.values().filter(|w| w.is_image() && w.to == *id).map(|w| &w.from)),
             }
@@ -93,10 +76,7 @@ pub fn place(scene: &Scene, item: &Id, layer: Option<&Id>, name: &str, frame: i3
     }
     let empty = |l: &&Id| scene.layers.get(*l).is_some_and(|r| r.blocks.is_empty()) && parent(scene, l).as_ref() == Some(&home);
     let on = match layer.filter(empty) {
-        Some(layer) => {
-            b.unwire(|w| w.from == *layer || w.to == *layer);
-            layer.clone()
-        }
+        Some(layer) => layer.clone(),
         None => {
             let new = Id::new("l");
             b.push(Edit::Layer(new.clone(), Some(Arc::new(Layer::new(name)))));
@@ -108,13 +88,10 @@ pub fn place(scene: &Scene, item: &Id, layer: Option<&Id>, name: &str, frame: i3
         }
     };
     b.edit_group(&home, |g| g.nodes.retain(|n| n != item))?;
-    b.move_wires(item, &on);
-    b.edit_layer(&on, |l| l.position = node.position)?;
     // Its keyframes count from the block, and stay on the same frames.
     let first = node.keys.values().flatten().map(|k| k.frame).min().unwrap_or(frame);
     let start = frame.min(first).max(0);
     b.edit_node(item, |n| {
-        n.position = None;
         n.always_active.get_or_insert(true);
         n.keys.values_mut().flatten().for_each(|k| k.frame -= start);
     })?;

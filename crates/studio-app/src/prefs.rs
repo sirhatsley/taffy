@@ -3,13 +3,15 @@
 use crate::brand::NAME;
 use crate::onion;
 use crate::timeline::Shows;
+use crate::workspace::{Panel, Workspaces};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use studio_model::json::{self, Fields, Object, Value};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prefs {
-    pub show_graph: bool,
+    /// Where the panels are.
+    pub workspaces: Workspaces,
     /// Always arrange the graph automatically.
     pub organize: bool,
     /// Leave things out of the graph that show nothing on the current frame.
@@ -31,7 +33,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { show_graph: true, organize: false, hide_inactive: false, scrub: true, info: true, recent: vec![], rhubarb: None, timeline: Shows::default(), onion: onion::Settings::default(), options: BTreeMap::new() }
+        Prefs { workspaces: Workspaces::default(), organize: false, hide_inactive: false, scrub: true, info: true, recent: vec![], rhubarb: None, timeline: Shows::default(), onion: onion::Settings::default(), options: BTreeMap::new() }
     }
 }
 
@@ -69,8 +71,14 @@ impl Prefs {
     fn read(text: &str) -> json::Result<Prefs> {
         let mut f = Fields::new(json::parse(text)?)?;
         let old = Prefs::default();
+        // A layout that can't be read shouldn't lose the other settings.
+        let mut workspaces = f.optional("workspaces").and_then(|v| Workspaces::read(v).ok()).unwrap_or(old.workspaces);
+        // Before there were workspaces, only the graph could be hidden.
+        if !f.read_or("showGraph", true, |v| v.as_bool())? {
+            workspaces.layout().close(&[Panel::Graph]);
+        }
         Ok(Prefs {
-            show_graph: f.read_or("showGraph", old.show_graph, |v| v.as_bool())?,
+            workspaces,
             organize: f.read_or("organizeGraph", old.organize, |v| v.as_bool())?,
             hide_inactive: f.read_or("hideInactive", old.hide_inactive, |v| v.as_bool())?,
             scrub: f.read_or("scrubSound", old.scrub, |v| v.as_bool())?,
@@ -84,12 +92,13 @@ impl Prefs {
     }
 
     fn write(&self) -> String {
-        let all = [("showGraph", self.show_graph), ("organizeGraph", self.organize), ("hideInactive", self.hide_inactive), ("scrubSound", self.scrub), ("drawingName", self.info)];
+        let all = [("organizeGraph", self.organize), ("hideInactive", self.hide_inactive), ("scrubSound", self.scrub), ("drawingName", self.info)];
         let mut all = switches(&all);
+        all.push(("workspaces".into(), self.workspaces.write()));
         all.push(("recent".into(), Value::Array(self.recent.iter().filter_map(|p| p.to_str()).map(Value::text).collect())));
         all.extend(self.rhubarb.as_ref().and_then(|p| Some(("rhubarb".into(), Value::text(p.to_str()?)))));
-        let Shows { rates, markers, layer_onion } = self.timeline;
-        let shows = switches(&[("frameRates", rates), ("onionMarkers", markers), ("onionOnLayers", layer_onion)]);
+        let Shows { rates, markers, layer_onion, keys } = self.timeline;
+        let shows = switches(&[("frameRates", rates), ("onionMarkers", markers), ("onionOnLayers", layer_onion), ("keyframeRows", keys)]);
         all.push(("timeline".into(), Value::Object(shows)));
         let o = &self.onion;
         let mut onion = switches(&[("on", o.on), ("onlyLayer", o.only_layer)]);
@@ -114,6 +123,7 @@ fn read_shows(v: Value) -> json::Result<Shows> {
         rates: f.read_or("frameRates", old.rates, |v| v.as_bool())?,
         markers: f.read_or("onionMarkers", old.markers, |v| v.as_bool())?,
         layer_onion: f.read_or("onionOnLayers", old.layer_onion, |v| v.as_bool())?,
+        keys: f.read_or("keyframeRows", old.keys, |v| v.as_bool())?,
     })
 }
 
@@ -144,9 +154,14 @@ mod tests {
     #[test]
     fn settings_survive_and_missing_ones_are_the_default() {
         let onion = onion::Settings { on: true, only_layer: true, relative: vec![-5, 2], opacity: 30.0, before: [1, 2, 3], after: [4, 5, 255] };
-        let timeline = Shows { rates: true, markers: false, layer_onion: false };
+        let timeline = Shows { rates: true, markers: false, layer_onion: false, keys: false };
         let options = [("acme.guides".to_string(), false)].into();
-        let prefs = Prefs { show_graph: false, organize: true, hide_inactive: true, scrub: false, info: false, recent: vec!["/a/b".into()], rhubarb: Some("/r/rhubarb".into()), timeline, onion, options };
+        let mut workspaces = Workspaces::default();
+        workspaces.layout().close(&[Panel::Graph]);
+        assert_eq!(Prefs::read("{ \"showGraph\": false }").unwrap().workspaces, workspaces);
+        assert_eq!(Prefs::read("{ \"workspaces\": 3 }"), Ok(Prefs::default()));
+        workspaces.add("Mine");
+        let prefs = Prefs { workspaces, organize: true, hide_inactive: true, scrub: false, info: false, recent: vec!["/a/b".into()], rhubarb: Some("/r/rhubarb".into()), timeline, onion, options };
         assert_eq!(Prefs::read(&prefs.write()), Ok(prefs));
         assert_eq!(Prefs::read("{ \"organizeGraph\": true }"), Ok(Prefs { organize: true, ..Prefs::default() }));
         assert!(Prefs::read("nonsense").is_err());

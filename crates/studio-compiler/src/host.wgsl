@@ -243,6 +243,12 @@ fn noise_at(p: vec2f, seed: u32) -> f32 {
     let d = studio_lattice(at + vec2i(1, 1), seed, t - vec2f(1.0, 1.0));
     return clamp(0.5 + 0.7071 * mix(mix(a, b, s.x), mix(c, d, s.x), s.y), 0.0, 1.0);
 }
+// Two numbers from 0 to 1 that belong to a cell of a pattern, given by whole
+// numbers. The same cell and seed always give the same ones.
+fn random_at(cell: vec2f, seed: u32) -> vec2f {
+    let at = vec2i(floor(cell));
+    return studio_hash(vec2u(bitcast<u32>(at.x) + seed * 7919u, bitcast<u32>(at.y) + seed * 104729u));
+}
 fn studio_lattice(at: vec2i, seed: u32, away: vec2f) -> f32 {
     let angle = 6.2831853 * studio_hash(vec2u(bitcast<u32>(at.x) + seed * 7919u, bitcast<u32>(at.y))).x;
     return dot(vec2f(cos(angle), sin(angle)), away);

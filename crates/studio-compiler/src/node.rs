@@ -403,11 +403,36 @@ pub struct Tool {
     /// Whether it stays picked when another node of this type is selected. A
     /// tool that sets something up shouldn't.
     pub stays: bool,
+    /// Whether its letter goes back to the tool before when it is already used, so
+    /// that one button of a pen can switch between a brush and an eraser.
+    pub returns: bool,
+}
+
+/// What the [ and ] keys ask for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resize {
+    /// [
+    Smaller,
+    /// ]
+    Larger,
+}
+
+impl Resize {
+    /// The next size: about 15% more or less, in whole numbers from 10 on and in
+    /// halves below, within the limits.
+    pub fn apply(self, size: f32, min: f32, max: f32) -> f32 {
+        let new = match self {
+            Resize::Smaller => (size / 1.15).min(size - 0.5),
+            Resize::Larger => (size * 1.15).max(size + 0.5),
+        };
+        let step = if new >= 10.0 { 1.0 } else { 0.5 };
+        ((new / step).round() * step).clamp(min, max)
+    }
 }
 
 impl Tool {
     pub const fn new(name: &'static str, label: &'static str, hint: &'static str, icon: Icon) -> Tool {
-        Tool { name, label, hint, icon, key: None, settings: &[], size: None, draws: false, stays: false }
+        Tool { name, label, hint, icon, key: None, settings: &[], size: None, draws: false, stays: false, returns: false }
     }
 }
 
@@ -627,6 +652,12 @@ pub trait NodeType: Send + Sync {
     fn in_drawing(&self) -> bool {
         false
     }
+    /// Whether it shows the strokes that are connected to it in its own way. The
+    /// node they come from then leaves that to this one, except for a stroke that
+    /// is still being drawn.
+    fn shows_strokes(&self) -> bool {
+        false
+    }
     /// Whether it only shows in the editor, like a sketch. It is left out of
     /// finished pictures: a source shows nothing there, and an effect does
     /// nothing.
@@ -694,6 +725,21 @@ pub trait NodeType: Send + Sync {
     /// suit its colors.
     fn tool_starting(&self, _colors: &Swatches) -> Object {
         vec![]
+    }
+    /// The user pressed [ or ]. Returns new values for settings of the tools, by
+    /// name. `tool` is the one that is used, and `values` has what was changed
+    /// from the defaults. Every key press comes here, whatever the tool is. If
+    /// nothing is returned, the Stroke node gets it instead.
+    ///
+    /// Without this, it changes the `size` of the tool, or of the node's first
+    /// tool that has one.
+    fn resize(&self, tool: Option<&str>, values: &Object, to: Resize) -> Object {
+        let tools = self.tools();
+        let own = tools.iter().find(|t| Some(t.name) == tool && t.size.is_some());
+        let size = own.or(tools.iter().find(|t| t.size.is_some())).and_then(|t| t.settings.iter().find(|s| Some(s.name) == t.size));
+        let Some(Setting { name, input: Input::Number { default, min, max, .. }, .. }) = size else { return vec![] };
+        let now = find(values, name).and_then(|v| v.as_float().ok()).unwrap_or(*default);
+        vec![(name.to_string(), Value::float(to.apply(now, *min, *max)))]
     }
     /// More to show beside the tools. This can depend on `Eval::tool`.
     fn fields(&self, _eval: &Eval) -> Vec<Field> {

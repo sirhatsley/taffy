@@ -81,8 +81,8 @@ Inside a scene, everything is a flat table of records. Records refer to each oth
 
 | Record | Holds |
 |---|---|
-| Node | Type and version, parameters, keyframes, and `alwaysActive`. Without that, only nodes that aren't on the timeline are active on every frame |
-| Wire | From, to, output and input name, and whether it is automatic. Without an output name it carries the image. Order comes from the timeline rows |
+| Node | Its name, if someone gave it one, type and version, parameters, keyframes, and `alwaysActive`. Without that, only nodes that aren't on the timeline are active on every frame |
+| Wire | From and to, which are nodes or groups and never layers, output and input name, and whether it is automatic. Without an output name it carries the image. Order comes from the timeline rows |
 | Group | Child rows, depth (z), exposed sockets and parameters, looping |
 | Layer | Its blocks, depth (z), the preset for its new drawings, if it isn't the usual one, other `parts` that its drawings have, such as a sketch, `onionSkin: false` if it is left out of the onion skin, and its sounds |
 | Block | Node or node group placed, start, content length, visible length, looping, cel list |
@@ -96,7 +96,7 @@ One cel file holds the strokes, boundary lines, fills and pegs together, so stro
 ```json
 {
   "format": "studio.scene",
-  "version": 5,
+  "version": 6,
   "id": "sc-7k2m",
   "name": "Hero walks in",
   "settings": { "length": 48 },
@@ -111,7 +111,7 @@ One cel file holds the strokes, boundary lines, fills and pegs together, so stro
     "w-1": { "from": "n-stroke1", "to": "n-mix1", "socket": "image", "automatic": true },
     "w-2": { "from": "n-fill1", "to": "n-mix1", "socket": "image", "automatic": true },
     "w-3": { "from": "n-mix1", "to": "g-legs1", "socket": "image", "automatic": true },
-    "w-4": { "from": "l-legs", "to": "n-mix2", "socket": "image", "automatic": true },
+    "w-4": { "from": "g-legs1", "to": "n-mix2", "socket": "image", "automatic": true },
     "w-5": { "from": "n-mix2", "to": "g-char", "socket": "image", "automatic": true },
     "w-6": { "from": "g-char", "to": "n-mix3", "socket": "image", "automatic": true },
     "w-7": { "from": "n-mix3", "to": "root", "socket": "image", "automatic": true }
@@ -153,13 +153,13 @@ Animated settings are saved in the node under `keyframes`, as `[frame, value]` o
 }
 ```
 
-A group shows whatever is wired to its own ID, normally a composite node inside it. Version 2 of the format added these nodes, and version 3 gave every input one wire, except a composite's. Version 4 added pegs, color pickers, presets and wires for values. Version 5 added lists in keyframes, and called the type `linear` `sharp`. Older scenes are changed to match when they are opened.
+A group shows whatever is wired to its own ID, normally a composite node inside it. Version 2 of the format added these nodes, and version 3 gave every input one wire, except a composite's. Version 4 added pegs, color pickers, presets and wires for values. Version 5 added lists in keyframes, and called the type `linear` `sharp`. In version 6, wires go between nodes instead of layers: each wire of a layer went to everything on it, and a drawing on two layers became two that share their cels. Older scenes are changed to match when they are opened.
 
 **Timing.** A wire to the input `timing` of a node with a drawing hands the choice of cels to another node. That one saves `timing` in its `params`: a list of `[frame, name]` in frame order, counted from the start of the scene, where each name is that of a cel and stays until the next. The block's own list of cels is kept, but not used. A name without a cel shows nothing, and drawing there makes the cel. A wire to the input `matte` carries a second picture, which only that node uses.
 
 Every scene has a group called `root` that holds its top-level rows. Frames count from 0 in files. The UI can show them from 1.
 
-Nodes, layers and groups can have a `position`, `[x, y]`, which is where they are in the graph view. A group can also have an `outputPosition` for its output. Without them, the graph is arranged automatically.
+Nodes and groups can have a `position`, `[x, y]`, which is where they are in the graph view. A group can also have an `outputPosition` for its output. Without them, the graph is arranged automatically.
 
 ### Example: a cel
 

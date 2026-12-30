@@ -12,9 +12,10 @@ use std::sync::Arc;
 use std::{fmt, fs, io};
 
 /// The newest file version this program can read and write.
-/// Format 2 added composite nodes, and format 3 gave effects one input. See [`upgrade`](crate::commands::upgrade).
+/// Format 2 added composite nodes, and format 3 gave effects one input. In format
+/// 6, wires go from node to node instead of from layer to layer. See [`upgrade`](crate::commands::upgrade).
 /// Format 4 added pegs, color pickers, and wires for values.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 #[derive(Debug)]
 pub enum Error {

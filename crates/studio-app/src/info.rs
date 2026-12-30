@@ -22,7 +22,7 @@ pub fn info(scene: &Scene, registry: &Registry, layer: Option<&Id>, node: Option
     let mut path = vec![];
     let name = |id: &Id| scene.layers.get(id).map(|l| l.name.clone()).or(scene.groups.get(id).map(|g| g.name.clone()));
     let mut home = |from: &Id| {
-        let mut at = Some(from.clone());
+        let mut at = Some(scene.layer_of(from).unwrap_or(from).clone());
         let mut up = vec![];
         while let Some(id) = at.filter(|id| *id != Id::root() && up.len() < 100) {
             up.extend(name(&id));

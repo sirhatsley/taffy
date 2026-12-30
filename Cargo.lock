@@ -2919,6 +2919,8 @@ dependencies = [
  "studio-model",
  "studio-render",
  "studio-sound",
+ "windows-sys 0.61.2",
+ "winit",
  "winresource",
 ]
 

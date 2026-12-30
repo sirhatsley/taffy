@@ -21,6 +21,11 @@ Status: 2026-12-29. The goal is one thin path through the whole program: **draw 
 | 12. Scenes, sound, rendering | Several scenes in a project, sounds on layers, and videos or pictures from the program | **Built**; to be tried, sound above all. See "Scenes", "Sound" and "Rendering" |
 | 13. Placing nodes | Nodes from the graph as blocks, and effects that are always active | **Built**; to be tried. See "Timeline" |
 | 14. Displacement, lip-sync, colors | Brushes that push the picture around, types of keyframes, mouths from a sound, cutting, and nodes for colors and light | **Built**; to be tried. See "Keyframes", "Displacement Brush", "Lip-sync" and `NODES.md` |
+| 15. Draw On, transform and distort nodes | Strokes that draw themselves, and fourteen nodes in all | **Built**; to be tried. See "Draw On" and `NODES.md` |
+| 16. Keyframe rows | Keyframes of nodes inside drawings and in the graph on the timeline, and right clicks that never drag | **Built**; to be tried. See "Timeline" |
+| 17. Nodes apart from layers | Every node in the graph under its own name, with its own wires, also if it shares a layer | **Built**; to be tried. See "Graph" and `TIMELINE.md`, section 3 |
+| 18. Color, Matte and Generate nodes | Patterns, shapes and light from nothing, more ways to change colors, and nodes for where a picture shows | **Built**; to be tried. See `NODES.md` |
+| 19. Movable panels and workspaces | Panels that can be docked anywhere, share tabs or float, and named workspaces. A Color panel, and color models that zoom | **Built**; to be tried. See "Panels and workspaces" and "Colors" |
 
 Left out of the first version: installing external plugins. The built-in stroke, fill and composite nodes will still use the public node API, so it gets tested early.
 
@@ -53,20 +58,21 @@ cargo run -p studio-cli -- preview my-demo preview.html
 cargo run --release -p studio-render --example speed
 ```
 
-`studio-app` opens Taffy. The built programs are `taffy` and `taffy-cli`; the crates keep their `studio` names. `render` draws one frame on the graphics card. `preview.html` plays the scene in Chrome or Edge, which is useful for sharing. `speed` times the renderer.
+`studio-app` opens Taffy. The built programs are `taffy` and `taffy-cli`; the crates keep their `studio` names. `demo` makes the running girl from the pictures in the README, and `demo my-demo walk` makes a plain walking figure, which is smaller and quicker to draw. `render` draws one frame on the graphics card. `preview.html` plays the scene in Chrome or Edge, which is useful for sharing. `speed` times the renderer.
 
 | In the program | Does |
 |---|---|
-| Space | Play or pause |
+| Space | Play or pause. Hold it and drag to move the view with any tool |
 | Left, Right | Previous or next frame |
 | Home, End | First or last frame |
 | Drag on the ruler | Scrub |
-| B, E, P | Brush, eraser and peg, which belong to the Stroke node |
+| B, E, P | Brush, eraser and peg, which belong to the Stroke node. E again goes back to the tool before, so a pen button set to E switches between the two |
+| [, ] | Smaller or larger brush or eraser. With a tool that has no size, this changes the Brush |
 | G, L | Fill, and lines that close gaps, which belong to the Fill node. Shift+click removes a fill |
 | H | Move the view |
-| Right click on the picture | Select another node, cut and paste, or follow a peg |
+| Right click on the picture, or the side button of a pen. It can slip or take long; the menu opens where you pressed | Select another node, cut and paste, or follow a peg |
 | Ctrl+C, Ctrl+X, Ctrl+V on the picture | Copy, cut or paste what the selected node holds |
-| Right or middle drag, wheel | Move or zoom the view with any tool |
+| Space+drag, middle drag, wheel | Move or zoom the view with any tool |
 | F | Fit the page |
 | N | New drawing on this frame |
 | Click a layer | Choose what to draw on |
@@ -77,6 +83,25 @@ cargo run --release -p studio-render --example speed
 | Shift+F3 | Show or hide the graph. Its own keys are under "Graph view" |
 
 The tests in `studio-render` need a graphics driver.
+
+## Panels and workspaces
+
+| To do this | Do this |
+|---|---|
+| Move a panel | Drag its tab. A pink area shows where it will go: beside another panel, along a whole side of the window, or among another panel's tabs |
+| Move all panels that share tabs | Drag the empty part of the bar beside the tabs |
+| Let a panel float | Drop it on the middle of the picture, or hold Ctrl while dropping it anywhere. Right-clicking its tab does it too |
+| Dock a floating panel | Drag its tab, or right-click it |
+| Move the tools or the playback bar | Drag the dots at its left end. Bars only go above or below something |
+| Resize | Drag the line between two panels, or the edges of a floating one |
+| Close, and open again | The cross on the tab, and the Window menu. A panel comes back where it was, unless other things have moved |
+| Stop a drag | Escape |
+
+The picture always shows, and everything else is arranged around it. Floating panels stay inside the window.
+
+**Workspaces** are arrangements with a name. The list is at the right end of the menu bar, and in the Window menu. Animation, Drawing and Nodes are always there. Changes stay with a workspace, also after closing the program, until "Reset to saved layout". "Save as new workspace" keeps your own, which can be saved over, renamed and deleted. They belong to the program and not to a project.
+
+In the code, `workspace.rs` has the places of the panels and `dock.rs` shows and moves them.
 
 ## Tools
 
@@ -102,9 +127,12 @@ Tools belong to the selected node, and the bar at the top shows them with their 
 
 Click a color to open its picker. For a color model, choose "Color model", add PNG files, and click on the picture. The files are copied to `color-models` in the project folder. After a change in a paint program, everything that uses them follows within about a second.
 
+- **Zoom** into a color model with the wheel or the buttons below it, and **move** it with Space+drag or the middle button. "Fit" shows all of it again.
+- **The Color panel** (Window > Color) shows the same as the color button of the tool in use, and stays open. A picture in it is as large as the panel. With a tool that has no color, it shows the brush's.
+
 ## Presets
 
-Right-click a group or a layer with drawings in the graph and choose "Save as preset". Presets are in the lists of things to add. View > Node presets lists them all, to change, rename or delete them. Saving one as "Drawing" changes what all new drawings are made of. Presets are stored per project, by decision, so that a project stays portable.
+Right-click a group or a drawing in the graph and choose "Save as preset". Presets are in the lists of things to add. View > Node presets lists them all, to change, rename or delete them. Saving one as "Drawing" changes what all new drawings are made of. Presets are stored per project, by decision, so that a project stays portable.
 
 ## Sketches
 
@@ -205,17 +233,19 @@ These keys work while the pointer is over the timeline:
 | On the timeline | Does |
 |---|---|
 | Shift+A, or right-click an empty place | Add a drawing, an effect, a layer, a group or a sound. A drawing or an effect goes on the selected layer if there is room and it holds the same kind, and otherwise gets a new layer in front. A right click adds at the frame that was clicked |
-| Shift+P, or "Place node" | Put a block on this frame with something that exists: an effect that is only in the graph, or a drawing or effect that has blocks already. It always goes on the layer it is on, since an effect can't be on two |
+| Shift+P, or "Place node" | Put a block on this frame with something that exists: an effect that is only in the graph, or a drawing or effect that has blocks already. It always goes on the layer it is on, since nothing can be on two |
 | Drag a block | Move it, also to another layer. With Ctrl, copy it |
 | Drag its start or end | Trim it, or hold it for longer |
 | Drag the line between two drawings | Change when the second one starts |
 | Drag on an empty place, or Shift+drag anywhere | Select with a box |
 | X or Delete | Delete the selected blocks or keyframes. After clicking a name, delete that layer or group |
 | Shift+D | Duplicate, then click to place |
-| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste at the current frame |
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste blocks or keyframes at the current frame. Keyframes go back to their own node, or to another one of the same type if you select that or its layer |
 | Drag a name | Reorder rows, or move them into and out of groups |
 | Double-click a name, or F2 | Rename |
 | Right click | New layer, loop, make unique, remove a drawing, add keyframes, and the type of a keyframe. Below the names, it adds a layer at the front |
+
+**Keyframe rows.** Nodes without a block have a row for their keyframes, as soon as they have any: nodes inside drawings, such as Draw On, under their layer, and effects that are only in the graph below the rows of their group. Keyframes there are edited like all others, and a click on the name selects the node. If a layer has several drawings with the same type of node, they share a row. The triangle on the layer hides them, and "Show" → "Keyframes of other nodes" hides all of them. Trimming the start of a drawing leaves its keyframes on the same frames of the scene.
 
 **Always active.** An effect with this switch also works on frames without a block, going on from the block before. Effects made in the graph have it on, and effects made on the timeline have it off. The switch is on the node and in the block's right-click menu, and a thin line on the timeline shows it. Deleting the last block of such an effect puts it back into the graph alone. Drawings don't have this: they only show in their blocks.
 
@@ -255,7 +285,6 @@ Expressions are meant to become another type later.
 - Where a mesh folds over itself, the part that moved the furthest is in front.
 - Changing the number of columns or rows of a mesh keeps the positions by column and row, so set it before warping.
 - Tools treat a boil or a blur as if it weren't there, so new strokes land where they are drawn, apart from the wobble.
-- Effects that are only in the graph don't show their keyframes on the timeline.
 
 Time for one 1920 x 1080 frame at 4 samples, compared with the same 500 x 500 square without an effect, measured with a software renderer: boil 1.0, mesh 1.7 to 2.5, curve 3.8, blur 3.8. A graphics card is much faster, but the proportions should be similar.
 
@@ -296,17 +325,28 @@ The mouths have Rhubarb's names. A is closed, B slightly open with the teeth tog
 - "Listen again" turns yellow when the sound or a setting has changed. The mouths stay as they are until you press it.
 - As long as something controls the timing, drawings can't be placed in the block by hand. Remove the wire to do that again.
 
+## Draw On
+
+Shows the strokes of a drawing as if they were being drawn. Select the layer and add **Draw On** with Shift+A over the timeline, or turn on "Draw On on this layer" in the right-click menu of its name. Then animate **End** from 0 to 100.
+
+- The strokes come in the order in which they were drawn, each from its first point to its last. **Order** can start them all together, and **Reverse** goes from the end to the beginning.
+- Animating **Start** as well takes the lines away from their beginning. With both a little apart, a short piece travels along the path.
+- **Taper** thins the tip. The full width is back when the lines are complete.
+- Draw On shows the lines instead of the Stroke node, as long as it is connected. New strokes show while they are drawn, and then only as far as Draw On has come. Bypass it to see everything.
+- Fills don't grow along. A stroke that was cut by the eraser counts as several.
+- Its keyframes count from the start of the block. They have a row under the layer on the timeline.
+
 ## Name of the drawing
 
 A small panel in the corner of the picture shows the way to the selected node, the name of the drawing, and the frame. Yellow means that the drawing doesn't exist yet. It is hidden while playing. View > Name of the drawing turns it off.
 
 ## Graph view
 
-The panel to the right of the picture. Blender's node editor is the reference for how it looks and works. Shift+F3 or the View menu shows and hides it.
+The panel to the right of the picture. Blender's node editor is the reference for how it looks and works. Shift+F3 or the Window menu shows and hides it.
 
-**What it shows.** One level at a time: the rows and nodes of one group, and that group's output. The path at the top shows where you are. Double-click or Tab opens a group, or a drawing layer to show its strokes and fill. Blue makes a picture, purple changes one, green is a group, and gray-blue makes values. Sockets have a color for each type: yellow for pictures, gray for numbers, violet for points, pink for colors, orange for pegs, teal for strokes and light blue for timing.
+**What it shows.** One level at a time: the nodes and groups in one group, and that group's output. The path at the top shows where you are. Double-click or Tab opens a group, or a drawing to show its strokes and fill. Blue makes a picture, purple changes one, green is a group, and gray-blue makes values. Sockets have a color for each type: yellow for pictures, gray for numbers, violet for points, pink for colors, orange for pegs, teal for strokes and light blue for timing.
 
-**Composites.** Every group, and every drawing, has a composite node that puts its inputs on top of each other, and the group's output shows the result. New layers go to the composite by themselves. An effect between the composite and the output changes the whole group. More composites can be added with Shift+A, to join only some layers. "Flatten" makes the result one layer, so that nothing outside can go between its inputs. It is on for drawings. The output itself has one input, so connecting something else replaces what was there.
+**Composites.** Every group, and every drawing, has a composite node that puts its inputs on top of each other, and the group's output shows the result. The first drawing on a new layer goes to the composite by itself. An effect between the composite and the output changes the whole group. More composites can be added with Shift+A, to join only some layers. "Flatten" makes the result one layer, so that nothing outside can go between its inputs. It is on for drawings. The output itself has one input, so connecting something else replaces what was there.
 
 **Keys go to the panel under the pointer**, so B, F, G and H keep their meaning over the picture. The "?" button lists all of these:
 
@@ -332,12 +372,15 @@ The panel to the right of the picture. Blender's node editor is the reference fo
 
 - A level is arranged automatically until something in it is moved by hand. From then on everything stays put, and new things get a free place. Organize goes back to automatic.
 - Grouping here groups the rows on the timeline. Rows that weren't next to each other come together at the front one, which can change what is in front of what.
-- A layer whose wire is removed leaves the picture but stays on the timeline.
-- Only composites take several wires. Every other input takes one. Connecting something else replaces it, and what was there goes back to the group's composite. F with several things selected joins them with a new composite.
+- A node whose wire is removed leaves the picture but stays on the timeline.
+- Nodes that share a layer each show, with their own wires. The layer's name is below their own, and the ones that aren't active are fainter. A new one starts with the wires of the one before it.
+- Effects can be renamed. With an empty name, or their type as the name, they go by their type.
+- Duplicating something that is on a layer makes a new layer for the copy.
+- Only composites take several wires. Every other input takes one, or several from nodes that share a layer. Connecting something else replaces it, and what was there goes back to the group's composite. F with several things selected joins them with a new composite.
 - Older scenes get composite nodes when opened, for groups and wherever an effect had several wires. Once saved again, older versions of the program can't open them.
 - An effect that isn't connected to anything shows nothing. Its first input brings it into the picture, in that input's place.
-- Effects added here work on every frame. An effect on the timeline is a layer, and its settings also show here.
-- Copied layers show the same drawings as the originals, so drawing on one changes both.
+- Effects added here work on every frame, unless they get blocks on the timeline.
+- Copied layers show the same drawings as the originals, so drawing on one changes both. Their nodes are separate, with their own settings and wires.
 - Bypassing is not saved, and has no effect on `render`.
 - Under Organize, "Always organize" keeps everything arranged, and "Hide inactive" leaves out drawings that don't show on the current frame, along with effects that only change those. An effect that isn't active, but has a visible input, is left out too, with a dashed wire in its place. Both are remembered.
 
@@ -365,7 +408,7 @@ The panel to the right of the picture. Blender's node editor is the reference fo
 ## Not done yet in the window
 
 - Looping groups, and blocks that are always active
-- Keyframes that are expressions, a curve editor for keyframes, and rows for each animated setting. Effects that are only in the graph can be animated, but their keyframes don't show on the timeline
+- Keyframes that are expressions, a curve editor for keyframes, and rows for each animated setting
 - Selecting and changing strokes, and a smoothing setting for the pen
 - Erasing only part of a line's width, and erasing boundary lines one at a time. The eraser cuts strokes along their length
 - Adding named colors

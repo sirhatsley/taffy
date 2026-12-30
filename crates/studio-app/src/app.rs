@@ -1,7 +1,9 @@
 use crate::brand;
+use crate::dock::Dock;
 use crate::controls::{Context, Controls, Keys, Out, Target, part_of, tool_button};
 use crate::graph::{self, Graph};
 use crate::menu::{self, Menu, Pick};
+use crate::pen;
 use crate::picker::Picker;
 use crate::player::Player;
 use crate::prefs::Prefs;
@@ -15,13 +17,14 @@ use crate::viewport::{Gpu, PenEvent, Source, Viewport};
 use crate::presets;
 use crate::theme;
 use crate::window;
+use crate::workspace::Panel;
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
-use studio_compiler::{Action as ToolAction, Changes, Compiler, Images, Onion, Registry, Role, Tool, icons};
+use studio_compiler::{Action as ToolAction, Changes, Compiler, Images, Input, Onion, Registry, Resize, Role, Tool, icons};
 use studio_model::commands::Holds;
 use studio_model::json::{self, Object, Value};
-use studio_model::{Edit, Editor, Id, Node, Project, Scene, Transaction, commands as cmd, store};
+use studio_model::{Color, Edit, Editor, Id, Node, Project, Record, Scene, Transaction, commands as cmd, store};
 use studio_render::{Display, Renderer};
 
 const UNDO: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
@@ -42,6 +45,8 @@ const LOOK: f64 = 1.0;
 
 /// How long hints stay in the status bar, in seconds.
 const HINT: f64 = 6.0;
+/// How long the space bar can be held to still play or pause, in seconds.
+const TAP: f64 = 0.4;
 /// Marks text on the clipboard that came from a drawing.
 const CLIP: &str = "studio.clip";
 
@@ -59,6 +64,28 @@ pub struct App {
     saved_prefs: Prefs,
     /// Loaded when the start screen first shows.
     logo: Option<egui::TextureHandle>,
+    /// The side button of the pen.
+    side: pen::Shared,
+    dock: Dock,
+}
+
+/// The space bar, while it is held.
+struct Space {
+    /// When it was pressed.
+    since: f64,
+    /// Whether something was pressed or dragged meanwhile.
+    used: bool,
+}
+
+/// A tool that was used, and what was selected.
+#[derive(Clone)]
+struct Before {
+    row: Option<Id>,
+    /// The effect, if one was selected instead of a part of the drawing.
+    node: Option<Target>,
+    /// The type of the node.
+    kind: String,
+    tool: &'static str,
 }
 
 /// Things that leave the open scene.
@@ -107,6 +134,10 @@ pub struct Open {
     node: Option<Id>,
     /// Whether dragging moves the view, instead of using a tool.
     moving: bool,
+    /// While the space bar is held, dragging also moves the view.
+    space: Option<Space>,
+    /// The last tool besides an eraser.
+    before: Option<Before>,
     /// The settings of tools, for each type of node.
     tool_values: BTreeMap<String, Object>,
     auto_create: bool,
@@ -170,6 +201,8 @@ impl Open {
             part: STROKE.into(),
             node: None,
             moving: false,
+            space: None,
+            before: None,
             tool_values: BTreeMap::new(),
             auto_create: false,
             scrub: true,
@@ -365,13 +398,82 @@ impl Open {
         if self.controls.choose_tool(&mut self.compiler, &scene, found, effect.as_ref()) {
             self.version += 1;
         }
-        if let Some((id, version)) = kind
-            && !self.tool_values.contains_key(&id)
-            && let Some(kind) = self.compiler.registry().get(&id, version)
+        let Some((id, version)) = kind else { return };
+        self.start_values(&id, version);
+        if let Some(tool) = self.controls.tool().filter(|t| !t.returns) {
+            self.before = Some(Before { row: self.selected.clone(), node: self.effect_node(), kind: id, tool: tool.name });
+        }
+    }
+
+    /// Gives the tools of a type of node their first settings.
+    fn start_values(&mut self, id: &str, version: u32) {
+        if !self.tool_values.contains_key(id)
+            && let Some(kind) = self.compiler.registry().get(id, version)
         {
             let values = kind.tool_starting(&self.compiler.swatches(&self.project.color_models));
-            self.tool_values.insert(id, values);
+            self.tool_values.insert(id.into(), values);
         }
+    }
+
+    /// The [ and ] keys. What they do is up to the selected node, or else to the
+    /// Stroke node, so there is always a brush to change.
+    fn resize(&mut self, to: Resize) {
+        let tool = self.controls.tool().map(|t| t.name);
+        let own = self.kind().map(|kind| (kind, tool));
+        for ((id, version), tool) in own.into_iter().chain([((STROKE.into(), 1), None)]) {
+            self.start_values(&id, version);
+            let Some(kind) = self.compiler.registry().get(&id, version) else { continue };
+            let values = self.tool_values.entry(id).or_default();
+            let new = kind.resize(tool, values, to);
+            if new.is_empty() {
+                continue;
+            }
+            // Says what changed, since it may not be a setting of this tool.
+            let tools = || kind.tools().iter().filter(|t| Some(t.name) == tool).chain(kind.tools());
+            let name = |name: &str| tools().find_map(|t| Some((t.label, t.settings.iter().find(|s| s.name == name)?.label)));
+            let news = new.iter().find_map(|(key, value)| Some((name(key)?, value.as_float().ok()?)));
+            for (key, value) in new {
+                match values.iter_mut().find(|(k, _)| *k == key) {
+                    Some(old) => old.1 = value,
+                    None => values.push((key, value)),
+                }
+            }
+            if let Some(((tool, setting), value)) = news {
+                self.say(format!("{tool} {}: {value}", setting.to_lowercase()));
+            }
+            return;
+        }
+    }
+
+    /// Goes from an eraser back to the tool before, if this is the eraser's
+    /// letter. Pens send that letter for their eraser button.
+    fn go_back(&mut self, letter: char) -> bool {
+        let using = self.controls.tool().is_some_and(|t| t.returns && t.key == Some(letter)) && !self.moving;
+        let Some((from, version)) = self.kind().filter(|_| using) else { return false };
+        // Without anything to go back to, this is the node's first tool.
+        self.controls.forget(&from);
+        let Some(before) = self.before.clone() else { return true };
+        let mut version = version;
+        if before.kind != from {
+            // Only if the eraser was picked here. Another layer stays selected.
+            let Some(row) = self.selected.clone().filter(|_| before.row == self.selected) else { return true };
+            match before.node {
+                Some(node) if self.editor.scene().nodes.contains_key(&node.id) => self.select_node(node.id, node.layer),
+                Some(_) => return true,
+                None => self.pick(Pick::Part(row, before.kind.clone())),
+            }
+            match self.kind() {
+                Some(kind) if kind.0 == before.kind => version = kind.1,
+                _ => return true,
+            }
+        }
+        let id = self.target().map(|t| t.id);
+        if let Some(kind) = self.compiler.registry().get(&before.kind, version)
+            && let Some(tool) = kind.tools().iter().find(|t| t.name == before.tool)
+        {
+            self.controls.pick(kind, id.as_ref(), tool);
+        }
+        true
     }
 
     /// Lets the tools and controls work with the scene, and does what comes of it.
@@ -473,14 +575,14 @@ impl Open {
         let frame = self.frame();
         match pick {
             Pick::Row(id) => {
-                self.graph.picked(&id);
+                self.graph.picked(self.editor.scene(), &id);
                 self.select_row(id);
             }
             Pick::Part(layer, kind) => {
                 self.select(layer.clone());
                 (self.part, self.node) = (kind, None);
                 let scene = self.editor.scene().clone();
-                if self.graph.is_inside(&layer)
+                if self.graph.is_inside(&scene, &layer)
                     && let Some(target) = part_of(&scene, &layer, &self.part, frame)
                 {
                     self.graph.show_node(&scene, &target.id, Some(&layer));
@@ -491,10 +593,10 @@ impl Open {
     }
 
     fn select_node(&mut self, id: Id, layer: Option<Id>) {
-        if let Some(layer) = &layer {
-            self.select(layer.clone());
-        }
         let scene = self.editor.scene().clone();
+        if let Some(row) = layer.as_ref().or(scene.layer_of(&id)) {
+            self.select(row.clone());
+        }
         self.graph.show_node(&scene, &id, layer.as_ref());
         self.node = Some(id);
     }
@@ -639,14 +741,15 @@ fn create(dir: &Path) -> Result<(), String> {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext, dir: Option<PathBuf>) -> App {
+    pub fn new(cc: &eframe::CreationContext, dir: Option<PathBuf>, side: pen::Shared) -> App {
         let gpu = cc.wgpu_render_state.as_ref().ok_or("The graphics card could not be started.".to_string()).map(|state| {
             let renderer = Renderer::with(state.adapter.get_info(), state.device.clone(), state.queue.clone());
             let display = Display::new(&renderer, state.target_format);
             Gpu { renderer, display }
         });
         theme::install(&cc.egui_ctx);
-        let mut app = App { gpu, open: None, message: None, waiting: None, closing: false, prefs: Prefs::load(), saved_prefs: Prefs::load(), logo: None };
+        side.borrow_mut().wakes(&cc.egui_ctx);
+        let mut app = App { gpu, open: None, message: None, waiting: None, closing: false, prefs: Prefs::load(), saved_prefs: Prefs::load(), logo: None, side, dock: Dock::default() };
         if let Some(dir) = dir {
             app.load(&cc.egui_ctx, &dir, 0);
         }
@@ -781,10 +884,6 @@ impl App {
                     open.timeline.fit();
                 }
                 ui.separator();
-                let graph = egui::Button::selectable(self.prefs.show_graph, "Graph").shortcut_text(shortcut(ui, &GRAPH));
-                if ui.add(graph).clicked() {
-                    self.prefs.show_graph = !self.prefs.show_graph;
-                }
                 if ui.button("Node presets...").on_hover_text("Groups of nodes to start from, such as what new drawings are made of").clicked() {
                     open.presets.show = true;
                 }
@@ -806,6 +905,7 @@ impl App {
                 ui.checkbox(&mut open.graph.organize, "Always organize the graph");
                 ui.checkbox(&mut open.graph.hide_inactive, "Hide inactive things in the graph");
             });
+            ui.menu_button("Window", |ui| self.dock.menu(ui, &mut self.prefs.workspaces, shortcut(ui, &GRAPH)));
             theme::divider(ui);
             ui.weak(&open.project.name);
             ui.weak("/");
@@ -823,6 +923,10 @@ impl App {
                     let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
                     ui.painter().circle_filled(dot.center(), 3.0, theme::ACCENT);
                 }
+                let name = self.prefs.workspaces.current().name.clone();
+                let list = ui.menu_button(name, |ui| self.dock.workspaces(ui, &mut self.prefs.workspaces));
+                list.response.on_hover_text("The workspace, which is where the panels are");
+                ui.weak("Workspace");
             });
             if save {
                 self.save();
@@ -831,6 +935,7 @@ impl App {
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
+        self.dock.dialogs(ctx, &mut self.prefs.workspaces);
         if let Some(to) = self.waiting.clone() {
             let answer = theme::modal(egui::Id::unique("unsaved")).show(ctx, |ui| {
                 ui.label("This scene has changes that aren't saved.");
@@ -917,6 +1022,7 @@ impl App {
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.side.borrow_mut().add_to(input, ctx.pixels_per_point(), ctx.input(|i| i.modifiers));
         window::resize(ctx, input);
         if let Some(open) = &mut self.open
             && open.graph.has_keys()
@@ -951,7 +1057,7 @@ impl eframe::App for App {
             open.render.show = true;
         }
         if !asking && ui.input_mut(|i| i.consume_shortcut(&GRAPH)) {
-            self.prefs.show_graph = !self.prefs.show_graph;
+            self.dock.toggle(self.prefs.workspaces.layout(), Panel::Graph);
         }
         if let Some(open) = &self.open {
             (self.prefs.organize, self.prefs.hide_inactive) = (open.graph.organize, open.graph.hide_inactive);
@@ -962,7 +1068,8 @@ impl eframe::App for App {
                 self.prefs.rhubarb = open.speech.program.clone();
             }
         }
-        if self.prefs != self.saved_prefs {
+        // Not for every step of moving or resizing a panel.
+        if self.prefs != self.saved_prefs && !ui.input(|i| i.pointer.any_down()) {
             self.prefs.save();
             self.saved_prefs = self.prefs.clone();
         }
@@ -977,30 +1084,31 @@ impl eframe::App for App {
         if !asking && !open.controls.holding() {
             open.keys(ui, now);
         }
+        open.space(ui, now, asking);
         open.player.update(now);
         open.look_at_images(now);
         open.hear(ui, now);
-        egui::Panel::top("tools").frame(theme::bar()).show(ui, |ui| open.tools(ui));
         egui::Panel::bottom("status").frame(theme::bar().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(12, 3))).show(ui, |ui| open.status(ui, &self.gpu, now));
-        egui::Panel::bottom("timeline")
-            .resizable(true)
-            .default_size(240.0)
-            .size_range(80.0..=(ui.available_height() - 120.0).max(80.0))
-            .frame(egui::Frame::NONE.fill(ui.visuals().panel_fill))
-            .show(ui, |ui| open.timeline(ui));
-        egui::Panel::bottom("transport").frame(theme::bar()).show(ui, |ui| open.transport(ui, now));
-        if self.prefs.show_graph {
-            egui::Panel::right("graph")
-                .resizable(true)
-                .default_size(ui.available_width() * 0.42)
-                .size_range(200.0..=(ui.available_width() - 200.0).max(200.0))
-                .frame(egui::Frame::NONE.fill(ui.visuals().panel_fill))
-                .show(ui, |ui| open.graph(ui));
-        } else {
-            open.graph.hide();
-        }
-        egui::CentralPanel::no_frame().show(ui, |ui| open.view(ui, &mut self.gpu, now));
+        let editing = open.presets.is_open();
+        egui::CentralPanel::no_frame().show(ui, |ui| {
+            let layout = self.prefs.workspaces.layout();
+            self.dock.show(ui, layout, &mut |ui, panel| match panel {
+                Panel::Picture => open.view(ui, &mut self.gpu, now),
+                Panel::Tools => open.tools(ui),
+                Panel::Playback => open.transport(ui, now),
+                Panel::Timeline => open.timeline(ui),
+                Panel::Graph => open.graph(ui),
+                Panel::Color => open.color(ui),
+            });
+            if !layout.shows(Panel::Graph) {
+                open.graph.hide();
+            }
+        });
         open.preset_windows(ui);
+        // A preset is changed in the graph.
+        if open.presets.is_open() && !editing {
+            self.dock.open(self.prefs.workspaces.layout(), Panel::Graph);
+        }
         open.scene_windows(ui);
         open.render_window(ui);
         open.speech_window(ui);
@@ -1055,10 +1163,11 @@ impl Open {
         if self.heard != state {
             self.heard = state;
             let scene = self.editor.scene();
+            let bypassed = self.graph.bypassed_rows(scene);
             let muted = |id: &Id| {
                 let mut at = Some(id.clone());
                 while let Some(id) = at {
-                    if self.graph.bypassed.contains(&id) {
+                    if bypassed.contains(&id) {
                         return true;
                     }
                     at = cmd::parent(scene, &id);
@@ -1119,8 +1228,16 @@ impl Open {
             self.undo(false);
         }
         let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
-        if pressed(Key::Space) {
-            self.toggle(now);
+        // Holding a key repeats it, which only counts for sizes.
+        let first = |key| ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: k, pressed: true, repeat: false, .. } if *k == key)));
+        let starts = first(Key::Space);
+        if pressed(Key::Space) && starts {
+            self.space = Some(Space { since: now, used: false });
+        }
+        for (key, to) in [(Key::OpenBracket, Resize::Smaller), (Key::CloseBracket, Resize::Larger)] {
+            for _ in 0..ui.input_mut(|i| i.count_and_consume_key(Modifiers::NONE, key)) {
+                self.resize(to);
+            }
         }
         if pressed(Key::ArrowLeft) {
             self.player.step(-1);
@@ -1156,7 +1273,7 @@ impl Open {
         // Whatever is left can be the letter of a tool.
         let letters: Vec<char> = ui.input(|i| {
             let plain = |e: &egui::Event| match e {
-                egui::Event::Key { key, pressed: true, modifiers, .. } if modifiers.is_none() => {
+                egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none() => {
                     let mut name = key.name().chars();
                     name.next().filter(|c| c.is_ascii_uppercase() && name.next().is_none())
                 }
@@ -1165,7 +1282,24 @@ impl Open {
             i.events.iter().filter_map(plain).collect()
         });
         for letter in letters {
-            self.tool_key(letter);
+            if !self.go_back(letter) {
+                self.tool_key(letter);
+            }
+        }
+    }
+
+    /// Plays or pauses when the space bar is released, unless it was held to
+    /// move the view.
+    fn space(&mut self, ui: &Ui, now: f64, asking: bool) {
+        let Some(space) = &mut self.space else { return };
+        let (down, pressing, focused) = ui.input(|i| (i.key_down(Key::Space), i.pointer.any_down() || i.pointer.any_pressed(), i.focused));
+        space.used |= pressing;
+        if !down || asking {
+            let tap = !space.used && now - space.since < TAP && focused && !asking;
+            self.space = None;
+            if tap {
+                self.toggle(now);
+            }
         }
     }
 
@@ -1186,7 +1320,7 @@ impl Open {
             ui.set_min_height(28.0);
             ui.spacing_mut().item_spacing.x = 4.0;
             if tool_button(ui, &icons::ADJUST, "Move view", self.moving)
-                .on_hover_text("Move view (H)\nDrag to move the view. The right and middle buttons do this with any tool")
+                .on_hover_text("Move view (H)\nDrag to move the view. With any tool, hold the space bar and drag, or use the middle button")
                 .clicked()
             {
                 self.moving = !self.moving;
@@ -1213,6 +1347,42 @@ impl Open {
         });
     }
 
+    /// The color of the tool in use, or else of another one of the same node, or
+    /// else of the brush.
+    fn color(&mut self, ui: &mut Ui) {
+        let tool = self.controls.tool().map(|t| t.name);
+        let own = self.kind().map(|kind| (kind, tool));
+        let found = own.into_iter().chain([((STROKE.into(), 1), None)]).find_map(|((id, version), tool)| {
+            let tools = self.compiler.registry().get(&id, version)?.tools();
+            let mut order = tools.iter().filter(|t| Some(t.name) == tool).chain(tools);
+            let (label, setting) = order.find_map(|t| Some((t.label, t.settings.iter().find(|s| matches!(s.input, Input::Color { .. }))?)))?;
+            Some((id, version, label, setting.name, setting.input))
+        });
+        let Some((id, version, label, name, Input::Color { default })) = found else { return };
+        self.start_values(&id, version);
+        let stored = self.tool_values.get(&id).and_then(|v| v.iter().find(|(key, _)| key == name));
+        let color = stored.and_then(|(_, v)| Color::read(v.clone()).ok()).unwrap_or_else(|| studio_compiler::pickers::wheel(default));
+        let new = egui::Frame::NONE.inner_margin(10).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                self.with_controls(1.0, 1.0, |_, picker, cx, _| {
+                    let swatches = cx.compiler.swatches(cx.models);
+                    ui.horizontal(|ui| {
+                        picker.sample(ui, &color, &swatches, vec2(34.0, 18.0));
+                        ui.strong(label);
+                    });
+                    picker.inline(ui, "tool", &color, &swatches)
+                })
+            }).inner
+        });
+        if let Some(new) = new.inner {
+            let values = self.tool_values.entry(id).or_default();
+            match values.iter_mut().find(|(key, _)| key == name) {
+                Some(old) => old.1 = new.write(),
+                None => values.push((name.into(), new.write())),
+            }
+        }
+    }
+
     fn pressure(&self, ui: &mut Ui) {
         let Some(pressure) = self.viewport.pressure() else {
             ui.weak("No pen pressure yet").on_hover_text(
@@ -1232,11 +1402,13 @@ impl Open {
     fn timeline(&mut self, ui: &mut Ui) {
         // The scene is a cheap copy, and the panel may change the real one.
         let scene = self.editor.scene().clone();
+        let (target, bypassed) = (self.target(), self.graph.bypassed_rows(&scene));
         let look = timeline::Look {
             scene: &scene,
             registry: self.compiler.registry(),
             selected: self.selected.as_ref(),
-            bypassed: &self.graph.bypassed,
+            node: target.as_ref().map(|t| &t.id),
+            bypassed: &bypassed,
             page: self.project.resolution,
             sounds: &self.sounds,
             rate: self.project.frame_rate,
@@ -1244,7 +1416,7 @@ impl Open {
         for action in self.timeline.ui(ui, look, &mut self.player) {
             match action {
                 Action::Select(id) => {
-                    self.graph.picked(&id);
+                    self.graph.picked(&scene, &id);
                     self.select_row(id);
                 }
                 Action::Change(change) => {
@@ -1261,7 +1433,14 @@ impl Open {
                         self.part = STROKE.into();
                     }
                 }
-                Action::Inside { layer, node } => self.select_node(node, Some(layer)),
+                Action::Inside { layer, node } => {
+                    // The parts of a drawing have tools of their own.
+                    let part = scene.nodes.get(&node).filter(|n| n.drawing.is_some());
+                    match (layer, part) {
+                        (Some(layer), Some(part)) => self.pick(Pick::Part(layer, part.kind.clone())),
+                        (layer, _) => self.select_node(node, layer),
+                    }
+                }
                 Action::NewLayer { above } => self.new_layer(above),
                 Action::ImportSound { layer, frame } => self.choose_sounds(layer, frame),
                 Action::Say(text) => self.say(text),
@@ -1448,21 +1627,24 @@ impl Open {
         let (pixel, point) = (1.0 / self.viewport.zoom(), ui.pixels_per_point() / self.viewport.zoom());
         // The handles come first, since they decide what a press is for.
         let pointer = ui.input(|i| i.pointer.latest_pos()).filter(|p| ui.ctx().layer_id_at(*p).is_none_or(|l| l == ui.layer_id()));
-        let at = pointer.map(|p| (p, self.viewport.in_picture(ui, p)));
+        // With the space bar held, even a handle is only something to drag past.
+        let holding = self.space.is_some() && !self.controls.holding();
+        let moving = self.moving || holding;
+        let at = pointer.filter(|_| !holding).map(|p| (p, self.viewport.in_picture(ui, p)));
         let (place, screen) = (ui.pixels_per_point(), self.viewport.place());
         let playing = self.player.playing();
         self.with_controls(pixel, point, |controls, _, cx, _| {
             if playing { controls.clear() } else { controls.find(cx, |p| screen.on_screen(place, p), at) }
         });
         let values = self.kind().and_then(|k| self.tool_values.get(&k.0));
-        let tool = self.controls.tool().filter(|t| !self.moving && (!self.controls.busy() || !t.draws));
+        let tool = self.controls.tool().filter(|t| !moving && (!self.controls.busy() || !t.draws));
         let size = tool.and_then(|t| {
             let setting = t.settings.iter().find(|s| Some(s.name) == t.size)?;
             let studio_compiler::Input::Number { default, .. } = setting.input else { return None };
             let saved = values.and_then(|v| v.iter().find(|(key, _)| key == setting.name)?.1.as_float().ok());
             Some(saved.unwrap_or(default))
         });
-        let drawing = !self.moving || self.controls.busy();
+        let drawing = !moving || self.controls.busy();
         let mut events = self.viewport.input(ui, self.project.resolution, drawing, size.unwrap_or(0.0));
         if self.menu.is_some() {
             // This press only closes the menu.
@@ -1472,7 +1654,6 @@ impl Open {
             self.menu = Some(Menu::new(at));
         }
         let keys = ui.input(|i| Keys { shift: i.modifiers.shift, ctrl: i.modifiers.command, time: i.time, at: i.pointer.latest_pos().unwrap_or_default() });
-        let moving = self.moving;
         let over = pointer.is_some_and(|p| self.viewport.rect().contains(p));
         let typing = ui.ctx().egui_wants_keyboard_input();
         self.with_controls(pixel, point, |controls, _, cx, out| {
@@ -1491,7 +1672,7 @@ impl Open {
         self.with_controls(pixel, point, |controls, picker, cx, out| {
             let Some(target) = cx.target else { return };
             let Some(effect) = target.effect(cx.scene, cx.frame) else { return };
-            let title = cx.scene.layers.get(&target.id).map_or(String::new(), |l| l.name.clone());
+            let title = cx.scene.layers.get(cx.scene.layer_of(&target.id).unwrap_or(&target.id)).map_or(String::new(), |l| l.name.clone());
             controls.panel(ui, picker, view, cx, &effect, &title, out);
         });
         if over && !typing {
@@ -1603,7 +1784,7 @@ impl Open {
         } else if self.selected.is_some() {
             tips.push(("I", "Keyframe"));
         }
-        tips.extend([("Right-click", "Menu"), ("H", "Move view"), ("F", "Fit"), ("Shift+A", "Add")]);
+        tips.extend([("Right-click", "Menu"), ("Space+drag", "Move view"), ("F", "Fit"), ("Shift+A", "Add")]);
         ui.spacing_mut().item_spacing.x = 5.0;
         for (key, what) in tips {
             let galley = ui.painter().layout_no_wrap(key.into(), theme::bold(10.0), theme::TEXT);
@@ -1690,7 +1871,7 @@ fn icon_button(ui: &mut Ui, icon: &str, hint: &str, main: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use studio_model::{Color, Preset};
+    use studio_model::Preset;
 
     /// Uses a tool of the selected layer from a press to a release, with the
     /// pressure at each place.
@@ -1905,7 +2086,6 @@ mod tests {
         create(&dir).unwrap();
         let mut open = Open::load(&dir, 0).unwrap();
         let color = |r| Color::Fixed { space: "linear-srgb".into(), rgba: [r, 0.0, 0.0, 1.0] };
-        use studio_model::Record;
         set(&mut open, STROKE, &[("size", Value::float(4.0)), ("lightest", Value::float(100.0)), ("color", color(0.0).write())]);
         set(&mut open, FILL, &[("gap", Value::float(10.0)), ("color", color(0.2).write())]);
         let art = |open: &Open| current_cel(open).unwrap().art.clone().unwrap();
@@ -1955,6 +2135,8 @@ mod tests {
             let input = egui::RawInput { screen_rect, events, time: Some(self.time), ..Default::default() };
             let time = self.time;
             let mut output = self.ctx.run_ui(input, |ui| {
+                open.keys(ui, time);
+                open.space(ui, time, false);
                 open.hear(ui, time);
                 egui::CentralPanel::no_frame().show(ui, |ui| open.view(ui, &mut Err("no graphics card".into()), time));
             });
@@ -2150,6 +2332,111 @@ mod tests {
         open.new_drawing();
         open.choose_tool();
         assert_eq!((kind(&open), open.controls.tool().unwrap().name), (STROKE.into(), "eraser"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_erasers_letter_goes_back_to_the_tool_before() {
+        let (dir, mut open) = fresh();
+        let mut screen = Screen { ctx: egui::Context::default(), time: 0.0 };
+        let layer = open.selected.clone().unwrap();
+        let mut press = |open: &mut Open, key| {
+            screen.key(open, key);
+            (open.kind().unwrap().0, open.controls.tool().unwrap().name)
+        };
+        let (stroke, fill) = (|tool| (STROKE.to_string(), tool), |tool| (FILL.to_string(), tool));
+        assert_eq!(press(&mut open, Key::B), stroke("brush"));
+        for _ in 0..2 {
+            assert_eq!(press(&mut open, Key::E), stroke("eraser"));
+            assert_eq!(press(&mut open, Key::E), stroke("brush"));
+        }
+        // Other letters only pick their tool.
+        assert_eq!([press(&mut open, Key::B), press(&mut open, Key::P), press(&mut open, Key::E), press(&mut open, Key::E)], ["brush", "peg", "eraser", "peg"].map(stroke));
+        // It also goes back to another node.
+        assert_eq!([press(&mut open, Key::L), press(&mut open, Key::E), press(&mut open, Key::E)], [fill("line"), stroke("eraser"), fill("line")]);
+        // But not to another layer.
+        press(&mut open, Key::E);
+        open.new_layer(open.selected.clone());
+        open.new_drawing();
+        assert_ne!(open.selected.as_ref(), Some(&layer));
+        assert_eq!(press(&mut open, Key::E), stroke("brush"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn brackets_always_change_the_size_of_a_brush() {
+        let (dir, mut open) = fresh();
+        let mut screen = Screen { ctx: egui::Context::default(), time: 0.0 };
+        let size = |open: &Open, name: &str| open.tool_values[STROKE].iter().find(|(k, _)| k == name).map(|v| v.1.as_float().unwrap());
+        screen.key(&mut open, Key::B);
+        screen.key(&mut open, Key::CloseBracket);
+        assert_eq!((size(&open, "size"), size(&open, "eraser")), (Some(9.0), None));
+        screen.key(&mut open, Key::E);
+        screen.key(&mut open, Key::OpenBracket);
+        assert_eq!((size(&open, "size"), size(&open, "eraser")), (Some(9.0), Some(26.0)));
+        // A tool without a size, and a node without one.
+        for key in [Key::P, Key::G] {
+            let before = size(&open, "size").unwrap();
+            screen.key(&mut open, key);
+            screen.key(&mut open, Key::CloseBracket);
+            assert!(size(&open, "size").unwrap() > before);
+            assert!(open.hint.as_ref().unwrap().0.starts_with("Brush size: "));
+        }
+        assert_eq!(size(&open, "eraser"), Some(26.0));
+        for _ in 0..40 {
+            screen.key(&mut open, Key::OpenBracket);
+        }
+        assert_eq!(size(&open, "size"), Some(0.5));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_space_bar_moves_the_view_or_plays() {
+        let (dir, mut open) = fresh();
+        let mut screen = Screen { ctx: egui::Context::default(), time: 0.0 };
+        let space = |pressed| egui::Event::Key { key: Key::Space, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        let strokes = |open: &Open| current_cel(open).map_or(0, |c| c.art.as_ref().map_or(0, |a| a.strokes.len()));
+        screen.key(&mut open, Key::B);
+        let center = |open: &Open| open.viewport.center();
+        let before = center(&open);
+        screen.redraw(&mut open, vec![space(true)]);
+        assert!(!open.player.playing());
+        screen.drag(&mut open, &[[400.0, 400.0], [500.0, 400.0], [700.0, 400.0]]);
+        // Holding the key repeats it.
+        screen.redraw(&mut open, vec![space(true)]);
+        screen.redraw(&mut open, vec![space(false)]);
+        assert!(center(&open)[0] < before[0] - 100.0, "{:?}", center(&open));
+        assert!(!open.player.playing() && strokes(&open) == 0 && !open.moving);
+        // Drawing works again after that.
+        screen.drag(&mut open, &[[400.0, 400.0], [500.0, 400.0], [700.0, 400.0]]);
+        assert_eq!(strokes(&open), 1);
+        // A tap plays and pauses.
+        screen.key(&mut open, Key::Space);
+        assert!(open.player.playing());
+        screen.key(&mut open, Key::Space);
+        assert!(!open.player.playing());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_side_button_of_a_pen_opens_the_menu() {
+        use pen::Phase::{Down, Hover, Up};
+        let (dir, mut open) = fresh();
+        let mut screen = Screen { ctx: egui::Context::default(), time: 0.0 };
+        let mut side = pen::Side::default();
+        for reports in [&[(Hover, 400.0, true), (Hover, 400.0, false)][..], &[(Hover, 500.0, true), (Down, 500.0, true), (Up, 500.0, false)]] {
+            for _ in 0..2 {
+                screen.redraw(&mut open, vec![egui::Event::PointerMoved(pos2(reports[0].1, 300.0))]);
+            }
+            pen::tests::send(&mut side, reports);
+            for _ in 0..3 {
+                let mut input = egui::RawInput::default();
+                side.add_to(&mut input, 1.0, Modifiers::NONE);
+                screen.redraw(&mut open, input.events);
+            }
+            assert!(open.menu.is_some(), "{reports:?}");
+            open.menu = None;
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

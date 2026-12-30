@@ -6,7 +6,7 @@
 
 Taffy is a free, open-source 2D animation program for people who like to play. Draw frame by frame, then bend, push and tween your drawings between the frames. Everything is made of vector shapes and connected nodes.
 
-![The Taffy window with a walking character, its node graph and its timeline](docs/screenshot.png)
+![The Taffy window with a running girl in a striped scarf, her node graph and her timeline](docs/screenshot.png)
 
 > **Taffy is at an early stage.** Expect bugs and changes, and keep copies of your work. It has mostly been tried on Windows.
 
@@ -16,8 +16,11 @@ Taffy is a free, open-source 2D animation program for people who like to play. D
 - **Bending drawings** with curves, a mesh, or brushes that push the picture around
 - **A timeline** with keyframes, looping blocks, and drawing on twos or threes
 - **A node graph** for effects, colors, pegs and constraints
+- **Your own workspace**, with panels that dock, share tabs or float
 - **Sound**, with lip-sync through [Rhubarb](https://github.com/DanielSWolf/rhubarb-lip-sync) (a separate download)
 - **Rendering** to MP4 (needs [ffmpeg](https://ffmpeg.org)), AVI or PNG pictures
+
+![Bending the scarf with a curve. It is one drawing, moved by four keyframes that repeat](docs/bending.png)
 
 ## Trying it
 
@@ -29,7 +32,7 @@ cd taffy
 cargo run --release -p studio-app
 ```
 
-To start with a sample project:
+To start with the sample project from the pictures:
 
 ```
 cargo run -p studio-cli -- demo my-demo

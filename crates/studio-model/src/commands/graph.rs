@@ -1,7 +1,8 @@
 //! Changes made in the graph view.
 //!
-//! A group's graph holds its rows (layers and groups), its own nodes, and one
-//! output. Rows are also on the timeline, so grouping them here nests them there.
+//! A group's graph holds the groups in it, everything that is on its layers, its
+//! own nodes, and one output. The layers themselves are only on the timeline, and
+//! decide when something is active. Grouping something here nests its layer there.
 
 use super::{Builder, Refused, Result, get};
 use crate::edit::{Edit, Transaction};
@@ -12,9 +13,19 @@ use crate::Id;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-/// The group that a row or node is directly in.
+/// The group that a row or node is directly in. Something on a layer is where
+/// that layer is.
 pub fn parent(scene: &Scene, id: &Id) -> Option<Id> {
+    let id = scene.layer_of(id).unwrap_or(id);
     scene.groups.iter().find(|(_, g)| g.rows.contains(id) || g.nodes.contains(id)).map(|(id, _)| id.clone())
+}
+
+/// What the graph of a group shows: the groups and what is on the layers in it,
+/// in the order of the timeline, and then its own nodes.
+pub fn members<'a>(scene: &'a Scene, group: &Id) -> Vec<&'a Id> {
+    let Some(group) = scene.groups.get(group) else { return vec![] };
+    let row = |row: &'a Id| if scene.layers.contains_key(row) { scene.placed_on(row) } else { vec![row] };
+    group.rows.iter().flat_map(row).chain(&group.nodes).collect()
 }
 
 /// Whether a group is part of the timeline, rather than placed by a block.
@@ -49,7 +60,8 @@ pub fn feeds(scene: &Scene, from: &Id, to: &Id) -> bool {
 /// The composite that gathers what a group shows. It may have effects after it.
 pub fn composite(scene: &Scene, group: &Id) -> Option<Id> {
     let own = scene.groups.get(group)?;
-    let here = |id: &&Id| own.rows.contains(id) || own.nodes.contains(id);
+    let members: BTreeSet<&Id> = members(scene, group).into_iter().collect();
+    let here = |id: &&Id| members.contains(*id);
     let into = |id: &Id| scene.wires.values().filter(|w| w.is_image() && w.to == *id).map(|w| &w.from).filter(here).collect::<Vec<_>>();
     let mut seen = BTreeSet::new();
     let mut stack = into(group);
@@ -70,7 +82,8 @@ pub fn composite(scene: &Scene, group: &Id) -> Option<Id> {
 
 /// Changes a scene from an older format. In format 1, groups had no composite
 /// node: everything went to the group's output, and the parts of a drawing did
-/// so without wires. Before format 3, effects accepted several wires.
+/// so without wires. Before format 3, effects accepted several wires. Before
+/// format 6, wires ended at layers, and layers could share a drawing.
 pub fn upgrade(scene: &Scene, version: u32) -> Transaction {
     let mut b = Builder::new(scene);
     let groups: Vec<Id> = if version < 2 { scene.groups.keys().cloned().collect() } else { vec![] };
@@ -109,6 +122,9 @@ pub fn upgrade(scene: &Scene, version: u32) -> Transaction {
             }
         }
     }
+    if version < 6 {
+        b.split_layers();
+    }
     b.done("Upgrade")
 }
 
@@ -117,6 +133,62 @@ const OFFSET: f32 = 30.0;
 const STEP: f32 = 214.0;
 
 impl Builder {
+    /// Hands the wires and the place of each layer to what is on it.
+    fn split_layers(&mut self) {
+        // An empty layer let everything through.
+        for layer in self.scene.clone().layers.keys().filter(|l| self.scene.placed_on(l).is_empty()).cloned().collect::<Vec<_>>() {
+            let wires = self.unwire(|w| w.from == layer || w.to == layer);
+            for input in wires.iter().filter(|w| w.to == layer && w.is_image()) {
+                for output in wires.iter().filter(|w| w.from == layer && w.is_picture()) {
+                    self.wire_once(&input.from, &output.to, &output.socket, output.automatic);
+                }
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for layer in super::layers_in(&self.scene.clone(), &Id::root()) {
+            let old = self.scene.clone();
+            for places in old.placed_on(&layer) {
+                if seen.insert(places.clone()) || !old.groups.contains_key(places) {
+                    continue;
+                }
+                let Ok(copy) = self.copy_placed(places, &mut BTreeMap::new()) else { continue };
+                let _ = self.name_after(&copy, &old.layers[&layer].name);
+                for b in old.layers[&layer].blocks.iter().filter(|b| old.blocks.get(b).is_some_and(|b| b.places == *places)) {
+                    let block = Block { places: copy.clone(), ..Block::clone(&old.blocks[b]) };
+                    self.push(Edit::Block(b.clone(), Some(Arc::new(block))));
+                }
+            }
+        }
+        let scene = self.scene.clone();
+        for (id, wire) in scene.wires.iter().filter(|(_, w)| scene.layers.contains_key(&w.from) || scene.layers.contains_key(&w.to)) {
+            self.push(Edit::Wire(id.clone(), None));
+            // A value is for one type of node. The rest of the layer ignored it.
+            let ends = |id: &Id| {
+                let mut all = super::ends(&scene, id);
+                if scene.layers.contains_key(id) && !wire.is_picture() {
+                    let kind = |id: &Id| scene.nodes.get(id).map(|n| n.kind.clone());
+                    let first = all.first().and_then(kind);
+                    all.retain(|id| kind(id) == first);
+                }
+                all
+            };
+            let mut name = Some(id.clone());
+            for from in ends(&wire.from) {
+                for to in ends(&wire.to) {
+                    let wire = Wire { from: from.clone(), to, ..Wire::clone(wire) };
+                    self.push(Edit::Wire(name.take().unwrap_or_else(|| Id::new("w")), Some(Arc::new(wire))));
+                }
+            }
+        }
+        for (id, layer) in scene.layers.iter().filter(|(_, l)| l.position.is_some()) {
+            // The others get a free place beside it.
+            if let Some(first) = scene.placed_on(id).first() {
+                let _ = self.set_position(first, layer.position);
+            }
+            let _ = self.set_position(id, None);
+        }
+    }
+
     pub(super) fn edit_group(&mut self, id: &Id, change: impl FnOnce(&mut Group)) -> Result<()> {
         let mut group = get(&self.scene.groups, id)?;
         change(&mut group);
@@ -162,7 +234,7 @@ impl Builder {
     /// Adds a wire unless there already is one, or the input is taken.
     pub(super) fn wire_once(&mut self, from: &Id, to: &Id, socket: &str, automatic: bool) {
         let several = takes_several(&self.scene, to);
-        let taken = |w: &Arc<Wire>| w.to == *to && w.socket == socket && (!several || w.from == *from);
+        let taken = |w: &Arc<Wire>| w.to == *to && w.socket == socket && (w.from == *from || !several && !super::beside(&self.scene, &w.from, from));
         if from != to && !self.scene.wires.values().any(taken) {
             self.wire(from, to, socket, automatic);
         }
@@ -214,8 +286,18 @@ impl Builder {
     }
 
     /// Removes a row or node, and everything on it. Nodes and cels that blocks
-    /// place are kept, since other blocks may use them.
+    /// place are kept, since undoing or pasting may need them. A layer that has
+    /// nothing left goes too.
     fn remove(&mut self, id: &Id) -> Result<()> {
+        if let Some(on) = self.scene.layer_of(id).cloned() {
+            let blocks = self.scene.layers[&on].blocks.clone();
+            let gone: Vec<Id> = blocks.into_iter().filter(|b| self.scene.blocks.get(b).is_some_and(|b| b.places == *id)).collect();
+            self.edit_layer(&on, |l| l.blocks.retain(|b| !gone.contains(b)))?;
+            gone.into_iter().for_each(|b| self.push(Edit::Block(b, None)));
+            self.unwire_outer(id);
+            let left = &self.scene.layers[&on];
+            return if left.blocks.is_empty() && left.sounds.is_empty() { self.remove(&on) } else { Ok(()) };
+        }
         if let Some(parent) = parent(&self.scene, id) {
             self.edit_group(&parent, |g| {
                 g.rows.retain(|r| r != id);
@@ -224,6 +306,7 @@ impl Builder {
         }
         self.unwire(|w| w.from == *id || w.to == *id);
         if let Ok(layer) = get(&self.scene.layers, id) {
+            super::ends(&self.scene, id).iter().for_each(|placed| self.unwire_outer(placed));
             self.push(Edit::Layer(id.clone(), None));
             layer.blocks.iter().for_each(|b| self.push(Edit::Block(b.clone(), None)));
         } else if let Ok(group) = get(&self.scene.groups, id) {
@@ -238,6 +321,11 @@ impl Builder {
         Ok(())
     }
 
+    fn unwire_outer(&mut self, id: &Id) {
+        let node = self.scene.nodes.contains_key(id);
+        self.unwire(|w| w.from == *id || node && w.to == *id);
+    }
+
     /// Copies a row or node. `names` maps the originals to their copies.
     pub(super) fn copy(&mut self, id: &Id, names: &mut BTreeMap<Id, Id>, outer: bool) -> Result<Id> {
         let title = |name: &str| if outer { format!("{name} copy") } else { name.to_string() };
@@ -245,26 +333,22 @@ impl Builder {
         let new;
         if let Ok(mut layer) = get(&self.scene.layers, id) {
             new = Id::new("l");
-            // Drawings are shared by the copies, but an effect is on one layer.
-            let mut effects: BTreeMap<Id, Id> = BTreeMap::new();
+            // The copies get nodes of their own, but share the cels of drawings.
             for b in &mut layer.blocks {
                 let block = self.scene.blocks.get(b).cloned();
                 *b = Id::new("b");
                 let mut block = block.map(Arc::unwrap_or_clone);
-                if let Some(block) = &mut block
-                    && let Some(node) = self.scene.nodes.get(&block.places).filter(|n| n.drawing.is_none()).cloned()
-                {
-                    if !effects.contains_key(&block.places) {
-                        let copy = Id::new("n");
-                        self.push(Edit::Node(copy.clone(), Some(node)));
-                        effects.insert(block.places.clone(), copy);
+                if let Some(block) = &mut block {
+                    let known = names.contains_key(&block.places);
+                    block.places = self.copy_shifted(&block.places, names, outer)?;
+                    if outer && !known {
+                        self.name_after(&block.places, &title(&layer.name))?;
                     }
-                    block.places = effects[&block.places].clone();
                 }
                 self.push(Edit::Block(b.clone(), block.map(Arc::new)));
             }
             layer.sounds.iter_mut().for_each(|s| s.id = Id::new("a"));
-            (layer.name, layer.position) = (title(&layer.name), moved(layer.position));
+            layer.name = title(&layer.name);
             self.push(Edit::Layer(new.clone(), Some(Arc::new(layer))));
         } else if let Ok(mut group) = get(&self.scene.groups, id) {
             new = Id::new("g");
@@ -280,6 +364,28 @@ impl Builder {
             self.push(Edit::Node(new.clone(), Some(Arc::new(node))));
         }
         names.insert(id.clone(), new.clone());
+        Ok(new)
+    }
+
+    /// Names a drawing after the layer that it is on.
+    pub(super) fn name_after(&mut self, drawing: &Id, layer: &str) -> Result<()> {
+        if !self.scene.groups.contains_key(drawing) {
+            return Ok(());
+        }
+        let name = super::next_name(layer, self.scene.groups.values().map(|g| g.name.as_str()));
+        self.edit_group(drawing, |g| g.name = name)
+    }
+
+    /// The copy of something on a layer, which is made if there is none yet.
+    fn copy_shifted(&mut self, id: &Id, names: &mut BTreeMap<Id, Id>, shift: bool) -> Result<Id> {
+        if let Some(new) = names.get(id) {
+            return Ok(new.clone());
+        }
+        let new = self.copy(id, names, false)?;
+        let at = self.scene.nodes.get(&new).map(|n| n.position).or(self.scene.groups.get(&new).map(|g| g.position)).flatten();
+        if let Some(at) = at.filter(|_| shift) {
+            self.set_position(&new, Some(at.map(|n| n + OFFSET)))?;
+        }
         Ok(new)
     }
 }
@@ -299,8 +405,8 @@ pub fn set_positions(scene: &Scene, items: &[(Id, [f32; 2])], output: Option<(&I
 /// Forgets where everything in a group is, so that it is arranged automatically.
 pub fn reset_positions(scene: &Scene, level: &Id) -> Result<Transaction> {
     let mut b = Builder::new(scene);
-    let group = get(&scene.groups, level)?;
-    for id in group.rows.iter().chain(&group.nodes) {
+    get(&scene.groups, level)?;
+    for id in members(scene, level) {
         b.set_position(id, None)?;
     }
     b.edit_group(level, |g| g.output_position = None)?;
@@ -319,6 +425,21 @@ pub fn add_graph_node(scene: &Scene, group: &Id, mut node: Node, position: [f32;
     Ok((b.done("Add node"), id))
 }
 
+/// Sends something that makes a picture by itself to its group's composite, where
+/// it is behind everything that has a row. Does nothing if it goes somewhere already.
+pub fn show(scene: &Scene, id: &Id) -> Result<Transaction> {
+    let home = parent(scene, id).ok_or(Refused::NotHere)?;
+    let mut b = Builder::new(scene);
+    if !scene.wires.values().any(|w| w.is_picture() && w.from == *id) {
+        let composite = match b.composite(&home) {
+            Some(id) => id,
+            None => b.add_composite(&home, false)?,
+        };
+        b.wire_once(id, &composite, "image", true);
+    }
+    Ok(b.done("Show"))
+}
+
 /// Changes one of a node's settings.
 pub fn set_param(scene: &Scene, node_id: &Id, name: &str, value: Value) -> Result<Transaction> {
     let mut b = Builder::new(scene);
@@ -331,24 +452,28 @@ pub fn set_param(scene: &Scene, node_id: &Id, name: &str, value: Value) -> Resul
     Ok(b.done("Change setting"))
 }
 
-/// Renames a layer or group.
+/// Renames a layer, a group or a node. A node without a name goes by its type.
 pub fn rename(scene: &Scene, id: &Id, name: &str) -> Result<Transaction> {
     let mut b = Builder::new(scene);
     if let Ok(mut layer) = get(&scene.layers, id) {
         layer.name = name.into();
         b.push(Edit::Layer(id.clone(), Some(Arc::new(layer))));
+    } else if scene.nodes.contains_key(id) {
+        b.edit_node(id, |n| n.name = Some(name.to_string()).filter(|n| !n.trim().is_empty()))?;
     } else {
         b.edit_group(id, |g| g.name = name.into())?;
     }
     Ok(b.done("Rename"))
 }
 
-/// Puts a node into the wire between two others.
+/// Puts a node into the wire between two others. A layer stands for everything
+/// on it.
 pub fn insert(scene: &Scene, node: &Id, from: &Id, to: &Id) -> Result<Transaction> {
     let mut b = Builder::new(scene);
     b.unwire(|w| w.is_image() && w.from == *node && w.automatic);
-    let before = b.unwire(|w| w.from == *from && w.to == *to && w.is_image());
-    b.wire_once(from, node, "image", false);
+    let from = super::ends(scene, from);
+    let before = b.unwire(|w| from.contains(&w.from) && w.to == *to && w.is_image());
+    before.iter().for_each(|w| b.wire_once(&w.from, node, "image", false));
     b.wire_once(node, to, "image", before.iter().all(|w| w.automatic));
     Ok(b.done("Insert node"))
 }
@@ -358,33 +483,56 @@ pub fn insert(scene: &Scene, node: &Id, from: &Id, to: &Id) -> Result<Transactio
 pub fn remove_items(scene: &Scene, ids: &[Id], reconnect: bool) -> Result<Transaction> {
     let mut b = Builder::new(scene);
     for id in ids {
-        // Values that went in or out just end.
-        let (inputs, outputs) = (b.wires(|w| w.is_image() && w.to == *id), b.wires(|w| w.is_image() && w.from == *id));
-        let mattes = b.wires(|w| w.to == *id && w.is_picture() && !w.is_image());
-        b.remove(id)?;
-        // A group's own composite went with it.
-        let left = |id: &Id| b.scene.nodes.contains_key(id) || b.scene.layers.contains_key(id) || b.scene.groups.contains_key(id);
-        let inputs: Vec<Arc<Wire>> = inputs.into_iter().map(|i| i.1).filter(|w| left(&w.from)).collect();
-        let mattes: Vec<Id> = mattes.into_iter().map(|m| m.1.from.clone()).filter(left).collect();
-        for input in &inputs {
-            for (_, output) in outputs.iter().filter(|_| reconnect) {
-                b.wire_once(&input.from, &output.to, &output.socket, output.automatic);
-            }
-            b.restore_automatic(&input.from);
+        // A layer that lost its last node is gone already.
+        let known = b.scene.nodes.contains_key(id) || b.scene.layers.contains_key(id) || b.scene.groups.contains_key(id);
+        if !known && (scene.layers.contains_key(id) || scene.nodes.contains_key(id) || scene.groups.contains_key(id)) {
+            continue;
         }
-        mattes.iter().for_each(|from| b.restore_automatic(from));
+        for part in super::ends(&b.scene, id) {
+            let layer = b.scene.layer_of(&part).cloned();
+            b.take_out(&part, layer.as_ref(), reconnect);
+        }
+        // What is inside a group had wires to the outside, too.
+        let inside: BTreeSet<Id> = b.scene.groups.get(id).map(|_| members(&b.scene, id).into_iter().cloned().collect()).unwrap_or_default();
+        let sources = b.wires(|w| w.is_picture() && inside.contains(&w.to) && !inside.contains(&w.from) && w.from != *id);
+        b.remove(id)?;
+        let left = |b: &Builder, id: &Id| b.scene.nodes.contains_key(id) || b.scene.groups.contains_key(id);
+        for (_, w) in sources.iter().filter(|(_, w)| left(&b, &w.from)).collect::<Vec<_>>() {
+            b.restore_automatic(&w.from);
+        }
     }
     Ok(b.done(if reconnect { "Delete and reconnect" } else { "Delete" }))
 }
 
 /// Copies rows and nodes, with the wires between them. Copied layers show the
-/// same drawings as the originals. Returns the copies in the same order.
+/// same drawings as the originals. Something on a layer gets a new layer. Returns the copies in the same order.
 pub fn duplicate(scene: &Scene, ids: &[Id]) -> Result<(Transaction, Vec<Id>)> {
     let mut b = Builder::new(scene);
     let mut names = BTreeMap::new();
     let mut out = vec![];
+    // Copies of things on a layer need a layer, which has nothing else on it.
+    let mut layers: BTreeMap<Id, Id> = BTreeMap::new();
     for id in ids {
         let home = parent(scene, id).ok_or_else(|| Refused::NotFound(id.clone()))?;
+        if let Some(on) = scene.layer_of(id) {
+            if !layers.contains_key(on) {
+                let chosen = |b: &Id| scene.blocks.get(b).is_some_and(|b| ids.contains(&b.places));
+                let whole = get(&scene.layers, on)?;
+                let part = Layer { blocks: whole.blocks.iter().filter(|b| chosen(b)).cloned().collect(), sounds: vec![], ..whole.clone() };
+                b.push(Edit::Layer(on.clone(), Some(Arc::new(part))));
+                let new = b.copy(on, &mut names, true)?;
+                b.push(Edit::Layer(on.clone(), Some(Arc::new(whole))));
+                // Whatever refers to the layer still means the original.
+                names.remove(on);
+                b.edit_group(&home, |g| {
+                    let at = g.rows.iter().position(|r| r == on).unwrap_or(0);
+                    g.rows.insert(at, new.clone());
+                })?;
+                layers.insert(on.clone(), new);
+            }
+            out.push(names[id].clone());
+            continue;
+        }
         let new = b.copy(id, &mut names, true)?;
         b.edit_group(&home, |g| {
             // Just in front of the original.
@@ -399,7 +547,9 @@ pub fn duplicate(scene: &Scene, ids: &[Id]) -> Result<(Transaction, Vec<Id>)> {
         b.rewire(&w, &names);
     }
     b.rename_ids(&names)?;
-    out.iter().for_each(|id| b.restore_automatic(id));
+    for id in &out {
+        super::ends(&b.scene, id).iter().for_each(|id| b.restore_automatic(id));
+    }
     Ok((b.done("Duplicate"), out))
 }
 
@@ -411,16 +561,19 @@ pub fn group_items(scene: &Scene, ids: &[Id], name: &str) -> Result<(Transaction
     if !holds_rows(scene, &home) || ids.iter().any(|id| parent(scene, id).as_ref() != Some(&home)) {
         return Err(Refused::NotHere);
     }
-    let chosen: BTreeSet<&Id> = ids.iter().collect();
+    // Layers go as a whole.
+    let picked: BTreeSet<&Id> = ids.iter().map(|id| scene.layer_of(id).unwrap_or(id)).collect();
+    let all: Vec<Id> = picked.iter().flat_map(|id| super::ends(scene, id)).collect();
+    let chosen: BTreeSet<&Id> = all.iter().collect();
     let mut b = Builder::new(scene);
     let id = Id::new("g");
     let old = get(&scene.groups, &home)?;
     let mut group = Group::new(name);
-    group.rows = old.rows.iter().filter(|r| chosen.contains(r)).cloned().collect();
+    group.rows = old.rows.iter().filter(|r| picked.contains(r)).cloned().collect();
     group.nodes = old.nodes.iter().filter(|n| chosen.contains(n)).cloned().collect();
     b.push(Edit::Group(id.clone(), Some(Arc::new(group))));
     // Nodes have no row, so a group of only nodes goes where its input is.
-    let mut feeding: BTreeSet<Id> = ids.iter().cloned().collect();
+    let mut feeding: BTreeSet<Id> = all.iter().cloned().collect();
     loop {
         let more = scene.wires.values().filter(|w| w.is_image() && feeding.contains(&w.to) && !feeding.contains(&w.from));
         let more: Vec<Id> = more.map(|w| w.from.clone()).collect();
@@ -430,9 +583,10 @@ pub fn group_items(scene: &Scene, ids: &[Id], name: &str) -> Result<(Transaction
         feeding.extend(more);
     }
     b.edit_group(&home, |g| {
-        let chosen_row = g.rows.iter().position(|r| chosen.contains(r));
-        let front = chosen_row.or_else(|| g.rows.iter().position(|r| feeding.contains(r))).unwrap_or(g.rows.len());
-        g.rows.retain(|r| !chosen.contains(r));
+        let chosen_row = g.rows.iter().position(|r| picked.contains(r));
+        let feeds = |r: &Id| super::ends(scene, r).iter().any(|id| feeding.contains(id));
+        let front = chosen_row.or_else(|| g.rows.iter().position(feeds)).unwrap_or(g.rows.len());
+        g.rows.retain(|r| !picked.contains(r));
         g.nodes.retain(|n| !chosen.contains(n));
         g.rows.insert(front, id.clone());
     })?;
@@ -477,7 +631,7 @@ pub fn ungroup(scene: &Scene, id: &Id) -> Result<(Transaction, Vec<Id>)> {
     });
     let mut group = get(&scene.groups, id)?;
     group.nodes.retain(|n| Some(n) != shown.as_ref());
-    let inside: Vec<Id> = group.rows.iter().chain(&group.nodes).cloned().collect();
+    let inside: Vec<Id> = members(scene, id).into_iter().filter(|n| Some(*n) != shown.as_ref()).cloned().collect();
     b.edit_group(&home, |g| {
         let at = g.rows.iter().position(|r| r == id).unwrap_or(0);
         g.rows.splice(at..=at, group.rows.iter().cloned());

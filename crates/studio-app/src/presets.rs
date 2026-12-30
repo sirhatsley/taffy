@@ -77,7 +77,7 @@ impl Open {
         if Preset::of(scene, item, self.frame(), "").is_none() {
             return self.say("Select a group or a layer with drawings to make a preset of it");
         }
-        let name = scene.layers.get(item).map(|l| &l.name).or(scene.groups.get(item).map(|g| &g.name));
+        let name = scene.layers.get(scene.layer_of(item).unwrap_or(item)).map(|l| &l.name).or(scene.groups.get(item).map(|g| &g.name));
         self.presets.naming = Some((item.clone(), name.cloned().unwrap_or_default()));
     }
 
@@ -95,8 +95,9 @@ impl Open {
             return;
         }
         // The next drawings on this layer are made the same way.
-        if draws && id != Preset::drawing_id() && self.editor.scene().layers.contains_key(item) {
-            let change = cmd::set_preset(self.editor.scene(), item, Some(id));
+        let layer = self.editor.scene().layer_of(item).unwrap_or(item).clone();
+        if draws && id != Preset::drawing_id() && self.editor.scene().layers.contains_key(&layer) {
+            let change = cmd::set_preset(self.editor.scene(), &layer, Some(id));
             self.apply(change);
         }
         self.say(format!("Saved the preset \"{name}\". It is in the list of things to add"));
@@ -113,8 +114,8 @@ impl Open {
         };
         let mut graph = Graph::new();
         (graph.page, graph.preset) = (self.project.resolution, true);
-        graph.enter(&row);
         let editor = Editor::new(scene.with(&change));
+        graph.enter(editor.scene().placed_on(&row).first().copied().unwrap_or(&row));
         self.presets.open = Some(Change { id: id.clone(), name: preset.name.clone(), drawing: preset.is_drawing(), row, editor, graph });
         self.presets.show = false;
     }
@@ -208,8 +209,8 @@ impl Open {
             return;
         }
         let (mut show, mut change, mut remove, mut rename) = (true, None, None, None);
-        egui::Window::new("Node presets").open(&mut show).collapsible(false).resizable(false).default_width(340.0).pivot(egui::Align2::CENTER_CENTER).default_pos(ui.ctx().content_rect().center()).show(ui.ctx(), |ui| {
-            ui.label("Groups of nodes to start from. Shift+A on the timeline or in the graph adds one. To make one, right-click a group or a layer in the graph.");
+        egui::Window::new("Node presets").order(egui::Order::Foreground).open(&mut show).collapsible(false).resizable(false).default_width(340.0).pivot(egui::Align2::CENTER_CENTER).default_pos(ui.ctx().content_rect().center()).show(ui.ctx(), |ui| {
+            ui.label("Groups of nodes to start from. Shift+A on the timeline or in the graph adds one. To make one, right-click a group or a drawing in the graph.");
             ui.add_space(6.0);
             egui::Grid::new("presets").num_columns(3).spacing([14.0, 6.0]).show(ui, |ui| {
                 for (id, preset) in &all {

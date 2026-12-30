@@ -56,10 +56,12 @@ pub fn read_peg_reference(value: &Value) -> Option<(Id, String)> {
 }
 
 /// Makes something follow a peg, by putting a node right after it. `node` is an
-/// effect with a setting called `setting` for the peg. Returns the new node.
+/// effect with a setting called `setting` for the peg. A layer stands for
+/// everything on it. Returns the new node.
 pub fn follow_peg(scene: &Scene, item: &Id, mut node: Node, setting: &str, peg: Value) -> Result<(Transaction, Id)> {
     let home = super::parent(scene, item).ok_or(Refused::NotHere)?;
-    let to = scene.wires.values().find(|w| w.is_image() && w.from == *item).map(|w| w.to.clone());
+    let from = super::ends(scene, item);
+    let to = scene.wires.values().find(|w| w.is_image() && from.contains(&w.from)).map(|w| w.to.clone());
     let mut b = Builder::new(scene);
     let id = Id::new("n");
     node.params.retain(|(key, _)| key != setting);
@@ -150,13 +152,28 @@ impl Builder {
         for (id, layer) in &preset.layers {
             self.push(Edit::Layer(new(id)?, Some(Arc::new(Layer { blocks: vec![], ..layer.clone() }))));
         }
+        // A drawing that several layers share gets a copy for each.
+        let mut used: BTreeMap<&Id, Id> = BTreeMap::new();
+        for (layer, places) in &preset.places {
+            let mut id = new(places)?;
+            if used.values().any(|u| *u == id) {
+                id = self.copy_placed(&id, &mut BTreeMap::new())?;
+            }
+            used.insert(layer, id);
+        }
+        // Older presets have wires that end at layers.
+        let mut ends = names.clone();
+        ends.extend(used.iter().map(|(layer, id)| ((*layer).clone(), id.clone())));
         for wire in preset.wires.values() {
             new(&wire.from).and(new(&wire.to))?;
-            self.rewire(wire, &names);
+            let empty = |id: &Id| preset.layers.contains_key(id) && !preset.places.contains_key(id);
+            if !empty(&wire.from) && !empty(&wire.to) {
+                self.rewire(wire, &ends);
+            }
         }
         self.rename_ids(&names)?;
-        for (layer, places) in &preset.places {
-            let (layer_id, places) = (new(layer)?, new(places)?);
+        for (layer, places) in used {
+            let layer_id = new(layer)?;
             let mut layer = get(&self.scene.layers, &layer_id)?;
             let draws = self.scene.drawing_of(&places).is_some();
             // An effect is there all the time.

@@ -106,7 +106,8 @@ impl Builder {
         self.push(Edit::Wire(Id::new("w"), Some(Arc::new(wire))));
     }
 
-    /// Adds a row at the front of a group and wires it to the group's composite.
+    /// Adds a row at the front of a group. Another group is wired to the group's
+    /// composite. What goes on a layer gets wires of its own.
     fn add_row(&mut self, parent: &Id, row: &Id) -> Result<()> {
         let mut group = get(&self.scene.groups, parent)?;
         group.rows.insert(0, row.clone());
@@ -115,7 +116,9 @@ impl Builder {
             Some(id) => id,
             None => self.add_composite(parent, false)?,
         };
-        self.wire(row, &composite, IMAGE, true);
+        if self.scene.groups.contains_key(row) {
+            self.wire(row, &composite, IMAGE, true);
+        }
         Ok(())
     }
 
@@ -131,9 +134,10 @@ impl Builder {
         }
 
         let block_id = Id::new("b");
-        self.push(Edit::Block(block_id.clone(), Some(Arc::new(Block::new(group_id, frame, 1)))));
+        self.push(Edit::Block(block_id.clone(), Some(Arc::new(Block::new(group_id.clone(), frame, 1)))));
         layer.blocks.push(block_id.clone());
         self.push(Edit::Layer(layer_id.clone(), Some(Arc::new(layer))));
+        self.wire_new(&group_id, layer_id, frame)?;
         self.add_cel(&block_id, 0)?;
         Ok(block_id)
     }
@@ -218,7 +222,7 @@ impl Builder {
     /// its group's composite. An effect without an input has nothing to show.
     fn restore_automatic(&mut self, from: &Id) {
         let effect = self.scene.nodes.get(from).is_some_and(|n| n.drawing.is_none());
-        let idle = effect && !self.scene.wires.values().any(|w| w.is_image() && w.to == *from);
+        let idle = effect && self.scene.layer_of(from).is_none() && !self.scene.wires.values().any(|w| w.is_image() && w.to == *from);
         if idle || self.scene.wires.values().any(|w| w.is_picture() && w.from == *from) {
             return;
         }
@@ -292,9 +296,10 @@ pub fn add_node(scene: &Scene, layer_id: &Id, node: Node, start: i32, length: i3
     let node_id = Id::new("n");
     b.push(Edit::Node(node_id.clone(), Some(Arc::new(node))));
     let block_id = Id::new("b");
-    b.push(Edit::Block(block_id.clone(), Some(Arc::new(Block::new(node_id, start, length)))));
+    b.push(Edit::Block(block_id.clone(), Some(Arc::new(Block::new(node_id.clone(), start, length)))));
     layer.blocks.push(block_id.clone());
     b.push(Edit::Layer(layer_id.clone(), Some(Arc::new(layer))));
+    b.wire_new(&node_id, layer_id, start)?;
     Ok((b.done("Add node"), block_id))
 }
 
@@ -395,16 +400,14 @@ pub fn add_fill(scene: &Scene, layer: &Id, frame: i32, fill: Fill) -> Result<Tra
     Ok(b.done("Fill"))
 }
 
-/// Copies a block. The copy uses the same nodes and cels, with its own timing.
+/// Copies a block. The copy uses the same nodes and cels, with its own timing. On
+/// another layer it gets nodes of its own.
 pub fn copy_block(scene: &Scene, block_id: &Id, to_layer: &Id, start: i32) -> Result<(Transaction, Id)> {
     let mut b = Builder::new(scene);
     let mut block = get(&scene.blocks, block_id)?;
     block.start = start;
     let id = Id::new("b");
-    b.push(Edit::Block(id.clone(), Some(Arc::new(block))));
-    let mut layer = get(&scene.layers, to_layer)?;
-    layer.blocks.push(id.clone());
-    b.push(Edit::Layer(to_layer.clone(), Some(Arc::new(layer))));
+    b.attach(&id, block, to_layer)?;
     Ok((b.done("Copy block"), id))
 }
 
@@ -416,42 +419,69 @@ pub fn remove_block(scene: &Scene, block_id: &Id) -> Result<Transaction> {
 /// Hands a value from one thing to an input or a setting of another. The picture
 /// that `from` makes goes where it went before.
 pub fn connect_value(scene: &Scene, from: &Id, output: &str, to: &Id, socket: &str) -> Result<Transaction> {
-    if feeds(scene, to, from) {
+    let (sources, targets) = (ends(scene, from), ends(scene, to));
+    if sources.iter().any(|from| targets.iter().any(|to| feeds(scene, to, from))) {
         return Err(Refused::Loop);
     }
     let mut b = Builder::new(scene);
-    let before = b.unwire(|w| w.to == *to && w.socket == socket);
-    // What only cuts or lights something else shouldn't also show by itself.
-    if socket == MATTE {
-        b.unwire(|w| w.is_image() && w.from == *from && w.automatic);
+    let before = b.unwire(|w| targets.contains(&w.to) && w.socket == socket);
+    for from in &sources {
+        // What only cuts or lights something else shouldn't also show by itself.
+        if socket == MATTE {
+            b.unwire(|w| w.is_image() && w.from == *from && w.automatic);
+        }
+        targets.iter().for_each(|to| b.wire_output(from, output, to, socket, false));
     }
-    b.wire_output(from, output, to, socket, false);
     before.iter().filter(|w| w.is_picture()).for_each(|w| b.restore_automatic(&w.from));
     Ok(b.done("Connect"))
 }
 
+/// The things that a wire can go to: all that is on a layer, or the thing itself.
+pub fn ends(scene: &Scene, id: &Id) -> Vec<Id> {
+    if scene.layers.contains_key(id) { scene.placed_on(id).into_iter().cloned().collect() } else { vec![id.clone()] }
+}
+
+/// Whether two different things are on the same layer. At most one of them is
+/// active, so they can share an input.
+fn beside(scene: &Scene, a: &Id, b: &Id) -> bool {
+    a != b && scene.layer_of(a).is_some_and(|layer| Some(layer) == scene.layer_of(b))
+}
+
 /// Wires two things together, replacing the source's automatic wire. Something
-/// that had no use yet takes over the place of its new input. Only composites
-/// take several wires. Elsewhere this replaces the one before, whose source
-/// goes back to the group's composite.
+/// that had no use yet takes over the place of its new input. Composites take
+/// several wires. Any other input takes one, or several from things that share a
+/// layer. This replaces the one before, whose source goes back to the group's
+/// composite. A layer stands for everything on it.
 pub fn connect(scene: &Scene, from: &Id, to: &Id, socket: &str) -> Transaction {
     let mut b = Builder::new(scene);
-    let places = b.unwire(|w| w.is_image() && w.from == *from && w.automatic);
-    let is_output = scene.groups.contains_key(to);
-    let replaced = b.unwire(|w| w.to == *to && w.socket == socket && !takes_several(scene, to));
-    if !is_output && !scene.wires.values().any(|w| w.is_image() && (w.to == *to || w.from == *to && !w.automatic)) {
-        b.unwire(|w| w.is_image() && w.from == *to);
-    }
-    b.wire(from, to, socket, false);
-    if !is_output && !b.scene.wires.values().any(|w| w.is_image() && w.from == *to) {
-        for place in places.iter().filter(|p| p.to != *to && !feeds(&b.scene, &p.to, to)).collect::<Vec<_>>() {
-            b.wire_once(to, &place.to, &place.socket, true);
+    for to in ends(scene, to) {
+        for from in ends(scene, from) {
+            b.connect(&from, &to, socket);
         }
-        b.restore_automatic(to);
     }
-    // What the output showed was replaced on purpose, so that isn't put back.
-    replaced.iter().filter(|_| !is_output).for_each(|w| b.restore_automatic(&w.from));
     b.done("Connect")
+}
+
+impl Builder {
+    fn connect(&mut self, from: &Id, to: &Id, socket: &str) {
+        let scene = self.scene.clone();
+        let places = self.unwire(|w| w.is_image() && w.from == *from && w.automatic);
+        let is_output = scene.groups.contains_key(to);
+        let several = takes_several(&scene, to);
+        let replaced = self.unwire(|w| w.to == *to && w.socket == socket && !several && !beside(&scene, &w.from, from));
+        if !is_output && !scene.wires.values().any(|w| w.is_image() && (w.to == *to || w.from == *to && !w.automatic)) {
+            self.unwire(|w| w.is_image() && w.from == *to);
+        }
+        self.wire(from, to, socket, false);
+        if !is_output && !self.scene.wires.values().any(|w| w.is_image() && w.from == *to) {
+            for place in places.iter().filter(|p| p.to != *to && !feeds(&self.scene, &p.to, to)).collect::<Vec<_>>() {
+                self.wire_once(to, &place.to, &place.socket, true);
+            }
+            self.restore_automatic(to);
+        }
+        // What the output showed was replaced on purpose, so that isn't put back.
+        replaced.iter().filter(|_| !is_output).for_each(|w| self.restore_automatic(&w.from));
+    }
 }
 
 /// Removes a wire. A row left with no output gets its automatic wire back,

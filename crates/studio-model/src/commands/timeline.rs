@@ -77,14 +77,93 @@ impl Builder {
         if others.iter().filter_map(|b| self.scene.blocks.get(b)).any(|b| b.start < block.end() && block.start < b.end()) {
             return Err(Refused::Overlap);
         }
-        // An effect is on one layer, so another one gets a copy.
-        if holds(&self.scene, &block) == Holds::Effects && layers_with(&self.scene, &block.places).iter().any(|l| l != layer) {
-            let node = get(&self.scene.nodes, &block.places)?;
-            block.places = Id::new("n");
-            self.push(Edit::Node(block.places.clone(), Some(Arc::new(node))));
+        // Everything is on one layer, so another one gets a copy. Copies of a
+        // drawing go on sharing the cels.
+        let on = layers_with(&self.scene, &block.places);
+        let copied = on.iter().any(|l| l != layer);
+        if copied {
+            block.places = self.copy_placed(&block.places.clone(), &mut BTreeMap::new())?;
+            let name = get(&self.scene.layers, layer)?.name;
+            self.name_after(&block.places, &name)?;
         }
+        let (places, start) = (block.places.clone(), block.start);
         self.set_block(id, block);
-        self.edit_layer(layer, |l| l.blocks.push(id.clone()))
+        self.edit_layer(layer, |l| l.blocks.push(id.clone()))?;
+        if copied { self.wire_new(&places, layer, start) } else { Ok(()) }
+    }
+
+    /// Copies something that a block places, for another block.
+    pub(super) fn copy_placed(&mut self, id: &Id, names: &mut BTreeMap<Id, Id>) -> Result<Id> {
+        let new = self.copy(id, names, false)?;
+        let inside: Vec<Arc<Wire>> = self.scene.wires.values().filter(|w| names.contains_key(&w.from) && names.contains_key(&w.to)).cloned().collect();
+        inside.iter().for_each(|w| self.rewire(w, names));
+        Ok(new)
+    }
+
+    /// Whether a wire goes to or from something, and not only inside it.
+    pub(super) fn is_outer(&self, wire: &Wire, id: &Id) -> bool {
+        wire.from == *id || wire.to == *id && self.scene.nodes.contains_key(id)
+    }
+
+    /// Wires something that just got its first block. It starts out like what the
+    /// layer has before it, or else after it. On an empty layer, it goes to the
+    /// group's composite.
+    pub(super) fn wire_new(&mut self, id: &Id, layer: &Id, start: i32) -> Result<()> {
+        let blocks = self.scene.layers.get(layer).into_iter().flat_map(|l| &l.blocks).filter_map(|b| self.scene.blocks.get(b)).filter(|b| b.places != *id);
+        let near = blocks.min_by_key(|b| if b.start <= start { (0, i64::from(start) - i64::from(b.start)) } else { (1, i64::from(b.start)) });
+        if let Some(like) = near.map(|b| b.places.clone()) {
+            self.wire_like(id, &like);
+            return Ok(());
+        }
+        // A layer that isn't part of anything yet.
+        let Some(home) = parent(&self.scene, layer) else { return Ok(()) };
+        let composite = match self.composite(&home) {
+            Some(id) => id,
+            None => self.add_composite(&home, false)?,
+        };
+        self.wire_once(id, &composite, IMAGE, true);
+        Ok(())
+    }
+
+    /// Gives something the same wires for the picture as something else.
+    pub(super) fn wire_like(&mut self, id: &Id, like: &Id) {
+        let node = self.scene.nodes.contains_key(like) && self.scene.nodes.contains_key(id);
+        let all: Vec<Wire> = self.scene.wires.values().filter(|w| w.from == *like && w.is_picture() || node && w.to == *like && w.is_image()).map(|w| Wire::clone(w)).collect();
+        for w in all {
+            let new = if w.from == *like { Wire { from: id.clone(), ..w } } else { Wire { to: id.clone(), ..w } };
+            self.push(Edit::Wire(Id::new("w"), Some(Arc::new(new))));
+        }
+    }
+
+    /// Takes something out of the graph, which is or was on `layer`. With `reconnect`, whatever fed it feeds
+    /// what it fed instead, unless something else on the same layer does that.
+    /// Otherwise it goes back to its group's composite.
+    pub(super) fn take_out(&mut self, id: &Id, layer: Option<&Id>, reconnect: bool) {
+        let beside: Vec<Id> = layer.into_iter().flat_map(|l| self.scene.placed_on(l)).filter(|o| *o != id).cloned().collect();
+        let all: Vec<Arc<Wire>> = self.scene.wires.values().filter(|w| self.is_outer(w, id)).cloned().collect();
+        self.unwire(|w| all.iter().any(|a| **a == *w));
+        let (outputs, inputs): (Vec<_>, Vec<_>) = all.iter().partition(|w| w.from == *id);
+        for input in inputs.iter().filter(|w| w.is_image()) {
+            let goes_on = self.scene.wires.values().any(|w| w.is_image() && w.from == input.from && beside.contains(&w.to));
+            for output in outputs.iter().filter(|o| reconnect && !goes_on && o.is_image()) {
+                self.wire_once(&input.from, &output.to, &output.socket, output.automatic);
+            }
+        }
+        inputs.iter().filter(|w| w.is_picture()).for_each(|w| self.restore_automatic(&w.from));
+    }
+
+    /// Sends something to the composite of the group that it is in now, unless it
+    /// was connected by hand.
+    pub(super) fn rehome(&mut self, id: &Id) -> Result<()> {
+        let old = self.unwire(|w| w.from == *id && w.is_image() && w.automatic);
+        if old.is_empty() {
+            return Ok(());
+        }
+        if let Some(home) = parent(&self.scene, id).filter(|h| self.composite(h).is_none()) {
+            self.add_composite(&home, false)?;
+        }
+        self.restore_automatic(id);
+        Ok(())
     }
 }
 
@@ -96,7 +175,11 @@ pub fn move_blocks(scene: &Scene, moves: &[(Id, i32, Id)]) -> Result<Transaction
     }
     for (id, start, layer) in moves {
         let block = get(&scene.blocks, id)?;
+        let (places, old) = (block.places.clone(), parent(scene, &block.places));
         b.attach(id, Block { start: *start, ..block }, layer)?;
+        if parent(&b.scene, &places) != old {
+            b.rehome(&places)?;
+        }
     }
     Ok(b.done("Move blocks"))
 }
@@ -111,7 +194,14 @@ pub fn paste_blocks(scene: &Scene, blocks: &[(Block, Id)]) -> Result<(Transactio
             return Err(Refused::NotFound(block.places.clone()));
         }
         let id = Id::new("b");
+        // It is either only in the graph, or on the timeline.
+        let homes: Vec<Id> = scene.groups.iter().filter(|(_, g)| g.nodes.contains(&block.places)).map(|(id, _)| id.clone()).collect();
+        homes.iter().try_for_each(|home| b.edit_group(home, |g| g.nodes.retain(|n| *n != block.places)))?;
         b.attach(&id, block.clone(), layer)?;
+        // What was cut has no wires left.
+        if homes.is_empty() && !b.scene.wires.values().any(|w| b.is_outer(w, &block.places)) && layers_with(scene, &block.places).is_empty() {
+            b.wire_new(&block.places, layer, block.start)?;
+        }
         out.push(id);
     }
     Ok((b.done("Copy blocks"), out))
@@ -127,6 +217,9 @@ pub fn remove_blocks(scene: &Scene, ids: &[Id]) -> Result<Transaction> {
         b.push(Edit::Block(id.clone(), None));
         if let Some(layer) = layer {
             b.return_to_graph(&block, layer)?;
+            if parent(&b.scene, &block.places).is_none() {
+                b.take_out(&block.places, Some(layer), true);
+            }
         }
     }
     Ok(b.done(if ids.len() > 1 { "Delete blocks" } else { "Delete block" }))
@@ -159,8 +252,11 @@ pub fn trim_start(scene: &Scene, id: &Id, start: i32) -> Result<Transaction> {
         }
         // Copies share keyframes, so those can only move with a single block.
         let copies = scene.blocks.values().filter(|o| o.places == block.places).count();
-        if copies == 1 && scene.nodes.get(&block.places).is_some_and(|n| !n.keys.is_empty()) {
-            b.edit_node(&block.places, |n| n.keys.values_mut().flatten().for_each(|k| k.frame = k.frame.saturating_sub(by)))?;
+        // The nodes inside a drawing go by its block too.
+        let inside = scene.groups.get(&block.places).into_iter().flat_map(|g| &g.nodes);
+        let animated = inside.chain([&block.places]).filter(|id| scene.nodes.get(*id).is_some_and(|n| !n.keys.is_empty()));
+        for id in animated.filter(|_| copies == 1) {
+            b.edit_node(id, |n| n.keys.values_mut().flatten().for_each(|k| k.frame = k.frame.saturating_sub(by)))?;
         }
     }
     b.set_block(id, block);
@@ -205,10 +301,8 @@ pub fn make_unique(scene: &Scene, id: &Id) -> Result<Transaction> {
     let mut block = get(&scene.blocks, id)?;
     let old = block.places.clone();
     let mut names = BTreeMap::new();
-    block.places = b.copy(&old, &mut names, false)?;
-    for w in scene.wires.values().filter(|w| names.contains_key(&w.from) && names.contains_key(&w.to)) {
-        b.rewire(w, &names);
-    }
+    block.places = b.copy_placed(&old, &mut names)?;
+    b.wire_like(&block.places, &old);
     if let Some(group) = scene.groups.get(&old) {
         let base = group.name.rsplit_once('-').map_or(group.name.as_str(), |(base, _)| base);
         let name = next_name(base, scene.groups.values().map(|g| g.name.as_str()));
@@ -258,7 +352,8 @@ pub fn add_effect(scene: &Scene, layer: &Id, node: Node, frame: i32) -> Result<(
     let mut b = Builder::new(scene);
     let (node_id, block_id) = (Id::new("n"), Id::new("b"));
     b.push(Edit::Node(node_id.clone(), Some(Arc::new(node))));
-    b.attach(&block_id, Block::new(node_id, start, end - start), layer)?;
+    b.attach(&block_id, Block::new(node_id.clone(), start, end - start), layer)?;
+    b.wire_new(&node_id, layer, start)?;
     Ok((b.done("Add effect"), block_id))
 }
 
@@ -288,11 +383,9 @@ pub fn move_row(scene: &Scene, row: &Id, to: &Place) -> Result<Transaction> {
         g.rows.insert(if matches!(to, Place::Below(_)) { at + 1 } else { at }, row.clone());
     })?;
     if group != home {
-        b.unwire(|w| w.from == *row && w.automatic);
-        if b.composite(&group).is_none() {
-            b.add_composite(&group, false)?;
+        for id in super::ends(scene, row) {
+            b.rehome(&id)?;
         }
-        b.restore_automatic(row);
     }
     Ok(b.done("Move row"))
 }
@@ -395,6 +488,20 @@ pub fn add_list_key(scene: &Scene, node: &Id, name: &str, list: &Arc<[f32]>, fra
     let mut b = Builder::new(scene);
     b.edit_node(node, |n| put(n.keys.entry(name.to_string()).or_default(), Key::list(frame, list.clone(), Ease::default())))?;
     Ok(b.done("Add keyframe"))
+}
+
+/// Adds keys to settings of nodes. They replace any on the same frames.
+pub fn paste_keys(scene: &Scene, keys: &[(Id, String, Key)]) -> Result<Transaction> {
+    let mut b = Builder::new(scene);
+    for (node, name, key) in keys {
+        b.edit_node(node, |n| {
+            let keys = n.keys.entry(name.clone()).or_default();
+            keys.retain(|k| k.frame != key.frame);
+            keys.push(key.clone());
+            keys.sort_by_key(|k| k.frame);
+        })?;
+    }
+    Ok(b.done("Paste keyframes"))
 }
 
 /// Removes the keys of nodes at some frames, for one setting or for all. A

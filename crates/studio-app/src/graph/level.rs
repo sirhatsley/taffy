@@ -17,12 +17,10 @@ const BOTTOM: f32 = 6.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
-    /// A layer of drawings, or a node that makes an image.
+    /// A drawing, or a node that makes an image.
     Source,
-    /// A layer or a node that changes its input.
+    /// A node that changes its input.
     Effect,
-    /// A layer with nothing on it.
-    Empty,
     Group,
     /// Puts its inputs on top of each other.
     Composite,
@@ -71,6 +69,10 @@ pub struct Item<'a> {
     pub title: String,
     /// A short description, or an empty string.
     pub note: String,
+    /// The name of the layer that decides when it is active, if it is on one.
+    pub layer: Option<&'a str>,
+    /// Whether it does something on this frame.
+    pub active: bool,
     pub settings: Option<Settings<'a>>,
     /// Whether it works on frames without a block, if it can be told to.
     pub always: Option<bool>,
@@ -121,7 +123,7 @@ pub struct Level<'a> {
     pub hidden: usize,
 }
 
-/// The block that a layer's node shows: the active one, or else the last one
+/// The block that stands for a layer: the active one, or else the last one
 /// before this frame, or else the first.
 fn shown_block<'a>(scene: &'a Scene, layer: &Id, frame: i32) -> Option<(&'a studio_model::Block, bool)> {
     if let Some(active) = scene.active_block(layer, frame) {
@@ -130,6 +132,11 @@ fn shown_block<'a>(scene: &'a Scene, layer: &Id, frame: i32) -> Option<(&'a stud
     let blocks = scene.layers.get(layer)?.blocks.iter().filter_map(|b| scene.blocks.get(b));
     let block = blocks.min_by_key(|b| if b.start <= frame { (0, i64::from(frame) - i64::from(b.start)) } else { (1, i64::from(b.start)) });
     block.map(|b| (&**b, false))
+}
+
+/// What stands for a layer on a frame: a node, or the group of a drawing.
+pub fn shown<'a>(scene: &'a Scene, layer: &Id, frame: i32) -> Option<&'a Id> {
+    shown_block(scene, layer, frame).map(|(block, _)| &block.places)
 }
 
 /// The group inside a row, if it can be opened.
@@ -143,16 +150,21 @@ pub fn inside<'a>(scene: &'a Scene, id: &Id, frame: i32) -> Option<&'a Id> {
 
 /// Whether a layer or group shows a drawing on a frame.
 fn shows(scene: &Scene, id: &Id, frame: i32, depth: u32) -> bool {
-    if let Some(group) = scene.groups.get(id) {
+    if let Some(group) = scene.groups.get(id).filter(|g| !g.rows.is_empty()) {
         return depth < 100 && group.rows.iter().any(|r| shows(scene, r, frame, depth + 1));
     }
-    if scene.nodes.contains_key(id) {
-        return true;
+    if let Some(layer) = scene.layer_of(id) {
+        let here = scene.active_block(layer, frame).is_some_and(|a| a.block.places == *id);
+        return here && (scene.nodes.contains_key(id) || scene.cel_at(layer, frame).is_some());
     }
-    scene.cel_at(id, frame).is_some()
+    scene.nodes.contains_key(id) || scene.cel_at(id, frame).is_some()
 }
 
+/// What a node is called: its own name, or else its type.
 pub fn label(registry: &Registry, node: &Node) -> String {
+    if let Some(name) = &node.name {
+        return name.clone();
+    }
     let plain = || node.kind.rsplit('.').next().unwrap_or(&node.kind).to_string();
     registry.get(&node.kind, node.kind_version).map_or_else(plain, |t| t.label().to_string())
 }
@@ -167,6 +179,8 @@ impl<'a> Level<'a> {
             kind,
             title: title.to_string(),
             note: String::new(),
+            layer: None,
+            active: true,
             settings: None,
             always: None,
             takes_input: false,
@@ -181,30 +195,19 @@ impl<'a> Level<'a> {
             collapsed: options.collapsed.contains(id),
         };
         // The parts of a drawing follow the block that shows it.
-        let shows = |id: &&Id| scene.active_block(id, frame).is_some_and(|a| a.block.places == *group);
-        let inner = scene.layers.keys().filter(|_| !has_rows).find(shows);
+        let inner = scene.layer_of(group).filter(|_| !has_rows);
         let type_of = |node: &Node| registry.get(&node.kind, node.kind_version);
         level.items.push(Item { takes_input: true, ..blank(group, Kind::Output, "Output") });
-        for id in record.rows.iter().chain(&record.nodes) {
-            let item = if let Some(layer) = scene.layers.get(id) {
-                let Some((block, active)) = shown_block(scene, id, frame) else {
-                    level.items.push(Item { note: "Empty layer".into(), ..blank(id, Kind::Empty, &layer.name) });
-                    continue;
-                };
-                let node = scene.nodes.get_key_value(&block.places).filter(|(_, n)| n.drawing.is_none());
-                if let Some((node_id, node)) = node {
-                    let note = label(registry, node) + if active { "" } else { ", not on this frame" };
-                    let settings = type_of(node).map(|t| Settings { id: node_id, node, list: t.settings(), now: scene.effect_at(id, frame) });
-                    let effect = type_of(node).is_none_or(|t| t.role() != Role::Source);
-                    let kind = if effect { Kind::Effect } else { Kind::Source };
-                    Item { note, settings, takes_input: effect, ..blank(id, kind, &layer.name) }
-                } else {
-                    let note = if active { "Drawings" } else { "No drawing on this frame" };
-                    let inside = scene.groups.get_key_value(&block.places).map(|(id, _)| id);
-                    Item { note: note.into(), inside, ..blank(id, Kind::Source, &layer.name) }
-                }
+        for id in cmd::members(scene, group) {
+            // Whatever is on a layer has a node of its own here.
+            let on = scene.layer_of(id);
+            let layer = on.map(|l| &*scene.layers[l].name);
+            let active = on.is_none_or(|l| scene.active_block(l, frame).is_some_and(|a| a.block.places == *id));
+            let item = if let Some(group) = scene.groups.get(id).filter(|_| on.is_some()) {
+                let empty = active && on.is_some_and(|l| scene.cel_at(l, frame).is_none());
+                Item { note: if empty { "No drawing on this frame" } else { "Drawing" }.into(), inside: Some(id), ..blank(id, Kind::Source, &group.name) }
             } else if let Some(group) = scene.groups.get(id) {
-                let count = group.rows.iter().chain(&group.nodes).filter(|n| !cmd::is_composite(scene, n)).count();
+                let count = cmd::members(scene, id).into_iter().filter(|n| !cmd::is_composite(scene, n)).count();
                 let note = format!("Group of {count}");
                 Item { note, inside: Some(id), ..blank(id, Kind::Group, &group.name) }
             } else if let Some(node) = scene.nodes.get(id) {
@@ -224,7 +227,7 @@ impl<'a> Level<'a> {
             } else {
                 continue;
             };
-            level.items.push(item);
+            level.items.push(Item { layer, active, ..item });
         }
         for item in &mut level.items {
             let Some(kind) = item.settings.as_ref().and_then(|s| type_of(s.node)) else { continue };
@@ -249,8 +252,8 @@ impl<'a> Level<'a> {
     fn connect(&mut self, scene: &'a Scene, registry: &Registry, blank: &dyn Fn(&'a Id, Kind, &str) -> Item<'a>) {
         let mut index: BTreeMap<&Id, usize> = self.items.iter().enumerate().map(|(i, item)| (item.id, i)).collect();
         let mut parents: BTreeMap<&Id, &Id> = BTreeMap::new();
-        for (id, group) in scene.groups.iter() {
-            parents.extend(group.rows.iter().chain(&group.nodes).map(|inner| (inner, id)));
+        for id in scene.groups.keys() {
+            parents.extend(cmd::members(scene, id).into_iter().map(|inner| (inner, id)));
         }
         // The item that something is in, if any.
         let shown = |id: &Id, index: &BTreeMap<&Id, usize>| {
@@ -268,10 +271,9 @@ impl<'a> Level<'a> {
             None
         };
         let local = index.clone();
-        let name = |id: &Id| match (scene.layers.get(id), scene.groups.get(id), scene.nodes.get(id)) {
-            (Some(layer), ..) => layer.name.clone(),
-            (_, Some(group), _) => group.name.clone(),
-            (.., Some(node)) => label(registry, node),
+        let name = |id: &Id| match (scene.groups.get(id), scene.nodes.get(id)) {
+            (Some(group), _) => group.name.clone(),
+            (_, Some(node)) => label(registry, node),
             _ => String::new(),
         };
         let wires: BTreeMap<_, _> = scene.wires.iter().filter(|(_, w)| w.is_image()).map(|(id, w)| ((&w.from, &w.to), (id, w.automatic))).collect();
@@ -323,11 +325,10 @@ impl<'a> Level<'a> {
             let item = &level.items[i];
             let on = match item.kind {
                 Kind::Output | Kind::Outside | Kind::Value => true,
-                Kind::Empty => false,
                 Kind::Source | Kind::Group => shows(scene, item.id, frame, 0),
                 // Something without an input still has to be connected.
                 Kind::Effect | Kind::Composite if item.links.is_empty() => {
-                    !scene.layers.contains_key(item.id) || scene.active_block(item.id, frame).is_some()
+                    item.active
                 }
                 Kind::Effect | Kind::Composite => {
                     let inputs: Vec<usize> = item.links.iter().map(|l| level.links[*l].from).collect();
@@ -340,7 +341,7 @@ impl<'a> Level<'a> {
         let lit: Vec<bool> = (0..self.items.len()).map(|i| light(i, self, scene, frame, &mut lit)).collect();
         let passes = |i: usize| {
             let item = &self.items[i];
-            lit[i] && item.kind == Kind::Effect && scene.layers.contains_key(item.id) && scene.active_block(item.id, frame).is_none()
+            lit[i] && item.kind == Kind::Effect && !item.active
         };
         let keep: Vec<bool> = (0..self.items.len()).map(|i| main.as_ref() == Some(self.items[i].id) || lit[i] && !passes(i)).collect();
         let mut links = vec![];
@@ -354,10 +355,14 @@ impl<'a> Level<'a> {
             let (mut from, mut through) = (link.from, false);
             // Each step goes to an item before, so this ends.
             for _ in 0..self.items.len() {
-                let Some(before) = self.items[from].links.first().filter(|_| !keep[from] && passes(from)) else { break };
+                let links = &self.items[from].links;
+                let open = |l: &&usize| lit[self.links[**l].from];
+                let Some(before) = links.iter().find(open).or(links.first()).filter(|_| !keep[from] && passes(from)) else { break };
                 (from, through) = (self.links[*before].from, true);
             }
-            if keep[from] {
+            // It may already get there through an effect that is active.
+            let twice = through && self.links.iter().any(|l| l.to == link.to && l.value.is_none() && keep[l.from] && (l.from == from || self.items[l.from].links.iter().any(|i| self.links[*i].from == from)));
+            if keep[from] && !twice {
                 links.push(Link { from, through, ..*link });
             }
         }
@@ -423,9 +428,8 @@ impl<'a> Level<'a> {
             return self.place_outside(own);
         }
         let stored = |id: &Id| {
-            let layer = scene.layers.get(id).map(|l| l.position);
-            let group = || scene.groups.get(id).map(|g| g.position);
-            layer.or_else(group).or_else(|| scene.nodes.get(id).map(|n| n.position)).flatten()
+            let group = scene.groups.get(id).map(|g| g.position);
+            group.or_else(|| scene.nodes.get(id).map(|n| n.position)).flatten()
         };
         let known: Vec<Option<[f32; 2]>> =
             (0..own).map(|i| if i == 0 { record.output_position } else { stored(self.items[i].id) }).collect();
@@ -576,9 +580,10 @@ mod tests {
 
     /// Titles of what each item gets, in order.
     fn feeds(level: &Level) -> Vec<String> {
-        let title = |i: usize| level.items[i].title.clone();
+        // Drawings go by the name of their layer here, and so do effects.
+        let title = |i: usize| level.items[i].layer.map_or(level.items[i].title.clone(), String::from);
         let from = |i: &Item| i.links.iter().map(|l| title(level.links[*l].from)).collect::<Vec<_>>().join(", ");
-        level.items.iter().filter(|i| !i.links.is_empty()).map(|i| format!("{}: {}", i.title, from(i))).collect()
+        level.items.iter().filter(|i| !i.links.is_empty()).map(|i| format!("{}: {}", i.layer.unwrap_or(&i.title), from(i))).collect()
     }
 
     #[test]
@@ -591,7 +596,7 @@ mod tests {
             let scene = scene.clone();
             let id = scene.groups.get_key_value(id).unwrap().0.clone();
             let level = Level::new(&scene, &registry, &id, 4, Options { collapsed: &HashSet::new(), organize: false, hide_inactive: false });
-            (feeds(&level), level.items.iter().map(|i| (i.title.clone(), i.at)).collect::<BTreeMap<_, _>>(), level.placed)
+            (feeds(&level), level.items.iter().map(|i| (i.layer.unwrap_or(&i.title).to_string(), i.at)).collect::<BTreeMap<_, _>>(), level.placed)
         };
         let fade = run(&mut e, |s| cmd::add_graph_node(s, &root, Node::new("core.opacity"), [0.0, 500.0]));
         e.apply(cmd::reset_positions(e.scene(), &root).unwrap()).unwrap();
@@ -608,11 +613,12 @@ mod tests {
         assert!(at["Opacity"][0] > at["Output"][0]);
 
         let drawing = inside(e.scene(), &a, 30).unwrap().clone();
+        assert_eq!(cmd::parent(e.scene(), &drawing), Some(body.clone()));
         assert_eq!(look(e.scene(), &drawing).0, ["Output: Composite", "Composite: Stroke, Fill"]);
         assert_eq!(inside(e.scene(), &body, 0), Some(&body));
 
         // Once something is placed, new things get a free place near it.
-        run(&mut e, |s| Ok((cmd::set_positions(s, &[(body.clone(), [0.0; 2]), (c, [0.0, 90.0]), (fade, [250.0, 90.0]), (cmd::composite(s, &root).unwrap(), [500.0, 0.0])], Some((&root, [800.0, 0.0])))?, ())));
+        run(&mut e, |s| Ok((cmd::set_positions(s, &[(body.clone(), [0.0; 2]), (s.placed_on(&c)[0].clone(), [0.0, 90.0]), (fade, [250.0, 90.0]), (cmd::composite(s, &root).unwrap(), [500.0, 0.0])], Some((&root, [800.0, 0.0])))?, ())));
         run(&mut e, |s| cmd::add_drawing_layer(s, &root, "new", 4));
         let (_, at, placed) = look(e.scene(), &root);
         assert!(placed && at["body"] == [0.0; 2]);

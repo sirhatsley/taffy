@@ -151,6 +151,10 @@ impl Viewport {
     pub fn take_menu(&mut self) -> Option<egui::Pos2> {
         self.menu.take()
     }
+    #[cfg(test)]
+    pub fn center(&self) -> Vec2 {
+        self.center
+    }
     pub fn rect(&self) -> Rect {
         self.rect
     }
@@ -304,8 +308,8 @@ impl Viewport {
 
     fn navigate(&mut self, ui: &Ui, response: &egui::Response, rect: Rect, size: [u32; 2], page: [u32; 2], drawing: bool) {
         let scale = ui.pixels_per_point();
-        use egui::PointerButton::{Middle, Primary, Secondary};
-        let grabbed = [Middle, Secondary].into_iter().any(|b| response.dragged_by(b)) || !drawing && response.dragged_by(Primary);
+        use egui::PointerButton::{Middle, Primary};
+        let grabbed = response.dragged_by(Middle) || !drawing && response.dragged_by(Primary);
         if grabbed && response.drag_delta() != Vec2::ZERO {
             self.fitted = false;
             self.center -= response.drag_delta() * scale / self.zoom;
@@ -318,6 +322,10 @@ impl Viewport {
                 self.fitted = false;
                 self.zoom_at((pointer - rect.center()) * scale, factor);
             }
+        }
+        if !drawing && response.hovered() {
+            let held = ui.input(|i| i.pointer.any_down());
+            ui.set_cursor_icon(if held { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
         }
         if !drawing && response.double_clicked() {
             self.fitted = true;

@@ -3,7 +3,7 @@
 
 mod level;
 
-use crate::controls::{KEYED, MOVING, Now, State, key_clicks, paint_state, state, state_hint};
+use crate::controls::{KEYED, MOVING, Now, State, key_clicks, paint_icon, paint_state, state, state_hint};
 use crate::layout;
 use crate::fields;
 use crate::picker::Picker;
@@ -84,7 +84,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
 /// Something the user asked for in the graph.
 pub enum Action {
     Change(Result<Transaction, String>),
-    /// A layer was selected.
+    /// Something on this layer was selected, or this group.
     Layer(Id),
     /// The node that was selected last is now this one, or none.
     Node(Option<Id>),
@@ -197,6 +197,8 @@ pub struct Graph {
     active: Option<Id>,
     /// The layer that the tools use, to notice when it changes.
     layer: Option<Id>,
+    /// What that layer showed when it was last looked at.
+    shown: Option<Id>,
     /// The last selected node that others know of.
     told: Option<Id>,
     pub bypassed: HashSet<Id>,
@@ -242,6 +244,7 @@ impl Graph {
             selected: HashSet::new(),
             active: None,
             layer: None,
+            shown: None,
             told: None,
             bypassed: HashSet::new(),
             collapsed: HashSet::new(),
@@ -263,33 +266,37 @@ impl Graph {
     /// Selects a node that was picked somewhere else, and shows where it is.
     /// For a node inside a drawing, `layer` shows that drawing.
     pub fn show_node(&mut self, scene: &Scene, node: &Id, layer: Option<&Id>) {
-        match layer {
-            Some(layer) => {
-                self.show_layer(scene, layer);
-                if self.path.last() != Some(layer) {
-                    self.enter(layer);
-                }
-            }
-            None => self.show_layer(scene, node),
-        }
-        self.select(node.clone(), false);
+        self.show(scene, node);
         self.told = Some(node.clone());
-        self.layer = layer.cloned().or(self.layer.take());
+        self.layer = layer.or(scene.layer_of(node)).cloned().or(self.layer.take());
     }
 
-    /// Whether the graph shows the inside of the drawing on a layer.
-    pub fn is_inside(&self, layer: &Id) -> bool {
-        self.path.last() == Some(layer)
+    /// Whether the graph shows the inside of a drawing on a layer.
+    pub fn is_inside(&self, scene: &Scene, layer: &Id) -> bool {
+        self.path.last().is_some_and(|id| scene.layer_of(id) == Some(layer))
     }
 
     /// Call when a row was clicked on the timeline, even if it was selected
     /// already. A node that was selected here then no longer is.
-    pub fn picked(&mut self, row: &Id) {
-        if self.path.last() == Some(row) {
+    pub fn picked(&mut self, scene: &Scene, row: &Id) {
+        if self.is_inside(scene, row) {
             (self.selected, self.active) = (HashSet::new(), None);
-        } else if self.active.as_ref() != Some(row) {
+        } else {
             self.layer = None;
         }
+    }
+
+    /// What is bypassed, with the layers where that goes for everything.
+    pub fn bypassed_rows(&self, scene: &Scene) -> HashSet<Id> {
+        let mut all = self.bypassed.clone();
+        if !all.is_empty() {
+            let whole = |layer: &&Id| {
+                let on = scene.placed_on(layer);
+                !on.is_empty() && on.iter().all(|id| self.bypassed.contains(*id))
+            };
+            all.extend(scene.layers.keys().filter(whole).cloned());
+        }
+        all
     }
 
     /// Whether plain keys belong to the graph now, instead of the drawing tools.
@@ -310,15 +317,15 @@ impl Graph {
 
     /// Call when the graph isn't shown.
     pub fn hide(&mut self) {
-        (self.selected, self.active, self.layer, self.told) = (HashSet::new(), None, None, None);
+        (self.selected, self.active, self.layer, self.shown, self.told) = (HashSet::new(), None, None, None, None);
         (self.hovered, self.tab, self.adding, self.renaming, self.mode) = (false, None, None, None, Mode::Nothing);
     }
 
     /// The group being shown. Leaves things that no longer exist.
-    fn group<'a>(&mut self, scene: &'a Scene, frame: i32) -> Option<&'a Id> {
+    fn group<'a>(&mut self, scene: &'a Scene) -> Option<&'a Id> {
         let mut group = scene.groups.get_key_value(&Id::root())?.0;
         for (i, id) in self.path.iter().enumerate() {
-            let next = level::inside(scene, id, frame).filter(|_| scene.groups[group].rows.contains(id));
+            let next = scene.groups.get_key_value(id).map(|(id, _)| id).filter(|_| cmd::parent(scene, id).as_ref() == Some(group));
             let Some(next) = next else {
                 self.path.truncate(i);
                 self.look_at(None);
@@ -336,8 +343,50 @@ impl Graph {
         (self.adding, self.renaming) = (None, None);
     }
 
-    /// Selects a layer that was selected somewhere else, where it is.
-    fn show_layer(&mut self, scene: &Scene, id: &Id) {
+    /// Goes to where something is, and selects it.
+    fn show(&mut self, scene: &Scene, id: &Id) {
+        self.go_to(scene, id);
+        self.select(id.clone(), false);
+    }
+
+    /// Selects what a layer shows, or a group, when it was selected somewhere else.
+    fn show_row(&mut self, scene: &Scene, row: &Id, frame: i32) {
+        if !scene.layers.contains_key(row) {
+            return self.show(scene, row);
+        }
+        match level::shown(scene, row, frame) {
+            Some(id) => self.show(scene, id),
+            None => {
+                self.go_to(scene, row);
+                (self.selected, self.active) = (HashSet::new(), None);
+            }
+        }
+    }
+
+    /// Follows a layer to what it shows on another frame, if what it showed
+    /// before was selected or open.
+    fn follow(&mut self, scene: &Scene, frame: i32) {
+        let now = self.layer.as_ref().filter(|l| scene.layers.contains_key(*l)).and_then(|l| scene.active_block(l, frame)).map(|a| &a.block.places);
+        let (Some(now), old) = (now, self.shown.clone()) else { return };
+        if old.as_ref() == Some(now) {
+            return;
+        }
+        self.shown = Some(now.clone());
+        let Some(old) = old.filter(|old| scene.layer_of(old) == self.layer.as_ref()) else { return };
+        if self.path.last() == Some(&old) && scene.groups.contains_key(now) {
+            // The same part of the other drawing.
+            let kind = |id: &Id| scene.nodes.get(id).map(|n| n.kind.clone());
+            let part = self.active.as_ref().and_then(kind);
+            let part = scene.groups[now].nodes.iter().find(|n| part.is_some() && kind(n) == part).cloned();
+            self.path.pop();
+            self.path.push(now.clone());
+            self.look_at(part);
+        } else if self.active.as_ref() == Some(&old) && self.selected.len() == 1 && matches!(self.mode, Mode::Nothing) {
+            self.select(now.clone(), false);
+        }
+    }
+
+    fn go_to(&mut self, scene: &Scene, id: &Id) {
         let mut path = vec![];
         let mut at = cmd::parent(scene, id);
         while let Some(group) = at.filter(|g| *g != Id::root() && !path.contains(g)) {
@@ -348,7 +397,6 @@ impl Graph {
             self.path = path;
             self.look_at(None);
         }
-        self.select(id.clone(), false);
     }
 
     pub fn enter(&mut self, id: &Id) {
@@ -384,13 +432,15 @@ impl Graph {
         if self.layer.as_ref() != layer {
             self.layer = layer.cloned();
             if let Some(id) = layer {
-                self.show_layer(scene, id);
+                self.show_row(scene, id, frame);
+                self.shown = level::shown(scene, id, frame).cloned();
             }
         }
-        let Some(group) = self.group(scene, frame) else { return actions };
+        self.follow(scene, frame);
+        let Some(group) = self.group(scene) else { return actions };
         self.bar(ui, scene, &mut commands, &mut actions);
         // The bar may have changed the level.
-        let group = self.group(scene, frame).unwrap_or(group);
+        let group = self.group(scene).unwrap_or(group);
         (self.rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         if !self.rect.is_positive() {
             return actions;
@@ -481,14 +531,17 @@ impl Graph {
         for command in commands {
             self.run(command, scene, registry, &level, pointer, &mut actions);
         }
+        // The row on the timeline: the layer that it is on, or the group itself.
+        let row = self.active.as_ref().filter(|id| *id != group).and_then(|id| scene.layer_of(id).or(Some(id).filter(|id| scene.groups.contains_key(id))));
+        if let Some(row) = row.filter(|r| self.layer.as_ref() != Some(r)) {
+            self.layer = Some(row.clone());
+            self.shown = level::shown(scene, row, frame).cloned();
+            actions.push(Action::Layer(row.clone()));
+        }
         let node = self.active.clone().filter(|id| scene.nodes.contains_key(id));
         if self.told != node {
             self.told = node.clone();
             actions.push(Action::Node(node));
-        }
-        if let Some(id) = self.active.as_ref().filter(|id| (scene.layers.contains_key(id) || scene.groups.contains_key(id)) && *id != group && self.layer.as_ref() != Some(id)) {
-            self.layer = Some(id.clone());
-            actions.push(Action::Layer(id.clone()));
         }
         actions
     }
@@ -497,8 +550,6 @@ impl Graph {
     fn bar(&mut self, ui: &mut Ui, scene: &Scene, commands: &mut Vec<Command>, actions: &mut Vec<Action>) {
         theme::bar().show(ui, |ui| ui.horizontal(|ui| {
             ui.set_min_height(26.0);
-            theme::title(ui, "Graph");
-            theme::divider(ui);
             let name = |id: &Id| scene.layers.get(id).map(|l| l.name.clone()).or(scene.groups.get(id).map(|g| g.name.clone()));
             let mut to = None;
             let path = std::iter::once(scene.info.name.clone()).chain(self.path.iter().map(|id| name(id).unwrap_or_default()));
@@ -540,7 +591,7 @@ impl Graph {
                     ui.checkbox(&mut self.hide_inactive, "Hide inactive")
                         .on_hover_text("Leave out drawings that don't show on the current frame, and effects without a visible input");
                 });
-                if theme::button(ui, &theme::icons::PLUS, "Add", false).on_hover_text("Add a layer or an effect (Shift+A)").clicked() {
+                if theme::button(ui, &theme::icons::PLUS, "Add", false).on_hover_text("Add a drawing or an effect (Shift+A)").clicked() {
                     commands.push(Command::Add);
                 }
                 let bypassed = self.bypassed.iter().filter(|id| {
@@ -707,10 +758,9 @@ impl Graph {
             }
             Command::Rename => {
                 let id = self.active.clone().filter(|id| chosen.contains(id)).unwrap_or(chosen[0].clone());
-                let named = scene.layers.get(&id).map(|l| l.name.clone()).or(scene.groups.get(&id).map(|g| g.name.clone()));
-                match named {
-                    Some(name) => self.renaming = Some((id, name, true)),
-                    None => say("Effects have no name of their own. Layers and groups can be renamed"),
+                let group = scene.groups.get(&id).map(|g| g.name.clone());
+                if let Some(name) = group.or(scene.nodes.get(&id).map(|n| level::label(registry, n))) {
+                    self.renaming = Some((id, name, true));
                 }
             }
             Command::Open => {
@@ -718,7 +768,7 @@ impl Graph {
                 match open {
                     Some(i) => self.enter(level.items[i].id),
                     None if !self.path.is_empty() => self.leave(),
-                    None => say("Select a group or a layer with drawings to look inside it"),
+                    None => say("Select a group or a drawing to look inside it"),
                 }
             }
             Command::Leave => self.leave(),
@@ -727,7 +777,7 @@ impl Graph {
                 let item = chosen.iter().find(|id| scene.groups.contains_key(id) || level.find(id).is_some_and(|i| level.items[i].inside.is_some()));
                 match item.or(self.path.last()) {
                     Some(id) => actions.push(Action::SavePreset(id.clone())),
-                    None => say("Select a group or a layer with drawings first"),
+                    None => say("Select a group or a drawing first"),
                 }
             }
             Command::Organize => {
@@ -836,7 +886,9 @@ impl Graph {
         };
         items.retain(|i| *i != to && !level.links.iter().any(|l| l.from == *i && l.to == to));
         items.iter().try_for_each(|from| check(level, *from, to))?;
-        if items.len() > 1 && level.items[to].kind != Kind::Composite {
+        // Things on one layer never show at the same time, so they can share an input.
+        let one = items.iter().all(|i| level.items[*i].layer.is_some() && scene.layer_of(level.items[*i].id) == scene.layer_of(level.items[items[0]].id));
+        if items.len() > 1 && !one && level.items[to].kind != Kind::Composite {
             return Self::join(scene, level, &items, Some(to));
         }
         let mut out = Transaction::new("Connect", vec![]);
@@ -1295,7 +1347,9 @@ impl Graph {
             return response;
         }
         let bypassed = self.bypassed.contains(item.id);
-        let dim = |c: Color32| if bypassed || item.kind == Kind::Outside { c.gamma_multiply(0.4) } else { c };
+        // What isn't active is there, but fainter.
+        let faint = if bypassed || item.kind == Kind::Outside { 0.4 } else if item.active { 1.0 } else { 0.55 };
+        let dim = |c: Color32| c.gamma_multiply(faint);
         let color = match item.kind {
             Kind::Source => DRAWING,
             Kind::Effect => NODE,
@@ -1303,7 +1357,7 @@ impl Graph {
             Kind::Composite => COMPOSITE,
             Kind::Value => VALUE,
             Kind::Output => OUTPUT,
-            Kind::Empty | Kind::Outside => PLAIN,
+            Kind::Outside => PLAIN,
         };
         let round = (7.0 * zoom).round() as u8;
         let header = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + HEADER * zoom));
@@ -1346,8 +1400,15 @@ impl Graph {
         if !item.collapsed && zoom > 0.45 && (item.takes_input || item.makes_image) {
             let y = self.to_screen(level.end(i, 0)).y;
             let count = item.links.len();
-            let note = if item.takes_input && count > 1 { "Front on top" } else { &item.note };
-            text(pos2(left, y), note, 11.0, dim(Color32::from_white_alpha(150)), rect.width() - 2.0 * pad);
+            let light = dim(Color32::from_white_alpha(150));
+            if let Some(layer) = item.layer {
+                // The layer only says when it is active, so it is small.
+                paint_icon(painter, pos2(left + 5.0 * zoom, y), 0.45 * zoom, &theme::icons::LAYER, light);
+                text(pos2(left + 14.0 * zoom, y), layer, 11.0, light, rect.width() - 2.0 * pad - 14.0 * zoom);
+            } else {
+                let note = if item.takes_input && count > 1 { "Front on top" } else { &item.note };
+                text(pos2(left, y), note, 11.0, light, rect.width() - 2.0 * pad);
+            }
         }
 
         let socket = |at: [f32; 2], kind: ValueType, over: bool| {
@@ -1392,8 +1453,13 @@ impl Graph {
         if !item.collapsed && zoom > 0.45 && !bypassed {
             self.settings(ui, look, picker, level, i, rect, &font, actions);
         }
-        self.rename_box(ui, look.scene, item.id, header, font(13.0), actions);
-        response
+        self.rename_box(ui, look.scene, look.swatches.registry(), item.id, header, font(13.0), actions);
+        match item.layer {
+            Some(layer) if item.active && item.note == "Drawing" || item.active && item.note.is_empty() => response.on_hover_text_at_pointer(format!("On the layer \"{layer}\"")),
+            Some(layer) if item.active => response.on_hover_text_at_pointer(format!("On the layer \"{layer}\". {}", item.note)),
+            Some(layer) => response.on_hover_text_at_pointer(format!("On the layer \"{layer}\", which doesn't show it on this frame")),
+            None => response,
+        }
     }
 
     #[expect(clippy::too_many_arguments)]
@@ -1509,8 +1575,10 @@ impl Graph {
         }
     }
 
-    fn rename_box(&mut self, ui: &mut Ui, scene: &Scene, id: &Id, header: Rect, font: FontId, actions: &mut Vec<Action>) {
+    #[expect(clippy::too_many_arguments)]
+    fn rename_box(&mut self, ui: &mut Ui, scene: &Scene, registry: &Registry, id: &Id, header: Rect, font: FontId, actions: &mut Vec<Action>) {
         let Some((_, text, fresh)) = self.renaming.as_mut().filter(|r| r.0 == *id) else { return };
+        let original = scene.nodes.get(id).filter(|n| n.name.is_none()).map(|n| level::label(registry, n));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(header.shrink(1.0)).id_salt("rename"));
         child.set_clip_rect(self.rect);
         let mut edit = egui::TextEdit::singleline(text).font(font).margin(vec2(6.0, 1.0)).show(&mut child);
@@ -1523,8 +1591,12 @@ impl Graph {
         } else if response.lost_focus() || !response.has_focus() {
             let cancelled = ui.input(|i| i.key_pressed(Key::Escape));
             let name = text.trim().to_string();
-            let old = scene.layers.get(id).map(|l| &l.name).or(scene.groups.get(id).map(|g| &g.name));
-            if !cancelled && !name.is_empty() && old != Some(&name) {
+            let old = scene.groups.get(id).map(|g| &g.name).or(scene.nodes.get(id).and_then(|n| n.name.as_ref()));
+            // Leaving the type as it was doesn't name it.
+            let same = original.as_ref() == Some(&name);
+            // A node without a name goes by its type again.
+            let clears = scene.nodes.get(id).is_some_and(|n| n.name.is_some());
+            if !cancelled && (!name.is_empty() || clears) && old != Some(&name) && !same {
                 actions.push(Action::Change(cmd::rename(scene, id, &name).map_err(|e| e.to_string())));
             }
             self.renaming = None;
@@ -1626,6 +1698,11 @@ impl Graph {
                 _ => PICTURE,
             };
             let ends = adding.wire.as_ref().map(|w| end(w.1, w.2.kind));
+            // A layer stands for what was made on it.
+            let on_layer = |(t, id): (Transaction, Id)| {
+                let first = s.with(&t).placed_on(&id).first().map(|p| (*p).clone());
+                (t, first.unwrap_or(id))
+            };
             let placed = |(t, id): (Transaction, Id)| Ok::<_, cmd::Refused>((t.then(s, |s| cmd::set_positions(s, &[(id.clone(), at)], None))?, id));
             let (t, id) = match &new {
                 New::Node(node) if node.drawing.is_some() && adding.wire.is_none() => placed(cmd::add_part(s, level.group, node.clone())?)?,
@@ -1633,9 +1710,15 @@ impl Graph {
                 New::Node(node) if times(registry, node) && adding.wire.is_none() && !level.has_rows && s.drawing_of(level.group).is_some() => {
                     placed(cmd::add_timing(s, level.group, node.clone())?)?
                 }
-                New::Node(node) => cmd::add_graph_node(s, level.group, node.clone(), at)?,
-                New::Drawing => placed(cmd::add_drawing_layer(s, level.group, &layer_name(s), frame)?)?,
-                New::Preset(preset) => placed(cmd::add_preset(s, level.group, preset, &preset_name(s, preset), frame)?)?,
+                New::Node(node) => {
+                    let (t, id) = cmd::add_graph_node(s, level.group, node.clone(), at)?;
+                    // Something that needs no input shows right away.
+                    let makes = registry.get(&node.kind, node.kind_version).is_some_and(|t| t.role() == Role::Source);
+                    let shows = makes && node.drawing.is_none() && level.has_rows && adding.wire.is_none();
+                    (if shows { t.then(s, |s| cmd::show(s, &id))? } else { t }, id)
+                }
+                New::Drawing => placed(on_layer(cmd::add_drawing_layer(s, level.group, &layer_name(s), frame)?))?,
+                New::Preset(preset) => placed(on_layer(cmd::add_preset(s, level.group, preset, &preset_name(s, preset), frame)?))?,
             };
             let t = match (&adding.wire, ends) {
                 (Some((other, true, end)), Some(own)) => t.then(s, |s| connect(s, &id, other, (own, *end)))?,
@@ -1794,6 +1877,8 @@ mod tests {
         picker: Picker,
         layer: Option<Id>,
         said: Option<String>,
+        node: Option<Id>,
+        at_frame: i32,
         time: f64,
     }
 
@@ -1813,6 +1898,8 @@ mod tests {
                 picker: Picker::default(),
                 layer: None,
                 said: None,
+                node: None,
+                at_frame: 0,
                 time: 0.0,
             };
             test.frame(vec![Event::PointerMoved(pos2(5.0, 595.0))], Modifiers::NONE);
@@ -1830,11 +1917,12 @@ mod tests {
             }
             let mut actions = vec![];
             let scene = self.editor.scene().clone();
+            let frame = self.at_frame;
             let mut output = self.ctx.clone().run_ui(input, |ui| {
                 egui::CentralPanel::no_frame().show(ui, |ui| {
                     let (models, images) = Default::default();
                     let swatches = Swatches::new(&self.registry, &models, &images);
-                    let look = Look { scene: &scene, swatches, frame: 0, layer: self.layer.as_ref(), hint: None };
+                    let look = Look { scene: &scene, swatches, frame, layer: self.layer.as_ref(), hint: None };
                     actions.extend(self.graph.ui(ui, look, &mut self.picker));
                 });
             });
@@ -1848,7 +1936,8 @@ mod tests {
                     }
                     Action::Change(Err(e)) | Action::Say(e) => self.said = Some(e),
                     Action::Layer(id) => self.layer = Some(id),
-                    Action::Bypass | Action::Node(_) | Action::SavePreset(_) => {}
+                    Action::Node(id) => self.node = id,
+                    Action::Bypass | Action::SavePreset(_) => {}
                 }
             }
         }
@@ -1875,13 +1964,17 @@ mod tests {
 
         fn look<T>(&mut self, f: impl FnOnce(&Graph, &Level) -> T) -> T {
             let scene = self.editor.scene().clone();
-            let group = self.graph.group(&scene, 0).unwrap();
+            let group = self.graph.group(&scene).unwrap();
             f(&self.graph, &Level::new(&scene, &self.registry, group, 0, Options { collapsed: &self.graph.collapsed, organize: self.graph.organize, hide_inactive: self.graph.hide_inactive }))
+        }
+        /// Titles, where the first drawing on a layer goes by the layer's name.
+        fn title(item: &level::Item) -> String {
+            item.title.strip_suffix("-1").unwrap_or(&item.title).to_string()
         }
         /// Where an item's title, output or input is on the screen.
         fn at(&mut self, title: &str, part: char) -> Pos2 {
             self.look(|graph, level| {
-                let i = level.items.iter().position(|i| i.title == title).unwrap_or_else(|| panic!("no {title}"));
+                let i = level.items.iter().position(|i| Self::title(i) == title).unwrap_or_else(|| panic!("no {title}"));
                 match part {
                     'o' => graph.to_screen(level.start(i)),
                     'i' => graph.to_screen(level.end(i, 0)),
@@ -1893,16 +1986,16 @@ mod tests {
         /// the composite counts as going to the output.
         fn wires(&mut self) -> String {
             self.look(|_, level| {
-                let from = |i: &level::Item| i.links.iter().map(|l| &*level.items[level.links[*l].from].title).collect::<Vec<_>>().join("+");
+                let from = |i: &level::Item| i.links.iter().map(|l| Self::title(&level.items[level.links[*l].from])).collect::<Vec<_>>().join("+");
                 let shown = level.items.iter().filter(|i| !i.links.is_empty() && from(i) != "Composite");
-                let mut all: Vec<_> = shown.map(|i| format!("{}={}", i.title, from(i)).replace("Composite=", "Output=")).collect();
+                let mut all: Vec<_> = shown.map(|i| format!("{}={}", Self::title(i), from(i)).replace("Composite=", "Output=")).collect();
                 all.sort();
                 all.join(" ")
             })
         }
         fn selected(&mut self) -> String {
             self.look(|graph, level| {
-                level.items.iter().filter(|i| graph.selected.contains(i.id)).map(|i| &*i.title).collect::<Vec<_>>().join("+")
+                level.items.iter().filter(|i| graph.selected.contains(i.id)).map(Self::title).collect::<Vec<_>>().join("+")
             })
         }
         /// Adds something with the search box, and leaves it where the pointer is.
@@ -1948,13 +2041,13 @@ mod tests {
         // The output has one input, so connecting something replaces it.
         let (from, to) = (t.at("c", 'o'), t.at("Output", 't'));
         t.drag(from, to, LEFT, NONE);
-        t.look(|_, l| assert!(l.items[0].links.len() == 1 && l.items[l.links[l.items[0].links[0]].from].title == "c"));
+        t.look(|_, l| assert!(l.items[0].links.len() == 1 && l.items[l.links[l.items[0].links[0]].from].title == "c-1"));
         t.editor.undo();
 
         // Things without an input, and loops, are refused with a reason.
         let (from, to) = (t.at("b", 'o'), t.at("c", 't'));
         t.drag(from, to, LEFT, NONE);
-        assert_eq!(t.said.take().unwrap(), "\"c\" has no input");
+        assert_eq!(t.said.take().unwrap(), "\"c-1\" has no input");
         let from = t.at("Opacity", 'o');
         t.drag(from, pos2(870.0, 40.0), LEFT, NONE);
         assert!(t.graph.adding.is_some());
@@ -1975,7 +2068,7 @@ mod tests {
     fn shortcuts_work_like_in_blender() {
         let mut t = Test::new();
         let start = t.editor.scene().clone();
-        let place = |t: &mut Test, name: &str| t.look(|_, l| l.items.iter().find(|i| i.title == name).unwrap().at);
+        let place = |t: &mut Test, name: &str| t.look(|_, l| l.items.iter().find(|i| Test::title(i) == name).unwrap().at);
         // Moving with the mouse, and with G.
         let (a, before) = (t.at("a", 't'), place(&mut t, "a"));
         t.drag(a, a - vec2(30.0, 20.0), LEFT, NONE);
@@ -2057,6 +2150,72 @@ mod tests {
     }
 
     #[test]
+    fn nodes_on_one_layer_all_show_and_go_by_their_own_names() {
+        let mut t = Test::new();
+        let layer = |t: &Test, name: &str| t.editor.scene().layers.iter().find(|(_, l)| l.name == name).unwrap().0.clone();
+        let a = layer(&t, "a");
+        // A second drawing, and a layer with two effects.
+        let change = cmd::add_drawing(t.editor.scene(), &a, 10).unwrap().0;
+        t.editor.apply(change).unwrap();
+        let (change, fx) = cmd::add_layer(t.editor.scene(), &Id::root(), "effects").unwrap();
+        t.editor.apply(change).unwrap();
+        for (kind, frame) in [("core.blur", 0), ("core.opacity", 20)] {
+            let change = cmd::add_node(t.editor.scene(), &fx, Node::new(kind), frame, 10).unwrap().0;
+            t.editor.apply(change).unwrap();
+        }
+        t.frame(vec![], NONE);
+        let all = t.look(|_, l| l.items.iter().map(|i| (i.title.clone(), i.layer.map(String::from), i.active)).collect::<Vec<_>>());
+        let on = |title: &str, layer: &str, active| (title.to_string(), Some(layer.to_string()), active);
+        assert_eq!(all[1..7], [on("Fast blur", "effects", true), on("Opacity", "effects", false), on("a-1", "a", true), on("a-2", "a", false), on("b-1", "b", true), on("c-1", "c", true)]);
+
+        // Each has its own wires.
+        let (from, to) = (t.at("b", 'o'), t.at("Opacity", 'i'));
+        t.drag(from, to, LEFT, NONE);
+        assert!(t.wires().contains("Opacity=b") && !t.wires().contains("blur=b"), "{}", t.wires());
+        // Selecting one selects its layer, and tells which node it is.
+        let at = t.at("Opacity", 't');
+        t.click(at, NONE);
+        let opacity = t.editor.scene().placed_on(&fx)[1].clone();
+        assert_eq!((t.layer.clone(), t.node.clone()), (Some(fx.clone()), Some(opacity.clone())));
+        // Effects can have names too. Without one, they go by their type.
+        for (name, shown) in [("ghost", "ghost"), (" ", "Opacity")] {
+            t.key(NONE, Key::F2);
+            t.frame(vec![Event::Text(name.into())], NONE);
+            t.key(NONE, Key::Enter);
+            assert_eq!(t.selected(), shown);
+        }
+        assert_eq!(t.editor.scene().nodes[&opacity].name, None);
+
+        // On another frame, the selection follows what the layer shows there.
+        let at = t.at("a", 't');
+        t.click(at, NONE);
+        assert_eq!((t.selected(), t.layer.clone()), ("a".into(), Some(a.clone())));
+        t.at_frame = 10;
+        t.frame(vec![], NONE);
+        assert_eq!(t.selected(), "a-2");
+        t.key(NONE, Key::Tab);
+        let inside = |t: &Test| t.graph.path.last().map(|g| t.editor.scene().groups[g].name.clone());
+        assert_eq!(inside(&t), Some("a-2".into()));
+        let stroke = t.at("Fill", 't');
+        t.click(stroke, NONE);
+        t.at_frame = 0;
+        t.frame(vec![], NONE);
+        assert_eq!((inside(&t), t.selected()), (Some("a-1".into()), "Fill".into()));
+        // But another node of the layer can be looked at on any frame.
+        t.key(Modifiers::COMMAND, Key::Tab);
+        let at = t.at("a-2", 't');
+        t.click(at, NONE);
+        t.at_frame = 1;
+        t.frame(vec![], NONE);
+        assert_eq!(t.selected(), "a-2");
+
+        // Deleting one leaves the other, and the layer.
+        t.key(NONE, Key::X);
+        assert_eq!(t.editor.scene().placed_on(&a).len(), 1);
+        assert!(t.editor.scene().layers.contains_key(&a));
+    }
+
+    #[test]
     fn an_effect_can_go_between_the_composite_and_the_output() {
         let mut t = Test::new();
         let at = t.at("Composite", 'o') + (t.at("Output", 'i') - t.at("Composite", 'o')) * 0.5;
@@ -2068,6 +2227,26 @@ mod tests {
         let new = cmd::add_drawing_layer(t.editor.scene(), &Id::root(), "d", 0).unwrap().0;
         t.editor.apply(new).unwrap();
         t.look(|_, l| assert_eq!(l.items.iter().find(|i| i.title == "Composite").unwrap().links.len(), 4));
+    }
+
+    #[test]
+    fn something_that_needs_no_input_shows_behind_the_rest() {
+        let mut t = Test::new();
+        t.add(pos2(120.0, 520.0), "clouds");
+        assert_eq!(t.wires(), "Output=a+b+c+Clouds");
+        // Pulled out of an input, it only goes there.
+        t.key(NONE, Key::Home);
+        t.add(pos2(120.0, 60.0), "set opa");
+        t.key(NONE, Key::Home);
+        let from = t.look(|graph, level| {
+            let i = level.items.iter().position(|i| i.title == "Set Opacity").unwrap();
+            graph.to_screen(level.port(i, &level.items[i].inputs[0], false))
+        });
+        t.drag(from, pos2(870.0, 40.0), LEFT, NONE);
+        t.frame(vec![Event::Text("gradient".into())], NONE);
+        t.key(NONE, Key::Enter);
+        assert_eq!(t.wires(), "Output=a+b+c+Clouds");
+        assert!(t.editor.scene().wires.values().any(|w| w.socket == studio_model::MATTE));
     }
 
     #[test]

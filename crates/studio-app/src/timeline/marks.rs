@@ -18,11 +18,13 @@ pub struct Shows {
     pub markers: bool,
     /// The button on each layer for the onion skin.
     pub layer_onion: bool,
+    /// Rows with the keyframes of nodes that have no block.
+    pub keys: bool,
 }
 
 impl Default for Shows {
     fn default() -> Shows {
-        Shows { rates: false, markers: true, layer_onion: true }
+        Shows { rates: false, markers: true, layer_onion: true, keys: true }
     }
 }
 
@@ -32,6 +34,7 @@ impl Shows {
         ui.checkbox(&mut self.rates, "Frame rate row").on_hover_text("A row where the animation changes between ones, twos, threes and so on");
         ui.checkbox(&mut self.markers, "Onion skin markers").on_hover_text("Which other frames show. They are above the frame numbers while the onion skin is on");
         ui.checkbox(&mut self.layer_onion, "Onion skin button on layers").on_hover_text("Includes a layer in the onion skin, or leaves it out");
+        ui.checkbox(&mut self.keys, "Keyframes of other nodes").on_hover_text("A row for each animated node inside a drawing, or only in the graph");
     }
 }
 

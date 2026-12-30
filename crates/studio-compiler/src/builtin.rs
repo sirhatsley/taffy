@@ -7,6 +7,7 @@ use crate::node::{Changes, Drag, Handle, Look, Overlay, Setting, Eval, MapResult
 pub fn all() -> Vec<Box<dyn NodeType>> {
     let mut all: Vec<Box<dyn NodeType>> =
         vec![Box::new(crate::drawing::Stroke), Box::new(crate::drawing::Sketch), Box::new(crate::drawing::Fill::default()), Box::new(Composite), Box::new(Transform), Box::new(Opacity)];
+    all.push(Box::new(crate::drawon::DrawOn));
     all.push(Box::new(crate::lipsync::LipSync));
     all.extend(crate::effects::all());
     all.extend(crate::pegs::all());

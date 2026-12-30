@@ -27,6 +27,8 @@ fn write_ids(ids: &[Id]) -> Value {
 /// A node placed in the graph. Its type may belong to a plugin that isn't installed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
+    /// What someone called it. Without this, it goes by its type.
+    pub name: Option<String>,
     pub kind: String,
     pub kind_version: u32,
     pub drawing: Option<Id>,
@@ -44,7 +46,7 @@ pub struct Node {
 
 impl Node {
     pub fn new(kind: &str) -> Node {
-        Node { kind: kind.into(), kind_version: 1, drawing: None, params: vec![], keys: BTreeMap::new(), position: None, always_active: None, extra: vec![] }
+        Node { name: None, kind: kind.into(), kind_version: 1, drawing: None, params: vec![], keys: BTreeMap::new(), position: None, always_active: None, extra: vec![] }
     }
 }
 
@@ -91,6 +93,7 @@ impl Record for Node {
     fn read(value: Value) -> Result<Self> {
         let mut f = Fields::new(value)?;
         Ok(Node {
+            name: f.read_or("name", None, |v| Ok(Some(v.as_str()?.to_string())))?,
             kind: f.string("type")?,
             kind_version: f.read("typeVersion", |v| v.as_int())?,
             drawing: f.read_or("drawing", None, |v| v.as_id().map(Some))?,
@@ -108,6 +111,7 @@ impl Record for Node {
             ("type", Value::text(&self.kind)),
             ("typeVersion", Value::int(self.kind_version.into())),
         ];
+        known.extend(self.name.as_ref().map(|n| ("name", Value::text(n))));
         if let Some(d) = &self.drawing {
             known.push(("drawing", Value::id(d)));
         }
@@ -122,7 +126,8 @@ impl Record for Node {
     }
 }
 
-/// A connection between nodes, layers or groups.
+/// A connection between nodes or groups. Layers have none: they only decide when
+/// something is active.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Wire {
     pub from: Id,

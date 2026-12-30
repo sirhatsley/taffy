@@ -21,5 +21,10 @@ studio-model = { path = "../studio-model" }
 studio-render = { path = "../studio-render" }
 studio-sound = { path = "../studio-sound" }
 
+# For the side button of pens. The same versions that eframe uses.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_Controls", "Win32_UI_Input_Pointer", "Win32_UI_WindowsAndMessaging"] }
+winit = { version = "0.30", default-features = false }
+
 [build-dependencies]
 winresource = "0.1"

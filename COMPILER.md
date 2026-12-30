@@ -112,7 +112,8 @@ What the user sees over the picture is part of the node type, so plugins have th
 - **Tools** are listed in `tools()`, each with an icon made of lines, a letter, and settings of its own, such as a brush size. The program shows them, keeps their values, and passes on what the pen does, with its **pressure**. There are two ways to receive it:
   - `gesture(eval)` returns an object that gets every position from a press to a release, can show a preview, and makes one change at the end. Brushes and erasers work like this. The preview is asked for in every redraw, so a brush can go on while the pen is still. It can also change the node's settings, which is how the Displacement Brush shows its work.
   - `pointer(eval, pointer)` receives presses, drags, double presses, Enter and Esc one by one, and can change something each time.
-- A tool with `draws` can start a new drawing on an empty or held frame. One with `stays` remains picked when another node of the same type is selected. `first_tool` starts one by itself. `Eval::tool` tells `evaluate` as well, so the node can show the drawing without the effect.
+- A tool with `draws` can start a new drawing on an empty or held frame. One with `stays` remains picked when another node of the same type is selected. With `returns`, as erasers have, its letter goes back to the tool before when it is already used. `first_tool` starts one by itself. `Eval::tool` tells `evaluate` as well, so the node can show the drawing without the effect.
+- **The [ and ] keys** go to `resize(tool, values, to)`, whatever tool is used. It returns new values for settings of the tools. By default, that is the `size` of the tool, or of the node's first tool with one. If it returns nothing, the Stroke node gets the key instead.
 - **Fields** are buttons, names and notes that aren't settings, such as "Generate lines" or the names of pegs.
 - **Lists** are settings with many numbers that a tool changes and that move together (`Setting::list`), such as the grid of the Displacement Brush. `Eval::list` returns the numbers on the current frame, and `Changes::list` changes them. One keyframe holds the whole list.
 - **Jobs** are for work that takes a while. A field or tool returns `Changes::job`, the program does it in the background, and `done(eval, result)` turns the result into changes. Finding mouths for a voice is the only one so far.
@@ -123,6 +124,7 @@ What the user sees over the picture is part of the node type, so plugins have th
 - **Headings:** `group()` is the heading in the lists of nodes to add. Any name works, so a plugin can make its own.
 
 - **Parts of a drawing:** a node with `in_drawing()` can be added to drawings, beside Stroke and Fill. It has the same cels, so the same timing.
+- **Strokes in another way:** a node with `shows_strokes()` takes over the strokes that are connected to it, as Draw On does. The node they come from then shows only a stroke that is still being drawn.
 - **Only for editing:** a node with `editor_only()` is left out unless the program calls `Compiler::set_editing`. Exports don't, so they can't include it by mistake.
 - **View options:** `view_options()` lists switches for the View menu, such as "Sketches". `Eval::shows` reads one. They belong to the user, not to the scene, and exports use the defaults.
 
@@ -146,9 +148,9 @@ A node with an input called `matte` of the type `Image` can read a second pictur
 
 ### Helpers for shaders
 
-Besides `random` and the lists, there are `to_display` and `from_display` between linear light and what a screen gets, `luminance`, and `noise_at`, which is smooth. Changes such as contrast look even to the eye on display values.
+Besides `random` and the lists, there are `to_display` and `from_display` between linear light and what a screen gets, `luminance`, `noise_at`, which is smooth, and `random_at`, which gives two numbers to each cell of a pattern. Changes such as contrast look even to the eye on display values.
 
-`effects/simple.rs` makes a node from only its settings and its shader. Every setting is a parameter with the same name. Most nodes in `color.rs` and `filter.rs` are a few lines each.
+`effects/simple.rs` makes a node from only its settings and its shader. Every setting is a parameter with the same name. Most nodes in `color.rs` and `filter.rs` are a few lines each. `effects/warp.rs` does the same for nodes that show each point somewhere else, with the formula once for the shader and once for tools. A test in `studio-render/tests/warps.rs` compares the two at every pixel, so add new ones there.
 
 ### Choosing drawings
 
@@ -262,7 +264,7 @@ The generated shader was run in Chrome's software WebGPU on random strokes and f
 
 ### Tests of the wgpu renderer
 
-- Distinct frames of the demo, drawn by `studio-render`, were compared with the browser preview at 1280 x 720 and 8 samples. The two use different shader compilers and different software drivers. Every pixel was identical.
+- Distinct frames of the walking demo, drawn by `studio-render`, were compared with the browser preview at 1280 x 720 and 8 samples. The two use different shader compilers and different software drivers. Every pixel was identical.
 - After curve grids were added, 40 random scenes of strokes and fills matched the earlier renderer in all 6.9 million pixels. A test also compares grid lookups with testing every curve.
 - Random scenes with nested transforms are drawn with four tile sizes, and with samples added in several passes. The images must be identical to the last bit.
 

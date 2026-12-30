@@ -14,6 +14,10 @@ fn blocks(e: &Editor, layer: &Id) -> Vec<(i32, i32)> {
     let s = e.scene();
     s.layers[layer].blocks.iter().map(|b| (s.blocks[b].start, s.blocks[b].end())).collect()
 }
+/// What a layer shows first.
+fn on(e: &Editor, layer: &Id) -> Id {
+    e.scene().placed_on(layer)[0].clone()
+}
 /// What the image of something goes to.
 fn next(e: &Editor, from: &Id) -> Vec<Id> {
     e.scene().wires.values().filter(|w| w.from == *from).map(|w| w.to.clone()).collect()
@@ -35,8 +39,8 @@ fn a_node_from_the_graph_becomes_blocks_on_one_layer_and_goes_back() {
     // Just in front of what it changes, so that nothing changes places.
     assert_eq!(e.scene().groups[&root].rows, [front.clone(), layer.clone(), back.clone()]);
     assert!(!e.scene().groups[&root].nodes.contains(&node));
-    assert_eq!((next(&e, &back), next(&e, &layer)), (vec![layer.clone()], vec![composite.clone()]));
-    assert_eq!((blocks(&e, &layer), e.scene().layers[&layer].position), (vec![(20, 44)], Some([5.0, 6.0])));
+    assert_eq!((next(&e, &on(&e, &back)), next(&e, &node)), (vec![node.clone()], vec![composite.clone()]));
+    assert_eq!((blocks(&e, &layer), e.scene().nodes[&node].position), (vec![(20, 44)], Some([5.0, 6.0])));
     assert_eq!(e.scene().nodes[&node].keys["x"][0].frame, 10);
     // It is active around its blocks, and goes on from the one before.
     let local = |e: &Editor, frame| e.scene().active_block(&layer, frame).map(|a| a.local);
@@ -63,7 +67,7 @@ fn a_node_from_the_graph_becomes_blocks_on_one_layer_and_goes_back() {
     assert!(!e.scene().groups[&root].nodes.contains(&node));
     act(&mut e, |s| cmd::remove_blocks(s, &all[..1]));
     assert!(e.scene().groups[&root].nodes.contains(&node));
-    assert_eq!((next(&e, &back), next(&e, &node), next(&e, &layer)), (vec![node.clone()], vec![composite.clone()], vec![composite]));
+    assert_eq!((next(&e, &on(&e, &back)), next(&e, &node)), (vec![node.clone()], vec![composite]));
     assert_eq!((e.scene().nodes[&node].keys["x"][0].frame, e.scene().nodes[&node].position), (30, Some([5.0, 6.0])));
 }
 
@@ -75,8 +79,8 @@ fn an_empty_layer_takes_a_node_and_drawings_can_be_placed_again() {
     let empty = run(&mut e, |s| cmd::add_layer(s, &root, "empty"));
     let node = run(&mut e, |s| cmd::add_graph_node(s, &root, Node::new("core.blur"), [0.0; 2]));
     assert_eq!(run(&mut e, |s| cmd::place(s, &node, Some(&empty), "", 0, 10)), empty);
-    // It wasn't connected, so the layer isn't either.
-    assert!(next(&e, &empty).is_empty());
+    // It wasn't connected, so it isn't now either.
+    assert!(next(&e, &node).is_empty());
     let drawing = e.scene().blocks[&e.scene().layers[&a].blocks[0]].places.clone();
     act(&mut e, |s| cmd::resize_block(s, &s.layers[&a].blocks[0], 6));
     run(&mut e, |s| cmd::place(s, &drawing, None, "", 37, 10));

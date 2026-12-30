@@ -1,17 +1,17 @@
 # Timeline
 
-Status: draft 3, 2026-12-28. Companion to `DESIGN.md`. This covers how the timeline behaves, not how it looks.
+Status: draft 4, 2026-12-29. Companion to `DESIGN.md`. This covers how the timeline behaves, not how it looks.
 
 ## 1. Idea
 
-The timeline shows **layers**, not nodes. A layer can hold different nodes at different times. The graph shows how layers are connected. Both are views of the same project, so a change in one appears in the other.
+The graph shows **nodes** and how they are connected. The timeline shows **layers**, which decide when nodes are active. A layer can hold different nodes at different times, and each of them is a node of its own in the graph. Both are views of the same project, so a change in one appears in the other.
 
 ## 2. Terms
 
 | Term | Meaning |
 |---|---|
 | **Group** | A row that contains other rows. A group node in the graph. |
-| **Layer** | A row that holds blocks. One node in the graph, whatever its blocks contain. |
+| **Layer** | A row that holds blocks. It isn't in the graph itself; the nodes on it are, with its name on them. |
 | **Block** | A placement of a node or node group on a layer for a range of frames, such as `legs-1`. Several blocks can place the same node. |
 | **Drawing block** | A block made of a stroke node and a fill node. |
 | **Cel** | One picture inside a drawing block, shown for one or more frames. |
@@ -19,14 +19,19 @@ The timeline shows **layers**, not nodes. A layer can hold different nodes at di
 
 ## 3. Layers in the graph
 
-A layer appears in the graph as **one node**. Its output is whichever block is active on the current frame.
+Everything that a layer's blocks place is in the graph all the time, under its own name: a drawing such as `legs-1`, or an effect such as Transform. Below that is the name of its layer. What isn't active on the current frame is fainter.
 
-This means wiring is done once per layer. If `torso` later gains a second block, `torso-2`, it is already connected to the torso deformer.
+**Each node has its own wires**, whatever layer it is on. Two effects on one layer can change different things. A layer only decides which of its nodes is active, never how they are connected.
 
-- All blocks on a layer must have the same inputs and outputs. The first block sets them.
+- A new node on a layer starts with the same wires as the one before it, or else the one after it. If `legs` gains a second drawing, `legs-2`, it is connected to the same deformer.
+- An input takes several wires if they come from nodes on one layer, since only one of those shows at a time.
+- Everything is on one layer at most. A copy on another layer is a node of its own, but a copied drawing goes on sharing its cels.
+- Moving a block to another layer takes the node's wires along.
+- An empty layer has nothing in the graph.
 - Blocks on the same layer cannot overlap.
-- Opening a layer node in the graph shows the nodes inside the block on the current frame.
-- Grouping layers in the graph groups their rows on the timeline, and the other way round.
+- Opening a drawing in the graph shows the nodes inside it. While the playhead moves, the graph follows the selected layer from one drawing to the next.
+- Grouping nodes in the graph groups their rows on the timeline, and the other way round. A layer is grouped as a whole.
+- Deleting the last node on a layer deletes the layer, unless it has sounds.
 
 ## 4. When a node is active
 
@@ -38,10 +43,12 @@ This means wiring is done once per layer. If `torso` later gains a second block,
 
 On frames where nothing is active:
 
-- a **source** layer, such as a drawing, outputs nothing;
-- a **modifier** layer, such as a deformer, passes its input through unchanged.
+- a **source**, such as a drawing, outputs nothing;
+- a **modifier**, such as a deformer, passes its input through unchanged.
 
 Without the second rule, a drawing would vanish wherever its deformer had no block.
+
+If one drawing goes through two deformers that take turns, the idle one would add a second copy of it. So what an idle modifier passes on is left out where the same thing already arrives another way.
 
 ## 5. Drawing blocks and cels
 
@@ -76,10 +83,9 @@ A copied block refers to the **same nodes and cels** as the original, but its pl
 
 - Redrawing a cel changes it in every copy.
 - A new cel made in one copy joins the shared set, but only appears in the block where it was made.
-- An effect is only ever on one layer. A copy of its block on another layer gets a node of its own.
+- On another layer, a copy gets nodes of its own, with their own settings. The cels of a drawing are still shared.
 - "Make unique" gives a block its own copies of the nodes and cels. *(Proposed.)*
 - Deleting a block never deletes its nodes or cels. Unused ones are cleared separately (see `DATA_MODEL.md`).
-- Copies can be placed on other layers. The same node may then be active twice on one frame, at different points in its animation.
 
 ## 6. Time inside blocks
 
@@ -96,8 +102,8 @@ A scene can change its rate at any frame. "On twos" from frame 9 means that fram
 An animator should see their drawing without opening the graph.
 
 - Every group has a pass-through composite node, and shows its result.
-- A new layer is wired to its group's composite automatically, even if there are effects between the composite and the output.
-- An automatic wire is removed when the layer's output is wired somewhere else. Otherwise the torso would be drawn twice: once deformed and once not.
+- The first node on a layer is wired to its group's composite automatically, even if there are effects between the composite and the output.
+- An automatic wire is removed when the node's output is wired somewhere else. Otherwise the torso would be drawn twice: once deformed and once not.
 - Automatic wires are darker than manual ones in the graph. A manual wire is never removed automatically.
 
 ## 8. Order
@@ -106,7 +112,7 @@ Rows higher in the timeline are in front. Row order sets input order wherever la
 
 ## 9. Several wires into one input
 
-In the scenario, the torso and both arm deformers all feed the torso deformer. An effect takes one input, so a composite in front of it joins them, in row order. Only composites accept several wires.
+In the scenario, the torso and both arm deformers all feed the torso deformer. An effect takes one input, so a composite in front of it joins them, in row order. Only composites accept several wires from different layers.
 
 ## 10. Rest poses
 
@@ -148,10 +154,10 @@ Character composite
 | Step | What happens |
 |---|---|
 | 1-2 | An empty group and its composite are created |
-| 3 | `legs` is wired to the character composite; `legs-1` is one frame long |
+| 3 | `legs-1` is wired to the character composite, and one frame long |
 | 4-5 | `legs-1` grows to 8 frames and gains cels; fills use the same cel names |
 | 6-7 | The torso, arms and legs all show without opening the graph |
-| 8 | Deformer layers exist but have no input, so they output nothing |
+| 8 | The deformers exist but have no input, so they output nothing |
 | 9 | Each new wire replaces an automatic one. Arms bend with their own deformer, then follow the torso's |
 
 ## 12. Effect on the compiler
@@ -159,7 +165,7 @@ Character composite
 - Active blocks are chosen on the CPU each frame.
 - A modifier with no active block is left out of the chain, which changes the program needed. The timeline is known in advance, so every combination it uses can be compiled before playback.
 - Block changes otherwise only change data.
-- Parameters are evaluated once per node **and block time**, because copies of a node can be active together. They share a program but use separate parameter slots.
+- Parameters are evaluated once per node. A node is on one layer, so it is active once at most.
 
 ## 13. Deferred
 

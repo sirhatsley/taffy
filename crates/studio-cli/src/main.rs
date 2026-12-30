@@ -1,7 +1,9 @@
 mod demo;
+mod ink;
 mod movie;
 mod preview;
 mod render;
+mod runner;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -9,7 +11,9 @@ use studio_model::{Id, Scene, store};
 
 const USAGE: &str = "\
 Usage:
-  taffy-cli demo <folder>    Create a small sample project
+  taffy-cli demo <folder>    Create a sample project: a character running
+  taffy-cli demo <folder> walk
+                             The same with a plain walking figure, for tests
   taffy-cli check <folder>   Report problems in a project
   taffy-cli show <folder>    Print each scene's timeline
   taffy-cli render <folder> <frame> <file.png>
@@ -29,7 +33,8 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
-        ["demo", dir] => demo::write(Path::new(dir)).map(|()| true),
+        ["demo", dir] => runner::write(Path::new(dir)).map(|()| true),
+        ["demo", dir, "walk"] => demo::write(Path::new(dir)).map(|()| true),
         ["check", dir] => check(Path::new(dir)),
         ["preview", dir, file] => preview::write(Path::new(dir), Path::new(file)).map(|()| true),
         ["render", dir, frame, file] => render::write(Path::new(dir), frame, Path::new(file)).map(|()| true),

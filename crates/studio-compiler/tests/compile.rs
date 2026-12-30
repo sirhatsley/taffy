@@ -39,6 +39,11 @@ fn connect(e: &mut Editor, from: &Id, to: &Id) {
     e.apply(t).unwrap();
 }
 
+/// What a layer shows first.
+fn on(e: &Editor, layer: &Id) -> Id {
+    e.scene().placed_on(layer)[0].clone()
+}
+
 fn editor() -> Editor {
     Editor::new(Scene::new("Shot", 48))
 }
@@ -275,7 +280,7 @@ fn points_map_through_every_node_to_the_drawing() {
     assert_eq!(map(&mut c, &e, &loose, 20, [1.0, 2.0]), Ok([1.0, 2.0]));
     connect(&mut e, &scale, &nothing);
     assert_eq!(map(&mut c, &e, &layer, 0, [1.0, 1.0]), Err("Outside core.transform".into()));
-    let wire = e.scene().wires.iter().find(|(_, w)| w.from == loose).unwrap().0.clone();
+    let wire = e.scene().wires.iter().find(|(_, w)| w.from == on(&e, &loose)).unwrap().0.clone();
     e.apply(Transaction::new("cut", vec![Edit::Wire(wire, None)])).unwrap();
     assert!(map(&mut c, &e, &loose, 0, [1.0, 1.0]).unwrap_err().contains("connected"));
 }
@@ -313,13 +318,13 @@ fn an_effect_without_a_row_keeps_its_inputs_place() {
     assert_eq!(reds(&compile(&mut c, &e, 0)), [3.0, 2.0, 1.0]);
     // Cutting an automatic wire takes a row out of the picture.
     let wire = |e: &Editor, from: &Id| e.scene().wires.iter().find(|(_, w)| w.from == *from).unwrap().0.clone();
-    let w = wire(&e, &front);
+    let w = wire(&e, &on(&e, &front));
     act(&mut e, |s| cmd::disconnect(s, &w));
     assert_eq!(reds(&compile(&mut c, &e, 0)), [2.0, 1.0]);
     // Deleting an effect with and without reconnecting.
     for reconnect in [true, false] {
         act(&mut e, |s| cmd::remove_items(s, std::slice::from_ref(&first), reconnect));
-        let to = &e.scene().wires[&wire(&e, &middle)].to;
+        let to = &e.scene().wires[&wire(&e, &on(&e, &middle))].to;
         assert_eq!(cmd::is_composite(e.scene(), to), !reconnect);
         e.undo();
     }
@@ -478,7 +483,8 @@ fn grouping_and_ungrouping_keep_the_picture() {
                 above.extend(e.scene().wires.values().filter(|w| w.to == at).map(|w| w.from.clone()));
                 i += 1;
             }
-            if above.iter().all(|id| chosen.contains(id) || root.nodes.contains(id)) && above.len() > 1 {
+            let row = |id: &Id| e.scene().layer_of(id).unwrap_or(id).clone();
+            if above.iter().all(|id| chosen.contains(&row(id)) || root.nodes.contains(id)) && above.len() > 1 {
                 chosen.push(node.clone());
             }
         }
@@ -490,7 +496,8 @@ fn grouping_and_ungrouping_keep_the_picture() {
         grouped += 1;
         // Where one of the rows feeds something outside, that may belong between
         // the others. Then the order can change, but nothing goes missing.
-        let crosses = e.scene().wires.values().any(|w| chosen.contains(&w.from) && !chosen.contains(&w.to) && w.to != group);
+        let row = |id: &Id| e.scene().layer_of(id).unwrap_or(id).clone();
+        let crosses = e.scene().wires.values().any(|w| chosen.contains(&row(&w.from)) && !chosen.contains(&row(&w.to)) && w.to != group);
         crossing += usize::from(crosses);
         let same = |now: Frame| {
             if !crosses {
@@ -509,7 +516,7 @@ fn grouping_and_ungrouping_keep_the_picture() {
         act(&mut e, |s| cmd::set_depth(s, &group, 0));
         assert_eq!(raised.layers.len(), before.0.layers.len());
         let inside = run(&mut e, |s| cmd::ungroup(s, &group).map(|(t, ids)| (t, ids[0].clone())));
-        assert!(chosen.contains(&inside));
+        assert!(chosen.contains(e.scene().layer_of(&inside).unwrap_or(&inside)));
         assert_eq!(without_shader(&mut c, &e, 0), before.0);
         // A composite can be left out if another one does the same.
         chosen.retain(|id| cmd::parent(e.scene(), id).is_some());
@@ -523,6 +530,35 @@ fn grouping_and_ungrouping_keep_the_picture() {
         assert_eq!(*e.scene(), before.1);
     }
     assert!(grouped > 200 && crossing > 10, "{grouped} {crossing}");
+}
+
+#[test]
+fn an_effect_with_nothing_to_do_never_shows_a_drawing_twice() {
+    let (mut e, mut c) = (editor(), compiler());
+    let layer = drawing(&mut e, &Id::root(), 1.0);
+    let block = e.scene().layers[&layer].blocks[0].clone();
+    act(&mut e, |s| cmd::resize_block(s, &block, 40));
+    // Two effects that share a layer change the same drawing, one after the other.
+    let effects = modifier(&mut e, "core.opacity", 5, 5);
+    connect(&mut e, &layer, &effects);
+    run(&mut e, |s| cmd::add_node(s, &effects, Node::new("core.transform"), 20, 5));
+    let ways = |c: &mut Compiler, e: &Editor| [0, 7, 15, 22, 30].map(|f| {
+        let frame = compile(c, e, f);
+        let steps = |f: i32| format!("{:?}", c.route(e.scene(), &layer, f).unwrap()).matches("Step").count();
+        (reds(&frame).len(), steps(f) == steps(0))
+    });
+    let plain = [(1, true), (1, false), (1, true), (1, false), (1, true)];
+    assert_eq!(ways(&mut c, &e), plain);
+    // The same if they are on two layers.
+    let other = run(&mut e, |s| cmd::add_layer(s, &Id::root(), "other"));
+    let block = e.scene().layers[&effects].blocks[1].clone();
+    act(&mut e, |s| cmd::move_blocks(s, &[(block, 20, other)]));
+    assert_eq!(ways(&mut c, &e), plain);
+    // Another drawing through the second one shows all the time.
+    let second = drawing(&mut e, &Id::root(), 2.0);
+    let turn = e.scene().nodes.iter().find(|(_, n)| n.kind == "core.transform").unwrap().0.clone();
+    connect(&mut e, &second, &turn);
+    assert_eq!([0, 7].map(|f| reds(&compile(&mut c, &e, f)).len()), [2, 2]);
 }
 
 struct Plugin(&'static str, Role, &'static [(&'static str, GpuType)]);

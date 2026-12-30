@@ -6,36 +6,37 @@ What there is, and what could be added. The candidates come from the lists of no
 
 | Group | Nodes |
 |---|---|
-| Drawing | Stroke, Sketch, Fill, Lip-Sync |
+| Drawing | Stroke, Sketch, Fill, Lip-Sync, Draw On |
 | Composite | Composite, Cutter, Blend |
-| Transform | Transform |
+| Transform | Transform, Flip, Crop, Corner Pin, Tile, Kaleidoscope, Camera Shake |
+| Distort | Twirl, Wave, Ripple, Turbulence, Lens Distortion, Polar Coordinates, Displace by Picture |
 | Deform | Curve deform, Mesh warp, Displacement Brush, Line boil |
-| Color | Brightness/Contrast, Hue/Saturation, Exposure/Gamma, Levels, Color Balance, Temperature, Invert, Grayscale, Sepia, Tint, Color Override, Color Scale, Posterize, Threshold, Gradient Map, Replace Color, Color Key |
+| Color | Brightness/Contrast, Hue/Saturation, Exposure/Gamma, Levels, Color Balance, Temperature, Invert, Grayscale, Sepia, Tint, Color Override, Color Scale, Posterize, Threshold, Gradient Map, Color Ramp, Replace Color, Color Key, Tone Map, Split Toning, Vibrance, Channel Mixer, Dither, Halftone |
+| Matte | Matte Composite, Set Opacity, Luminance Key, Difference Key, Grow/Shrink, Feather |
 | Light | Tone, Highlight, Glow, Drop Shadow |
 | Filter | Opacity, Fast blur, Directional Blur, Zoom Blur, Spin Blur, Sharpen, Outline, Pixelate, Chromatic Aberration, Film Grain, Vignette |
-| Generate | Solid color |
+| Generate | Solid color, Gradient, Noise, Clouds, Voronoi, Checker, Brick, Stripes, Rectangle, Ellipse, Starburst, Lens Flare |
 | Pegs, Constraints | Get Peg, Follow peg, Spring constraint, Two-point constraint |
 | Values, Math | Numbers, points, colors, and calculating with them |
 
-**Cutter, Blend, Tone and Highlight** have a second picture as an input. What is connected there no longer shows by itself, and can still be drawn on. Without anything connected, Tone and Highlight change the whole picture.
+**Cutter, Blend, Tone, Highlight, Matte Composite, Set Opacity and Difference Key** have a second picture as an input. What is connected there no longer shows by itself, and can still be drawn on. Without anything connected, Tone and Highlight change the whole picture.
 
-**Color nodes** work on each layer by itself, so depth stays as it is. **Filters** that look around need everything at once and give one layer.
+**Transform and Distort** nodes let you draw on the picture as it shows, with these exceptions: Tile and Kaleidoscope only inside the piece that is repeated, Polar Coordinates not at all, and Displace by Picture as if it weren't there. Wave, Ripple, Turbulence and Camera Shake move by themselves; a speed of 0, or an amount of 0 for the shake, keeps them still.
+
+**Generate** nodes need no input. One that is added in the graph shows behind everything that has a row, and one that is added on the timeline shows where its layer is. Pull a wire out of an input to add one just for that, such as a Gradient for Set Opacity. The shapes, Gradient, Checker, Brick, Starburst and Lens Flare have handles in the picture. Noise, Clouds and Voronoi can move by themselves.
+
+**Color nodes** work on each layer by itself, so depth stays as it is. Halftone is an exception, since each dot goes by the color in its middle. **Filters** that look around need everything at once and give one layer.
 
 ## Possible with the node API as it is
 
 | Group | Nodes | Notes |
 |---|---|---|
-| Transform | Flip/Mirror, Crop, Corner Pin, Tile, Kaleidoscope, Camera Shake | Tools can work through all but Tile and Kaleidoscope |
-| Distort | Twirl, Wave, Ripple, Turbulence, Lens Distortion, Polar Coordinates, Displace by a picture | Each is a formula for where a point comes from |
-| Generate | Gradient, Noise, Clouds, Voronoi, Checker, Brick, Stripes, Rectangle, Ellipse, Starburst, Lens Flare | They have no input, so they are quick |
-| Matte | Matte Composite (in, out, atop, xor), Set Alpha, Luminance Key, Difference Key, Grow/Shrink, Feather | Grow/Shrink works like Outline |
-| Color | Color Ramp, Tone Map, Split Toning, Vibrance, Channel Mixer, Dither, Halftone | |
 | Filter | Bokeh Blur, blur by a matte, Edge Detection, Emboss, Kuwahara (a painted look), Anti-Flicker for lines | Kuwahara needs many places per sample, so it is slow |
 | Light | Inner Shadow, Bevel, Rim Light, light from a direction | They feel out the shape's edge, like Outline |
 | Combine | Image Switch, Dissolve, Wipe | Two pictures at most for now |
-| Lines | Draw On (a stroke appears along its length), Line Width, Rough Lines, Auto Patch | They use the curves of a Stroke node, so they stay sharp |
+| Lines | Line Width, Rough Lines, Auto Patch | They use the curves of a Stroke node, so they stay sharp |
 | Values | Wiggle, Oscillator, Map Range, Clamp, Look At, Follow Path, Two-Bone Arm | On the CPU, once per frame |
-| Deform | Bones, Envelope, Bend, Wave Deform | |
+| Deform | Envelope, Bend, Wave Deform | |
 
 ## Possible after a change to the API
 

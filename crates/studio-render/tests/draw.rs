@@ -427,7 +427,7 @@ fn near(a: [f32; 4], b: [f32; 4], by: f32) -> bool {
 fn color_nodes_do_nothing_at_first_and_then_what_they_say() {
     let mut r = Renderer::new().unwrap();
     let see_through = [0.3, 0.1, 0.05, 0.5];
-    for kind in ["brightnessContrast", "hueSaturation", "exposure", "levels", "colorBalance", "temperature", "colorScale", "cutter", "blend"] {
+    for kind in ["brightnessContrast", "hueSaturation", "exposure", "levels", "colorBalance", "temperature", "colorScale", "cutter", "blend", "vibrance", "channelMixer", "matteComposite", "setAlpha", "differenceKey"] {
         let got = through(&mut r, &format!("core.{kind}"), &[], [0.6, 0.2, 0.1, 0.5]);
         assert!(near(got, see_through, 0.005), "{kind}: {got:?}");
     }
@@ -451,9 +451,17 @@ fn color_nodes_do_nothing_at_first_and_then_what_they_say() {
     check("colorScale", &[("red", 50.0), ("alpha", 50.0)], [1.0; 4], [0.25, 0.5, 0.5, 0.5]);
     check("colorKey", &[], [0.02, 0.6, 0.05, 1.0], [0.0; 4]);
     check("colorKey", &[], orange, orange);
+    check("channelMixer", &[("redRed", 0.0), ("redGreen", 100.0)], [0.8, 0.2, 0.05, 1.0], [0.2, 0.2, 0.05, 1.0]);
+    check("colorRamp", &[("amount", 100.0)], [1.0; 4], [1.0, 0.95, 0.7, 1.0]);
+    check("colorRamp", &[("amount", 100.0)], [0.0, 0.0, 0.0, 1.0], [0.01, 0.01, 0.05, 1.0]);
+    check("luminanceKey", &[], [0.0, 0.0, 0.0, 1.0], [0.0; 4]);
+    check("luminanceKey", &[], orange, orange);
+    check("halftone", &[], [0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]);
+    check("halftone", &[], [1.0; 4], [1.0; 4]);
+    check("dither", &[], [1.0, 0.0, 1.0, 1.0], [1.0, 0.0, 1.0, 1.0]);
     check("replaceColor", &[], [0.8, 0.05, 0.05, 1.0], [0.05, 0.2, 0.8, 1.0]);
     // In the middle of something large, looking around changes nothing.
-    for kind in ["blur", "directionalBlur", "zoomBlur", "spinBlur", "sharpen", "pixelate", "chromaticAberration", "vignette", "outline", "shadow"] {
+    for kind in ["blur", "directionalBlur", "zoomBlur", "spinBlur", "sharpen", "pixelate", "chromaticAberration", "vignette", "outline", "shadow", "growShrink", "feather"] {
         check(kind, &[], orange, orange);
     }
     check("tone", &[("amount", 100.0)], [1.0; 4], [0.12, 0.08, 0.3, 1.0]);
@@ -465,11 +473,96 @@ fn every_node_can_be_drawn() {
     let mut r = Renderer::new().unwrap();
     let registry = Registry::builtin();
     let kinds: Vec<String> = registry.types().filter(|t| matches!(t.role(), Role::PerLayer | Role::Flatten)).map(|t| t.id().to_string()).collect();
-    assert!(kinds.len() > 35);
+    assert!(kinds.len() > 50);
     for kind in kinds {
         let got = through(&mut r, &kind, &[], [0.6, 0.2, 0.1, 1.0]);
-        assert!(got[3] > 0.5, "{kind}: {got:?}");
+        // These show another place, or nothing, unless they are set up.
+        assert!(got[3] > 0.5 || matches!(&*kind, "core.crop" | "core.tile" | "core.polar"), "{kind}: {got:?}");
     }
+}
+
+/// What a node without an input makes, with some settings.
+fn made(r: &mut Renderer, kind: &str, params: &[(&str, Vec<f32>)]) -> Image {
+    let mut e = editor();
+    modifier_with(&mut e, None, kind, params);
+    let (compiler, frame) = compile(&e, Registry::builtin());
+    let image = r.render(&compiler, &frame, &View { origin: [0.0; 2], pixel_size: 4.0, size: [100, 100] }, 8).unwrap();
+    assert!(image.pixels.iter().flatten().all(|n| n.is_finite()), "{kind}");
+    image
+}
+
+#[test]
+fn patterns_and_shapes_are_where_their_settings_say() {
+    let mut r = Renderer::new().unwrap();
+    let registry = Registry::builtin();
+    let middle = [("x", vec![200.0]), ("y", vec![200.0])];
+    let kinds: Vec<String> = registry.types().filter(|t| t.role() == Role::Source && !t.in_drawing()).map(|t| t.id().to_string()).collect();
+    assert_eq!(kinds.len(), 12);
+    for kind in &kinds {
+        let image = made(&mut r, kind, &middle);
+        let some = image.pixels.iter().any(|p| p.iter().sum::<f32>() > 0.2);
+        let varies = image.pixels.iter().any(|p| !near(*p, image.pixels[0], 0.02));
+        assert!(some && (varies || kind == "core.solid" || kind == "core.rectangle" || kind == "core.ellipse"), "{kind}");
+    }
+    // Black at the top and white at the bottom, and as even as it looks.
+    let ends = [("x", vec![200.0]), ("y", vec![0.0]), ("endX", vec![200.0]), ("endY", vec![400.0])];
+    let image = made(&mut r, "core.gradient", &ends);
+    assert!(near(at(&image, 5, 50), [0.214, 0.214, 0.214, 1.0], 0.01), "{:?}", at(&image, 5, 50));
+    assert!(at(&image, 50, 1)[0] < 0.01 && at(&image, 50, 98)[0] > 0.9);
+    // 200 wide and 80 high, then turned upright.
+    let size = [("width", vec![200.0]), ("height", vec![80.0])];
+    for (kind, corner) in [("core.rectangle", 1.0), ("core.ellipse", 0.0)] {
+        let image = made(&mut r, kind, &[&middle[..], &size].concat());
+        assert_eq!([[50, 50], [70, 50], [50, 65], [73, 41]].map(|[x, y]| at(&image, x, y)[3]), [1.0, 1.0, 0.0, corner], "{kind}");
+        let image = made(&mut r, kind, &[&middle[..], &size, &[("angle", vec![90.0])]].concat());
+        assert_eq!([[50, 50], [70, 50], [50, 65]].map(|[x, y]| at(&image, x, y)[3]), [1.0, 0.0, 1.0], "{kind}");
+        let image = made(&mut r, kind, &[&middle[..], &size, &[("border", vec![12.0])]].concat());
+        assert_eq!([[50, 50], [50, 41]].map(|[x, y]| at(&image, x, y)[3]), [0.0, 1.0], "{kind}");
+    }
+}
+
+#[test]
+fn mattes_grow_shrink_and_combine() {
+    let mut r = Renderer::new().unwrap();
+    let view = View { origin: [0.0; 2], pixel_size: 1.0, size: [100, 100] };
+    // How much shows inside a square, just inside its edge, just outside, and
+    // further away.
+    let mut edges = |kind: &str, params: &[(&str, Vec<f32>)]| {
+        let mut e = editor();
+        let drawing = square(&mut e, [20.0, 20.0], 40.0, [1.0, 0.0, 0.0, 1.0]);
+        modifier_with(&mut e, Some(&drawing), kind, params);
+        let (compiler, frame) = compile(&e, Registry::builtin());
+        let image = r.render(&compiler, &frame, &view, 32).unwrap();
+        [[40, 40], [57, 40], [63, 40], [75, 40]].map(|[x, y]| at(&image, x, y)[3])
+    };
+    assert_eq!(edges("core.growShrink", &[("amount", vec![6.0])]), [1.0, 1.0, 1.0, 0.0]);
+    let small = edges("core.growShrink", &[("amount", vec![-6.0])]);
+    assert!(small[0] == 1.0 && small[1] < 0.05 && small[2] == 0.0, "{small:?}");
+    let soft = edges("core.feather", &[("radius", vec![15.0])]);
+    assert!(soft[0] > 0.95 && soft[1] > 0.0 && soft[1] < 0.6 && soft[2] == 0.0, "{soft:?}");
+
+    // Two squares that overlap: only this one, both, and only the other.
+    let mut keep = |kind: &str, param: &str, value: Value| {
+        let mut e = editor();
+        let other = square(&mut e, [40.0, 20.0], 40.0, [0.0, 0.0, 1.0, 1.0]);
+        let own = square(&mut e, [20.0, 20.0], 40.0, [1.0, 0.0, 0.0, 1.0]);
+        let mix = modifier(&mut e, Some(&own), kind, &[]);
+        act(&mut e, |s| cmd::connect_value(s, &other, IMAGE, &mix, MATTE));
+        let node = e.scene().placed_on(&mix)[0].clone();
+        act(&mut e, |s| cmd::set_param(s, &node, param, value));
+        let (compiler, frame) = compile(&e, Registry::builtin());
+        let image = r.render(&compiler, &frame, &view, 1).unwrap();
+        [30, 50, 70].map(|x| match at(&image, x, 40) {
+            [0.0, 0.0, 0.0, 0.0] => '-',
+            [1.0, ..] => 'r',
+            [_, _, 1.0, _] => 'b',
+            _ => '?',
+        }).iter().collect::<String>()
+    };
+    let modes = ["Only inside the other", "Only outside the other", "Both, cut to the other", "Where just one is", "Both, this in front", "Both, this behind"];
+    assert_eq!(modes.map(|m| keep("core.matteComposite", "mode", Value::text(m))), ["-r-", "r--", "-rb", "r-b", "rrb", "rbb"]);
+    assert_eq!(keep("core.setAlpha", "goesBy", Value::text("Opacity")), "-r-");
+    assert_eq!(keep("core.differenceKey", "tolerance", Value::float(10.0)), "rr-");
 }
 
 #[test]

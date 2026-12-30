@@ -136,8 +136,13 @@ fn overlapping_blocks_are_rejected_and_change_nothing() {
     let (mut e, layer, block) = legs();
     let before = e.scene().clone();
     let label = e.undo_label().map(str::to_owned);
-    let (t, _) = cmd::copy_block(e.scene(), &block, &layer, 7).unwrap();
-    assert!(e.apply(t).is_err());
+    assert_eq!(cmd::copy_block(e.scene(), &block, &layer, 7).unwrap_err(), Refused::Overlap);
+    let mut twice = Layer::clone(&e.scene().layers[&layer]);
+    let other = Id::new("b");
+    twice.blocks.push(other.clone());
+    let block = Block { start: 7, ..Block::clone(&e.scene().blocks[&block]) };
+    let edits = vec![Edit::Block(other, Some(std::sync::Arc::new(block))), Edit::Layer(layer, Some(std::sync::Arc::new(twice)))];
+    assert!(e.apply(Transaction::new("Overlap", edits)).is_err());
     assert_eq!(*e.scene(), before);
     assert_eq!(e.undo_label().map(str::to_owned), label);
 }
@@ -145,8 +150,10 @@ fn overlapping_blocks_are_rejected_and_change_nothing() {
 #[test]
 fn manual_wires_replace_automatic_ones() {
     let mut e = Editor::new(Scene::new("Shot", 48));
-    let torso = run(&mut e, |s| cmd::add_layer(s, &Id::root(), "torso"));
+    let torso = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "torso", 0));
     let deformer = run(&mut e, |s| cmd::add_layer(s, &Id::root(), "torso deformer"));
+    run(&mut e, |s| cmd::add_effect(s, &deformer, Node::new("fx"), 0));
+    let (torso, deformer) = (on(&e, &torso), on(&e, &deformer));
     let t = cmd::connect(e.scene(), &torso, &deformer, "image");
     e.apply(t).unwrap();
     let from_torso = |e: &Editor| -> Vec<(Id, Wire)> {
@@ -292,7 +299,13 @@ fn generating_lines_again_keeps_the_ones_drawn_by_hand() {
     assert_eq!(art.lines.iter().map(|l| (l.points[0].path.position[0], l.is_generated())).collect::<Vec<_>>(), [(9.0, false), (5.0, true)]);
 }
 
-/// Every connection, by name. Nodes are called by their type.
+/// What a layer shows first.
+fn on(e: &Editor, layer: &Id) -> Id {
+    e.scene().placed_on(layer)[0].clone()
+}
+
+/// Every connection, by name. Nodes are called by their type, and what is on a
+/// layer is called like that.
 fn wires(e: &Editor) -> Vec<String> {
     let s = e.scene();
     let drawings: Vec<&Id> = s.blocks.values().map(|b| &b.places).collect();
@@ -300,7 +313,7 @@ fn wires(e: &Editor) -> Vec<String> {
         if cmd::is_composite(s, id) {
             return format!("({})", s.groups[&cmd::parent(s, id).unwrap()].name);
         }
-        let named = s.layers.get(id).map(|l| &l.name).or(s.groups.get(id).map(|g| &g.name));
+        let named = s.layer_of(id).map(|l| &s.layers[l].name).or(s.groups.get(id).map(|g| &g.name));
         named.unwrap_or_else(|| &s.nodes[id].kind).clone()
     };
     let shown = s.wires.values().filter(|w| !drawings.contains(&&cmd::parent(s, &w.from).unwrap()));
@@ -342,7 +355,7 @@ fn grouping_in_the_graph_groups_rows_on_the_timeline() {
 
     let (t, inside) = cmd::ungroup(e.scene(), &group).unwrap();
     e.apply(t).unwrap();
-    assert_eq!(inside, [a, b, node]);
+    assert_eq!(inside, [on(&e, &a), on(&e, &b), node]);
     assert_eq!(wires(&e), ["(Shot) > Shot", "a > (Shot)", "b > fx!", "c > (Shot)", "fx > (Shot)"]);
     assert_eq!(grouped.len(), 7);
     assert_eq!(names(&e, &Id::root()), ["a", "b", "c"]);
@@ -415,7 +428,7 @@ fn a_group_shows_one_thing_and_new_rows_go_to_its_composite() {
     // A new layer always shows, so then it brings its own composite.
     let new = run(&mut e, |s| cmd::add_drawing_layer(s, &root, "e", 0));
     let second = cmd::composite(e.scene(), &root).unwrap();
-    assert!(second != composite && cmd::feeds(e.scene(), &a, &second) && cmd::feeds(e.scene(), &new, &root));
+    assert!(second != composite && cmd::feeds(e.scene(), &on(&e, &a), &second) && cmd::feeds(e.scene(), &on(&e, &new), &root));
     assert_eq!(e.scene().nodes[&second].position, Some([500.0, 40.0]));
     // Unless the output was cut on purpose.
     act(&mut e, |s| cmd::remove_items(s, &[second], false));
@@ -443,4 +456,69 @@ fn an_effect_has_one_input_and_what_was_there_goes_back() {
     // Inputs of another kind have their own wire.
     act(&mut e, |s| Ok(cmd::connect(s, &c, &fade, "amount")));
     assert_eq!(into(&e, &fade), 2);
+}
+
+#[test]
+fn nodes_that_share_a_layer_have_wires_of_their_own() {
+    let mut e = Editor::new(Scene::new("Shot", 48));
+    let root = Id::root();
+    let legs = run(&mut e, |s| cmd::add_drawing_layer(s, &root, "legs", 0));
+    let first = on(&e, &legs);
+    let fade = run(&mut e, |s| cmd::add_graph_node(s, &root, Node::new("fade"), [0.0; 2]));
+    act(&mut e, |s| Ok(cmd::connect(s, &first, &fade, "image")));
+    let into = |e: &Editor, to: &Id| {
+        let mut all: Vec<Id> = e.scene().wires.values().filter(|w| w.to == *to).map(|w| w.from.clone()).collect();
+        all.sort();
+        all
+    };
+    let sorted = |ids: &[&Id]| {
+        let mut all: Vec<Id> = ids.iter().map(|id| (*id).clone()).collect();
+        all.sort();
+        all
+    };
+    // A new drawing starts out where the one before it goes. They can share the
+    // input, since only one of them shows.
+    run(&mut e, |s| cmd::add_drawing(s, &legs, 10));
+    let second = e.scene().placed_on(&legs)[1].clone();
+    assert_eq!(into(&e, &fade), sorted(&[&first, &second]));
+    // After that, each can go somewhere else.
+    let composite = cmd::composite(e.scene(), &root).unwrap();
+    act(&mut e, |s| Ok(cmd::connect(s, &second, &composite, "image")));
+    act(&mut e, |s| {
+        let wire = s.wires.iter().find(|(_, w)| w.from == second && w.to == fade).unwrap().0.clone();
+        cmd::disconnect(s, &wire)
+    });
+    assert_eq!((into(&e, &fade), into(&e, &composite)), (sorted(&[&first]), sorted(&[&fade, &second])));
+    act(&mut e, |s| Ok(cmd::connect(s, &second, &fade, "image")));
+    assert_eq!(into(&e, &fade), sorted(&[&first, &second]));
+    let other = run(&mut e, |s| cmd::add_drawing_layer(s, &root, "arm", 0));
+    act(&mut e, |s| Ok(cmd::connect(s, &other, &fade, "image")));
+    assert_eq!(into(&e, &fade), sorted(&[&on(&e, &other)]), "something from another layer takes their place");
+    e.undo();
+
+    // Two effects on one layer: the second also starts out like the first.
+    let effects = run(&mut e, |s| cmd::add_layer(s, &root, "effects"));
+    run(&mut e, |s| cmd::add_node(s, &effects, Node::new("one"), 0, 5));
+    act(&mut e, |s| Ok(cmd::connect(s, &other, &effects, "image")));
+    run(&mut e, |s| cmd::add_node(s, &effects, Node::new("two"), 10, 5));
+    let [one, two] = e.scene().placed_on(&effects).into_iter().cloned().collect::<Vec<_>>().try_into().unwrap();
+    let arm = on(&e, &other);
+    assert_eq!((into(&e, &one), into(&e, &two)), (vec![arm.clone()], vec![arm.clone()]));
+    // Taking one out leaves the way through the other, and the last one closes it.
+    let before = e.scene().clone();
+    act(&mut e, |s| cmd::remove_items(s, std::slice::from_ref(&two), true));
+    assert!(!into(&e, &composite).contains(&arm) && into(&e, &composite).contains(&one));
+    act(&mut e, |s| cmd::remove_items(s, std::slice::from_ref(&one), true));
+    assert!(into(&e, &composite).contains(&arm) && !e.scene().layers.contains_key(&effects), "an empty layer goes too");
+    e.undo();
+    e.undo();
+    assert_eq!(*e.scene(), before);
+    // Moving one to another layer takes its wires along. A copy gets new ones.
+    let last = run(&mut e, |s| cmd::add_layer(s, &root, "last"));
+    let block = e.scene().layers[&effects].blocks[1].clone();
+    act(&mut e, |s| cmd::move_blocks(s, &[(block.clone(), 10, last.clone())]));
+    assert_eq!((on(&e, &last), into(&e, &two)), (two.clone(), vec![arm]));
+    let new = run(&mut e, |s| cmd::copy_block(s, &block, &effects, 20));
+    let copy = e.scene().blocks[&new].places.clone();
+    assert!(copy != two && into(&e, &copy) == into(&e, &one));
 }

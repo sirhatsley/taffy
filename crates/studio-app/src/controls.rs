@@ -348,6 +348,11 @@ impl Controls {
         }
     }
 
+    /// Goes back to the first tool of a type of node.
+    pub fn forget(&mut self, kind: &str) {
+        self.kept.remove(kind);
+    }
+
     /// What shows instead of the scene during a gesture: the scene with what was
     /// done so far, and a stroke in front of a cel.
     pub fn preview(&self) -> Option<(&Scene, Option<(&Id, &studio_model::Stroke)>)> {
@@ -496,7 +501,8 @@ impl Controls {
     pub fn panel(&mut self, ui: &Ui, picker: &mut Picker, view: Rect, cx: &Context, effect: &Effect, title: &str, out: &mut Out) {
         let Some(kind) = cx.compiler.registry().get(&effect.node.kind, effect.node.kind_version) else { return };
         let settings: Vec<_> = kind.settings().iter().filter(|s| s.control != Control::Hidden).collect();
-        if settings.is_empty() || view.width() < 160.0 {
+        let points = cx.compiler.registry().numbers(effect).iter().any(|n| n.1.is_none());
+        if settings.is_empty() && !points || view.width() < 160.0 {
             return;
         }
         if !ui.input(|i| i.pointer.any_down()) {

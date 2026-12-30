@@ -154,15 +154,39 @@ impl Scene {
         })
     }
 
+    /// The layer with blocks that place a node or a group.
+    pub fn layer_of(&self, places: &Id) -> Option<&Id> {
+        let has = |l: &Layer| l.blocks.iter().filter_map(|b| self.blocks.get(b)).any(|b| b.places == *places);
+        self.layers.iter().find(|(_, l)| has(l)).map(|(id, _)| id)
+    }
+
+    /// The nodes and groups that the blocks on a layer place, in the order in
+    /// which they first show.
+    pub fn placed_on(&self, layer: &Id) -> Vec<&Id> {
+        let blocks = self.layers.get(layer).into_iter().flat_map(|l| &l.blocks).filter_map(|b| self.blocks.get(b));
+        let mut blocks: Vec<&Block> = blocks.map(|b| &**b).collect();
+        blocks.sort_by_key(|b| b.start);
+        let mut out: Vec<&Id> = vec![];
+        for b in blocks {
+            if !out.contains(&&b.places) {
+                out.push(&b.places);
+            }
+        }
+        out
+    }
+
     /// Whether an effect works on frames where no block shows it.
     pub fn is_always_active(&self, node: &Id) -> bool {
         self.nodes.get(node).is_some_and(|n| n.always_active == Some(true) && n.drawing.is_none())
     }
 
-    /// The effect that a layer shows on a frame, or a node that is only in the
-    /// graph, and where it is in its animation.
+    /// The effect that a layer shows on a frame, or a node that has a block there
+    /// or is only in the graph, and where it is in its animation.
     pub fn effect_at<'a>(&'a self, id: &'a Id, frame: i32) -> Option<Effect<'a>> {
         if let Some((id, node)) = self.nodes.get_key_value(id) {
+            if let Some(layer) = self.layer_of(id) {
+                return self.effect_at(layer, frame).filter(|e| e.id == id);
+            }
             return Some(Effect { id, node, frame, looped: None, cel: None, layer: None, now: frame });
         }
         let (layer, _) = self.layers.get_key_value(id)?;

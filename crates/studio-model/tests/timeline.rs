@@ -43,6 +43,11 @@ fn frames(e: &Editor, node: &Id, name: &str) -> Vec<(i32, f32)> {
     e.scene().nodes[node].keys.get(name).into_iter().flatten().map(|k| (k.frame, k.value)).collect()
 }
 
+/// What a layer shows first.
+fn on(e: &Editor, layer: &Id) -> Id {
+    e.scene().placed_on(layer)[0].clone()
+}
+
 #[test]
 fn blocks_move_between_frames_and_layers_but_never_overlap() {
     let mut e = editor();
@@ -140,7 +145,7 @@ fn rows_can_be_reordered_and_moved_into_groups() {
     // They go to the group's own composite.
     let composite = cmd::composite(e.scene(), &group).unwrap();
     assert_eq!(e.scene().wires.values().filter(|w| w.to == composite).count(), 2);
-    assert!(cmd::feeds(e.scene(), &a, &root));
+    assert!(cmd::feeds(e.scene(), &on(&e, &a), &root));
     assert_eq!(cmd::move_row(e.scene(), &group, &Place::Above(a)).unwrap_err(), Refused::NotHere);
 }
 

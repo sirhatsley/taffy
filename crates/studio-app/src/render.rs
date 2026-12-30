@@ -154,7 +154,7 @@ impl Open {
         let (scenes, scene) = (self.project.scenes.len(), self.editor.scene().clone());
         let resolution = self.project.resolution;
         let render = &mut self.render;
-        egui::Window::new("Render").open(&mut show).collapsible(false).resizable(false).default_width(340.0).pivot(egui::Align2::CENTER_CENTER).default_pos(ui.ctx().content_rect().center()).show(ui.ctx(), |ui| {
+        egui::Window::new("Render").order(egui::Order::Foreground).open(&mut show).collapsible(false).resizable(false).default_width(340.0).pivot(egui::Align2::CENTER_CENTER).default_pos(ui.ctx().content_rect().center()).show(ui.ctx(), |ui| {
             if let Some(running) = &render.running {
                 let done = running.done.load(Ordering::Relaxed);
                 ui.label(format!("Rendering frame {} of {}", (done + 1).min(running.total), running.total));

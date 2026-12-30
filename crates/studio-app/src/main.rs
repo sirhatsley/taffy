@@ -8,12 +8,14 @@ mod app;
 mod audio;
 mod brand;
 mod controls;
+mod dock;
 mod fields;
 mod graph;
 mod info;
 mod layout;
 mod menu;
 mod onion;
+mod pen;
 mod picker;
 mod player;
 mod prefs;
@@ -27,6 +29,7 @@ mod theme;
 mod timeline;
 mod viewport;
 mod window;
+mod workspace;
 
 use eframe::egui;
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup};
@@ -44,5 +47,7 @@ fn main() -> eframe::Result {
         setup.device_descriptor = Arc::new(studio_render::Renderer::device);
     }
     options.wgpu_options = gpu;
-    eframe::run_native(brand::NAME, options, Box::new(|cc| Ok(Box::new(app::App::new(cc, dir)))))
+    let side = pen::Shared::default();
+    pen::listen(&mut options, side.clone());
+    eframe::run_native(brand::NAME, options, Box::new(|cc| Ok(Box::new(app::App::new(cc, dir, side)))))
 }

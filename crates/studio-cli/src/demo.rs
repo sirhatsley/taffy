@@ -1,4 +1,5 @@
-//! A small sample project: a figure walking on the spot.
+//! The smallest sample project: a plain figure walking on the spot. `runner` has
+//! the one with a real character.
 
 use crate::Result;
 use std::path::Path;
@@ -11,9 +12,7 @@ use studio_model::{Transaction, store};
 const LIMB: [f32; 3] = [58.0, 46.0, 30.0];
 
 pub fn write(dir: &Path) -> Result<()> {
-    if dir.exists() {
-        return Err(format!("{} already exists", dir.display()).into());
-    }
+    new_folder(dir)?;
     let mut project = Project::new("Demo");
     let model = Id::new("cm");
     let mut colors = ColorModel { name: "Walker".into(), colors: Default::default(), extra: vec![] };
@@ -100,19 +99,31 @@ pub fn write(dir: &Path) -> Result<()> {
     e.apply(cmd::connect(e.scene(), &torso, &lean, "image"))?;
 
     project.scenes.push(e.scene().info.id.clone());
+    save(dir, &project, &e)
+}
+
+/// Refuses to write over anything.
+pub fn new_folder(dir: &Path) -> Result<()> {
+    if dir.exists() {
+        return Err(format!("{} already exists", dir.display()).into());
+    }
+    Ok(())
+}
+
+pub fn save(dir: &Path, project: &Project, e: &Editor) -> Result<()> {
     store::save_scene(dir, e.scene(), None)?;
-    store::save_project(dir, &project)?;
+    store::save_project(dir, project)?;
     println!("Created {}", dir.display());
     Ok(())
 }
 
-fn add(e: &mut Editor, f: impl FnOnce(&Scene) -> std::result::Result<(Transaction, Id), Refused>) -> Result<Id> {
+pub fn add(e: &mut Editor, f: impl FnOnce(&Scene) -> std::result::Result<(Transaction, Id), Refused>) -> Result<Id> {
     let (transaction, id) = f(e.scene())?;
     e.apply(transaction)?;
     Ok(id)
 }
 
-fn act(e: &mut Editor, f: impl FnOnce(&Scene) -> std::result::Result<Transaction, Refused>) -> Result<()> {
+pub fn act(e: &mut Editor, f: impl FnOnce(&Scene) -> std::result::Result<Transaction, Refused>) -> Result<()> {
     let transaction = f(e.scene())?;
     e.apply(transaction)?;
     Ok(())

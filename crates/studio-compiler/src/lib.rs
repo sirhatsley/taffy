@@ -10,6 +10,7 @@ mod builtin;
 pub mod color;
 mod compile;
 mod drawing;
+mod drawon;
 mod effects;
 mod geometry;
 mod graph;
@@ -33,5 +34,5 @@ pub use graph::inputs;
 pub use node::{
     Done, Job,
     Action, Changes, Control, Data, Drag, Eval, Field, FieldInput, FieldKind, Gesture, GpuType, GpuValue, Handle, Icon, Input,
-    Line, Look, MapResult, NodeType, Overlay, PegValue, Pointer, Preview, Registry, Role, Setting, Socket, Style, Tool, ValueType, ViewOption,
+    Line, Look, MapResult, NodeType, Overlay, PegValue, Pointer, Preview, Registry, Resize, Role, Setting, Socket, Style, Tool, ValueType, ViewOption,
 };

@@ -136,6 +136,7 @@ pub(crate) fn validate(s: &Scene) -> BTreeSet<Problem> {
     }
 
     let mut layer_of: BTreeMap<&Id, &Id> = BTreeMap::new();
+    let mut placed: BTreeMap<&Id, &Id> = BTreeMap::new();
     for (id, layer) in s.layers.iter() {
         let mut spans = Vec::new();
         if layer.sounds.iter().any(|s| s.length < 1 || s.from < 0 || !s.volume.is_finite() || s.volume < 0.0) {
@@ -148,6 +149,9 @@ pub(crate) fn validate(s: &Scene) -> BTreeSet<Problem> {
             };
             if layer_of.insert(b, id).is_some() {
                 bad(b, "this block is in more than one place".into());
+            }
+            if placed.insert(&block.places, id).is_some_and(|other| other != id) {
+                bad(&block.places, "this is on more than one layer".into());
             }
             spans.push((block.start, block.end(), b));
         }
@@ -194,13 +198,15 @@ pub(crate) fn validate(s: &Scene) -> BTreeSet<Problem> {
 }
 
 fn check_wires(s: &Scene, bad: &mut impl FnMut(&Id, String)) {
-    let exists = |id: &Id| s.nodes.contains_key(id) || s.groups.contains_key(id) || s.layers.contains_key(id);
+    let exists = |id: &Id| s.nodes.contains_key(id) || s.groups.contains_key(id);
     let mut next: BTreeMap<&Id, Vec<&Id>> = BTreeMap::new();
     let mut incoming: BTreeMap<&Id, usize> = BTreeMap::new();
     let mut seen = BTreeSet::new();
     for (id, wire) in s.wires.iter() {
         for end in [&wire.from, &wire.to] {
-            if !exists(end) {
+            if s.layers.contains_key(end) {
+                bad(id, "wires can't end at a layer".into());
+            } else if !exists(end) {
                 bad(id, format!("{end} does not exist"));
             }
         }

@@ -180,7 +180,7 @@ Node
 - Sockets carry typed values. Besides images, a node can pass **shapes** (vector curves), pegs and numbers. All of these except images are computed in the CPU phase, so the fill tools can read a stroke node's curves.
 - Pegs are named points on a drawing, mapped by each node between it and where they are used.
 - A node can take a second image called `matte`, such as the shape that a cutter cuts with. What is connected there leaves the picture unless it also goes somewhere else.
-- An input takes one wire, whatever its type. Only a composite's image input takes several.
+- An input takes one wire, whatever its type. Only a composite's image input takes several, except that nodes on one timeline layer can share any input, since they take turns.
 
 ### Values as inputs
 

@@ -6,17 +6,26 @@ mod boil;
 mod color;
 mod curve;
 mod displace;
+mod distort;
 mod filter;
+mod generate;
+mod matte;
 mod mesh;
 mod simple;
+mod transform;
+mod warp;
 
 use crate::NodeType;
 
 pub fn all() -> Vec<Box<dyn NodeType>> {
     let mut all: Vec<Box<dyn NodeType>> =
         vec![Box::new(curve::CurveDeform), Box::new(mesh::MeshWarp), Box::new(displace::Displace), Box::new(boil::LineBoil), Box::new(blur::FastBlur)];
+    all.extend(transform::all());
+    all.extend(distort::all());
     all.extend(filter::all());
     all.extend(color::all());
+    all.extend(matte::all());
+    all.extend(generate::all());
     all
 }
 

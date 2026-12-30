@@ -17,19 +17,18 @@ mod stroke;
 use crate::area::Area;
 use crate::color::Swatches;
 use crate::node::{
-    Action, Changes, Data, Eval, Field, FieldInput, FieldKind, Gesture, GpuType, GpuValue, Line, NodeType, Overlay,
+    Action, Changes, Eval, Field, FieldInput, FieldKind, Gesture, GpuType, GpuValue, Line, NodeType, Overlay,
     Pointer, Preview, Role, Setting, Socket, Style, Tool, ValueType,
 };
 use crate::icons;
 use crate::pickers;
 use brush::{Brush, shape};
-use erase::Eraser;
 pub use pegs::DrawingPeg;
 pub use sketch::Sketch;
-pub use stroke::Stroke;
+pub use stroke::BrushNode;
 use std::sync::{Arc, Mutex};
 use studio_model::json::{Object, Value};
-use studio_model::{Art, Id, Record, Stroke as Line2d};
+use studio_model::{Art, Id, Record, Stroke as Line2d, TIMING};
 
 const FILLS_KERNEL: &str = "
 fn sample(p: vec2f, ctx: Ctx) -> vec4f {
@@ -76,12 +75,9 @@ const GAP: Setting = Setting::slider("gap", "Gap", 20.0, 0.0, 100.0)
     .hint("The largest gap that filling closes by itself. Green lines show the gaps it will close");
 
 impl Fill {
-    /// The strokes to fill between: the drawing's own, or connected ones.
-    fn outline(&self, eval: &Eval) -> Arc<Vec<Line2d>> {
-        match eval.input("strokes") {
-            Some(Data::Shapes(strokes)) => strokes,
-            _ => Arc::new(eval.art().map_or(vec![], |a| a.strokes.clone())),
-        }
+    /// The strokes to fill between, which are on the same drawing.
+    fn outline<'a>(&self, eval: &Eval<'a>) -> &'a [Line2d] {
+        eval.art().map_or(&[], |a| &a.strokes)
     }
 }
 
@@ -102,7 +98,7 @@ impl NodeType for Fill {
         Role::Source
     }
     fn inputs(&self) -> &[Socket] {
-        const { &[Socket::new("strokes", "Strokes", ValueType::Shapes)] }
+        const { &[Socket::new(TIMING, "Timing", ValueType::Timing)] }
     }
 
     fn tools(&self) -> &[Tool] {
@@ -146,9 +142,9 @@ impl NodeType for Fill {
             };
         }
         let outline = self.outline(eval);
-        let generate = fill::needs_lines(&art, &outline);
+        let generate = fill::needs_lines(&art, outline);
         if generate {
-            art.generate_lines_from(&outline);
+            art.generate_lines_from(outline);
         }
         let color = eval.tool_color("color", GRAY);
         match fill::fill(&mut art, pointer.at, eval.tool_number("gap", 20.0) * eval.scale, color) {
@@ -170,7 +166,7 @@ impl NodeType for Fill {
     fn fields(&self, eval: &Eval) -> Vec<Field> {
         let (Some(_), Some(art)) = (eval.tool, eval.art()) else { return vec![] };
         let outline = self.outline(eval);
-        let stale = art.lines.iter().any(Line2d::is_generated) && !art.lines_follow(&outline);
+        let stale = art.lines.iter().any(Line2d::is_generated) && !art.lines_follow(outline);
         let hint = if stale {
             "The strokes have changed since the lines were generated. Click to generate them again. Lines drawn by hand are kept"
         } else {
@@ -194,7 +190,7 @@ impl NodeType for Fill {
     fn field(&self, eval: &Eval, id: &str, _input: &FieldInput) -> Changes {
         let Some(mut art) = eval.art().cloned() else { return Changes::none() };
         if id == "generate" {
-            art.generate_lines_from(&self.outline(eval));
+            art.generate_lines_from(self.outline(eval));
             Changes::draw("Generate lines", art)
         } else {
             art.lines.retain(Line2d::is_generated);
@@ -210,7 +206,7 @@ impl NodeType for Fill {
         let Some(mut art) = eval.art().cloned() else { return Changes::say(NO_ART) };
         let new = copied(value);
         if new.fills.is_empty() && new.lines.is_empty() {
-            return Changes::say("There are no fills in what was copied. Select the Stroke node to paste strokes");
+            return Changes::say("There are no fills in what was copied. Select the Brush node to paste strokes");
         }
         // Generated lines follow the strokes that are here.
         art.lines.extend(new.lines.into_iter().filter(|l| !l.is_generated()));

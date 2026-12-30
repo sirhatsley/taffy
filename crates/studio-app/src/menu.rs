@@ -274,7 +274,7 @@ mod tests {
             let all = nodes(&scene, &registry, Selected { row, part: "core.stroke", node }, 0);
             all.iter().map(|(e, _)| format!("{}: {}", e.group, e.name)).collect()
         };
-        assert_eq!(names(Some(&legs), None), ["legs-1: Stroke", "legs-1: Sketch", "legs-1: Fill", "legs-1: Drawing Peg", "body: legs", "body: Opacity"]);
+        assert_eq!(names(Some(&legs), None), ["legs-1: Brush", "legs-1: Sketch", "legs-1: Fill", "legs-1: Drawing Peg", "body: legs", "body: Opacity"]);
         assert_eq!(names(Some(&legs), Some(&fade)), ["body: legs", "body: Opacity", "Shot: sky", "Shot: body"]);
         assert_eq!(names(Some(&body), None), ["Shot: sky", "Shot: body"]);
         let all = nodes(&scene, &registry, Selected { row: Some(&legs), part: "core.stroke", node: None }, 0);

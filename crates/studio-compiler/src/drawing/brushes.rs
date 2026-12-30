@@ -112,14 +112,14 @@ pub const PRESETS: &[ToolPreset] = &[
 
 #[cfg(test)]
 mod tests {
-    use super::super::stroke::Stroke;
+    use super::super::stroke::BrushNode;
     use super::*;
     use crate::node::{Input, NodeType};
     use std::collections::BTreeSet;
 
     #[test]
     fn presets_only_have_settings_that_exist_and_values_that_fit() {
-        let tool = Stroke.tools()[0];
+        let tool = BrushNode.tools()[0];
         let names: BTreeSet<&str> = PRESETS.iter().map(|p| p.name).collect();
         assert!(names.len() == PRESETS.len() && names.len() >= 60, "{}", names.len());
         for p in PRESETS {
@@ -144,7 +144,7 @@ mod tests {
     fn every_brush_shows_something_in_its_picture() {
         for p in PRESETS {
             let values = p.values.iter().map(|(name, v)| (name.to_string(), v.value())).collect();
-            let picture = Stroke.sample(BRUSH, &values, [0; 3], [96, 32]).unwrap();
+            let picture = BrushNode.sample(BRUSH, &values, [0; 3], [96, 32]).unwrap();
             let covered = picture.iter().map(|c| f32::from(c[3]) / 255.0).sum::<f32>() / picture.len() as f32;
             assert!((0.004..0.8).contains(&covered), "{}: {covered}", p.name);
         }

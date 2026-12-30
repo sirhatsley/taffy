@@ -692,7 +692,7 @@ fn sketches_only_show_in_the_editor_and_can_be_hidden() {
     // Under the strokes, with a width of its own.
     assert_eq!(reds(&frame), [0.25, 0.5]);
     let pencil = frame.shapes[1];
-    assert_eq!((pencil.kind, pencil.radius), (Kind::Pencil, 4.0));
+    assert_eq!(pencil.kind, Kind::Brush);
     assert_eq!(frame.areas[0].min, [-4.0, -4.0]);
     let options = c.registry().view_options();
     let sketches = options.iter().find(|o| o.label == "Sketches").unwrap();
@@ -753,18 +753,22 @@ fn pictures_hold_where_the_rate_is_lower() {
 }
 
 #[test]
-fn a_brush_that_only_changes_its_opacity_is_drawn_with_the_strokes_and_not_the_sketch() {
+fn a_stroke_that_is_being_drawn_shows_in_the_node_that_it_is_for() {
     let (mut e, mut c) = (editor(), compiler());
     c.set_editing(BTreeMap::new());
     let layer = drawing(&mut e, &Id::root(), 1.0);
-    act(&mut e, |s| cmd::add_part_to_layer(s, &layer, &Node::new("core.sketch"), true));
     let cel = e.scene().cel_at(&layer, 0).unwrap().clone();
-    let kinds = |c: &mut Compiler, stroke: &Stroke| -> Vec<Kind> {
-        c.compile_live(e.scene(), &BTreeMap::new(), 0, &cel, stroke).shapes.iter().map(|s| s.kind).collect()
+    let node = |kind: &str| e.scene().nodes.iter().find(|(_, n)| n.kind == kind).unwrap().0.clone();
+    let airbrush = Stroke { pencil: Some(9.0), brush: vec![("softness".into(), json::Value::float(80.0))], ..stroke(2.0) };
+    let mut shows = |kind: &str, stroke: &Stroke| {
+        c.set_tool(Some((node(kind), "brush".into())));
+        let live = c.compile_live(e.scene(), &BTreeMap::new(), 0, &cel, stroke);
+        assert!(live.shapes.iter().any(|s| s.kind == Kind::Brush) && live.problems.is_empty(), "{:?}", live.problems);
+        // Which list it is in shows in the picture: the sketch is behind the strokes.
+        live.params
     };
+    assert_ne!(shows("core.stroke", &airbrush), shows("core.sketch", &airbrush));
+    // Sketches from before they had brushes look like a brush without settings.
     let pencil = Stroke { pencil: Some(9.0), ..stroke(2.0) };
-    assert!(kinds(&mut c, &pencil).contains(&Kind::Pencil));
-    let airbrush = Stroke { brush: vec![("softness".into(), json::Value::float(80.0))], ..pencil };
-    let all = kinds(&mut c, &airbrush);
-    assert!(all.contains(&Kind::Brush) && !all.contains(&Kind::Pencil), "{all:?}");
+    shows("core.sketch", &pencil);
 }

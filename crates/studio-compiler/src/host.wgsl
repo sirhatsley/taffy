@@ -477,25 +477,6 @@ fn fills_color(shapes: Shapes, p: vec2f) -> vec4f {
     return color;
 }
 
-// The color of some lists of pencil strokes at a point.
-fn pencils_color(shapes: Shapes, p: vec2f) -> vec4f {
-    var color = vec4f(0.0);
-    for (var i = 0u; i < shapes.count; i++) {
-        let grid = studio_params[shapes.first + 2u * i];
-        let first = studio_params[shapes.first + 2u * i + 1u];
-        let list = studio_look_up(grid, p);
-        var at = list.x;
-        while (at < list.y) {
-            let shape = studio_shapes[first + studio_grids[at]];
-            let count = studio_grids[at + 1u];
-            color = studio_over(color, studio_in_pencil(shape.first, at + 3u, count, shape.radius, p) * shape.color);
-            at += 3u + count;
-            if (color.a >= studio_opaque) { return color; }
-        }
-    }
-    return color;
-}
-
 // The number at a place in a list, counted from 0.
 fn number_at(list: Numbers, i: u32) -> f32 {
     return bitcast<f32>(studio_params[list.first + i]);

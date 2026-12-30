@@ -170,15 +170,10 @@ fn mapped(result: MapResult, node: &str) -> Result<[f32; 2], (MapResult, &str)> 
     }
 }
 
-/// A stroke alone, as the shapes of a cel.
-fn only(stroke: &Stroke) -> CelShapes {
-    let set = |shape: Option<Shape>| Arc::new(ShapeSet::new(shape.into_iter().collect()));
-    // Some brushes give their points an opacity as well, but a sketch has no brush.
-    if stroke.pencil.is_some() && stroke.brush.is_empty() {
-        CelShapes { sketches: set(Shape::stroke(stroke)), ..CelShapes::default() }
-    } else {
-        CelShapes { strokes: set(Shape::line(stroke)), ..CelShapes::default() }
-    }
+/// A stroke alone, as the shapes of a cel. With `sketch`, it is part of the sketch.
+fn only(stroke: &Stroke, sketch: bool) -> CelShapes {
+    let set = Arc::new(ShapeSet::new(Shape::line(stroke).into_iter().collect()));
+    if sketch { CelShapes { sketches: set, ..CelShapes::default() } } else { CelShapes { strokes: set, ..CelShapes::default() } }
 }
 
 /// Compiles frames. Keep one for as long as a project is open, so shaders and
@@ -450,7 +445,8 @@ impl Compiler {
         cel: &Id,
         stroke: &Stroke,
     ) -> Frame {
-        self.compile_with(scene, colors, frame, Some(Live { cel: cel.clone(), shapes: only(stroke) }))
+        let sketch = self.tool.as_ref().and_then(|t| scene.nodes.get(&t.0)).is_some_and(|n| n.kind == cmd::SKETCH);
+        self.compile_with(scene, colors, frame, Some(Live { cel: cel.clone(), shapes: only(stroke, sketch) }))
     }
 
     fn compile_with(

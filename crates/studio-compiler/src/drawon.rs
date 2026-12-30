@@ -192,7 +192,7 @@ impl NodeType for DrawOn {
         &[("shapes", GpuType::Shapes)]
     }
     fn evaluate(&self, eval: &Eval) -> Vec<GpuValue> {
-        // Without a wire there is nothing to show, since the Stroke node does.
+        // Without a wire there is nothing to show, since the Brush node does.
         let Some(Data::Shapes(strokes)) = eval.input(STROKES) else { return vec![GpuValue::Shapes(Arc::default())] };
         let part = |name, default| (eval.number(name, default) / 100.0).clamp(0.0, 1.0);
         let strokes = drawn(&strokes, part("start", 0.0), part("end", 100.0), eval.choice("order", &ORDER) == 1, eval.switch("reverse", false), eval.number("taper", 0.0).max(0.0));

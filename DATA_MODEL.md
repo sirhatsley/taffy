@@ -87,7 +87,7 @@ Inside a scene, everything is a flat table of records. Records refer to each oth
 | Group | Child rows, depth (z), exposed sockets and parameters, looping |
 | Layer | Its blocks, depth (z), the preset for its new drawings, if it isn't the usual one, other `parts` that its drawings have, and parts of the preset that they go `without`, `onionSkin: false` if it is left out of the onion skin, and its sounds |
 | Block | Node or node group placed, start, content length, visible length, looping, cel list |
-| Drawing | Its cels. Used by the stroke node and the other parts, such as fills and pegs |
+| Drawing | Its cels. Used by the Brush node, whose type is still called `core.stroke`, and the other parts, such as fills and pegs |
 | Cel | Name and file |
 
 One cel file holds the strokes, boundary lines, fills and pegs together, so stroke and fill names cannot differ.
@@ -156,7 +156,7 @@ Animated settings are saved in the node under `keyframes`, as `[frame, value]` o
 
 A group shows whatever is wired to its own ID, normally a composite node inside it. Version 2 of the format added these nodes, and version 3 gave every input one wire, except a composite's. Version 4 added pegs, color pickers, presets and wires for values. Version 5 added lists in keyframes, and called the type `linear` `sharp`. In version 6, wires go between nodes instead of layers: each wire of a layer went to everything on it, and a drawing on two layers became two that share their cels. Version 7 added keyframes with handles or a formula, and composites with an order of their own: `order` in their `params` is a list of the nodes and groups that are connected, the front one first. Older scenes are changed to match when they are opened.
 
-**Timing.** A wire to the input `timing` of a node with a drawing hands the choice of cels to another node. That one saves `timing` in its `params`: a list of `[frame, name]` in frame order, counted from the start of the scene, where each name is that of a cel and stays until the next. The block's own list of cels is kept, but not used. A name without a cel shows nothing, and drawing there makes the cel. A wire to the input `matte` carries a second picture, which only that node uses.
+**Timing.** A wire to the input `timing` of a node with a drawing hands the choice of cels to another node. That one saves `timing` in its `params`: a list of `[frame, name]` in frame order, counted from the start of the scene, where each name is that of a cel and stays until the next. The block's own list of cels is kept, but not used. A name without a cel shows nothing, and drawing there makes the cel. The Brush node has an output `timing`, which goes to the same input of the drawing's other parts. It only passes on which cel shows, so it never counts as what decides that. Before, those wires carried `strokes`. They are changed when a scene or a preset is opened, whatever its version. A wire to the input `matte` carries a second picture, which only that node uses.
 
 Every scene has a group called `root` that holds its top-level rows. Notes are saved in the scene as `notes`, each with its `frame`, its `text`, and `done` if it is. Frames count from 0 in files. The UI can show them from 1.
 
@@ -185,7 +185,9 @@ A stroke can also have a `brush`, such as `{ "tip": "Leaf", "scatter": 40, "full
 
 A sound on a layer has a `file` in the project folder, such as `sounds/steps.wav`, and in frames its `start`, its `length`, and `from`, which is how much of the file is skipped. `volume` is 1 for no change.
 
-A cel can also have `sketches`. Those strokes have a width of their own, `pencil`, and the last number of each point is an opacity from 0 to 1 instead.
+**Pegs.** A setting for a peg saves `{"layer": ..., "peg": ...}`. For each drawing on that layer, there is a wire from the output `pegs` of its Drawing Peg node to the setting. The commands add and remove those wires, so that both always say the same. A name that is empty stands for the first peg.
+
+A cel can also have `sketches`, which are strokes like the others. In a stroke with `pencil`, that is the width everywhere, and the last number of each point is an opacity from 0 to 1 instead.
 
 The scene's settings can have `rates`, such as `[[0, 2], [24, 3]]`: from frame 0 each picture stays for 2 frames, and from frame 24 for 3.
 

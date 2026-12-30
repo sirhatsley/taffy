@@ -265,13 +265,13 @@ impl Scene {
 
     /// The node that decides which cels a drawing shows, given what its block
     /// places. It is connected to one of the nodes with the drawing, and has
-    /// something to say.
+    /// something to say. The Brush node only passes the timing on.
     pub fn timed_by(&self, places: &Id) -> Option<(&Id, &Node)> {
-        let wire = self.wires.values().filter(|w| w.socket == TIMING).find(|w| {
+        let mut wires = self.wires.values().filter(|w| w.socket == TIMING).filter(|w| {
             let drawn = self.nodes.get(&w.to).is_some_and(|n| n.drawing.is_some());
             drawn && (w.to == *places || self.groups.get(places).is_some_and(|g| g.nodes.contains(&w.to)))
-        })?;
-        self.nodes.get_key_value(&wire.from).map(|(id, n)| (id, &**n)).filter(|(_, n)| !n.timings().is_empty())
+        });
+        wires.find_map(|w| self.nodes.get_key_value(&w.from).map(|(id, n)| (id, &**n)).filter(|(_, n)| !n.timings().is_empty()))
     }
 
     /// A drawing's cel with some name.

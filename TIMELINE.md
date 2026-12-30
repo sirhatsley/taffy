@@ -13,7 +13,7 @@ The graph shows **nodes** and how they are connected. The timeline shows **layer
 | **Group** | A row that contains other rows. A group node in the graph. |
 | **Layer** | A row that holds blocks. It isn't in the graph itself; the nodes on it are, with its name on them. |
 | **Block** | A placement of a node or node group on a layer for a range of frames, such as `legs-1`. Several blocks can place the same node. |
-| **Drawing block** | A block made of a stroke node and a fill node. |
+| **Drawing block** | A block made of a Brush node, a Fill node and other parts. |
 | **Cel** | One picture inside a drawing block, shown for one or more frames. |
 | **Keyframe** | A stored value of an animated parameter. Not the same as a frame. |
 

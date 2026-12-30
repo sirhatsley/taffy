@@ -43,6 +43,9 @@ pub enum ValueType {
     Color,
     /// A place that other things can follow, with its angle and size.
     Peg,
+    /// All pegs of a layer's drawings. An input for a peg can take it, and then
+    /// the user chooses one of them.
+    Pegs,
     /// The strokes of a drawing, as curves.
     Shapes,
     /// Which drawing to show on each frame. A node gives this by saving a list
@@ -54,8 +57,8 @@ pub enum ValueType {
 impl ValueType {
     /// Whether an input of this type can take a value of another type.
     pub fn accepts(self, from: ValueType) -> bool {
-        use ValueType::{Peg, Point};
-        self == from || matches!((self, from), (Point, Peg) | (Peg, Point))
+        use ValueType::{Peg, Pegs, Point};
+        self == from || matches!((self, from), (Point, Peg) | (Peg, Point | Pegs))
     }
     pub fn label(self) -> &'static str {
         match self {
@@ -64,6 +67,7 @@ impl ValueType {
             ValueType::Point => "point",
             ValueType::Color => "color",
             ValueType::Peg => "peg",
+            ValueType::Pegs => "list of pegs",
             ValueType::Shapes => "list of strokes",
             ValueType::Timing => "timing",
         }
@@ -881,7 +885,7 @@ pub trait NodeType: Send + Sync {
     /// The user pressed [ or ]. Returns new values for settings of the tools, by
     /// name. `tool` is the one that is used, and `values` has what was changed
     /// from the defaults. Every key press comes here, whatever the tool is. If
-    /// nothing is returned, the Stroke node gets it instead.
+    /// nothing is returned, the Brush node gets it instead.
     ///
     /// Without this, it changes the `size` of the tool, or of the node's first
     /// tool that has one.

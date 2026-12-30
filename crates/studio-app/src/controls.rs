@@ -618,7 +618,7 @@ impl Controls {
         let text = |e: cmd::Refused| e.to_string();
         let scene = cx.scene;
         let ends = |id: &Id| *id == *effect.id || effect.layer == Some(id);
-        let wired = scene.wires.values().any(|w| w.socket == setting.name && !w.is_image() && ends(&w.to));
+        let wired = scene.wires.values().any(|w| w.socket == setting.name && !w.is_image() && w.output != cmd::PEGS && ends(&w.to));
         let label = |ui: &mut Ui| {
             let label = ui.label(setting.label);
             if !setting.hint.is_empty() {

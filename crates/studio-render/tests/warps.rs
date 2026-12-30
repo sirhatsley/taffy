@@ -204,7 +204,7 @@ fn draw_on_takes_the_strokes_over_from_the_stroke_node() {
         t.act(|s| cmd::set_ease(s, &[(node.clone(), frame)], None, Ease::Sharp));
     }
     assert_eq!([0, 5, 10, 20].map(|f| row(&t, &mut r, f)), [[0.0; 4], [1.0, 0.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0], [1.0; 4]]);
-    // Without it, the Stroke node shows everything again.
+    // Without it, the Brush node shows everything again.
     t.act(|s| cmd::remove_items(s, &[node], false));
     assert_eq!(row(&t, &mut r, 0), [1.0; 4]);
 }

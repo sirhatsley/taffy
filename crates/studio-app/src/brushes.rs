@@ -33,7 +33,7 @@ const STAR: studio_compiler::Icon = studio_compiler::Icon {
 /// A brush that the user saved.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Own {
-    /// The type of the node, and the name of its tool.
+    /// The type of the node it was made with, and the name of the tool.
     pub kind: String,
     pub tool: String,
     pub name: String,
@@ -121,8 +121,14 @@ fn key(tool: &Tool, values: &Object) -> String {
     json::write(&Value::Object(essence(tool, values)))
 }
 
+/// Whether a node has the tool that a brush is for. The Brush and the Sketch node
+/// have the same, so a brush made with one is there for the other.
+fn fits(own: &Own, kind: &dyn NodeType) -> bool {
+    own.kind == kind.id() || kind.presets().iter().any(|p| p.tool == own.tool)
+}
+
 fn entries(kind: &dyn NodeType, kept: &Kept) -> Vec<Entry> {
-    let own = kept.own.iter().filter(|o| o.kind == kind.id()).filter_map(|o| {
+    let own = kept.own.iter().filter(|o| fits(o, kind)).filter_map(|o| {
         let tool = kind.tools().iter().find(|t| t.name == o.tool)?;
         Some(Entry { name: o.name.clone(), group: OWN.into(), hint: "One of your brushes. Right-click to rename or delete it".into(), tool: tool.name, values: o.values.clone(), own: true })
     });
@@ -259,7 +265,7 @@ impl Brushes {
         paper(ui, rect, self.now.as_ref().map(|n| &n.1));
         ui.add_space(2.0);
         let (name, changed) = self.name(kind, tool, values);
-        let own = self.kept.own.iter().position(|o| o.name == name && o.kind == kind.id());
+        let own = self.kept.own.iter().position(|o| o.name == name && fits(o, kind));
         if let Some((which, text)) = &mut self.naming {
             let edit = ui.add(egui::TextEdit::singleline(text).hint_text("Name of the brush").desired_width(f32::INFINITY));
             if edit.lost_focus() {
@@ -318,15 +324,13 @@ impl Brushes {
         }
         match which {
             Some(old) => {
-                for own in self.kept.own.iter_mut().filter(|o| o.name == old && o.kind == kind.id()) {
+                for own in self.kept.own.iter_mut().filter(|o| o.name == old && fits(o, kind)) {
                     own.name = name.clone();
                 }
                 if self.kept.favorites.remove(&old) {
                     self.kept.favorites.insert(name.clone());
                 }
-                if self.chosen.get(kind.id()) == Some(&old) {
-                    self.chosen.insert(kind.id().into(), name);
-                }
+                self.chosen.values_mut().filter(|n| **n == old).for_each(|n| n.clone_from(&name));
             }
             None => {
                 self.kept.own.push(Own { kind: kind.id().into(), tool: tool.name.into(), name: name.clone(), values: essence(tool, values) });
@@ -443,7 +447,7 @@ impl Brushes {
                     ui.close();
                 }
                 if ui.button("Delete").clicked() {
-                    self.kept.own.retain(|o| o.name != entry.name || o.kind != kind.id());
+                    self.kept.own.retain(|o| o.name != entry.name || !fits(o, kind));
                     self.kept.favorites.remove(&entry.name);
                     ui.close();
                 }

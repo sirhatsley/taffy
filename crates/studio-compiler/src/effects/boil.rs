@@ -4,7 +4,7 @@ use crate::{Area, Eval, GpuType, GpuValue, MapResult, NodeType, Role, Setting};
 /// everything a little, by an amount that changes smoothly from place to place.
 /// The texture of brushes changes along with it, since a new drawing never has
 /// the same grain.
-/// Put it after the stroke node of a drawing to leave the fills alone.
+/// Put it after the Brush node of a drawing to leave the fills alone.
 pub struct LineBoil;
 
 /// How far the texture moves at most, in bumps of the grain. That is enough for

@@ -412,7 +412,7 @@ impl<'a> Walker<'a> {
             let kind = self.scene.nodes.get(to).and_then(|n| self.registry.get(&n.kind, n.kind_version));
             kind.is_some_and(|k| k.shows_strokes()) && !self.bypassed.contains(to) && self.scene.wires.values().any(|w| w.is_image() && w.from == *to)
         };
-        self.scene.wires.values().any(|w| w.from == *id && !w.is_picture() && shows(&w.to))
+        self.scene.wires.values().any(|w| w.from == *id && w.output == cmd::STROKES && shows(&w.to))
     }
 
     /// Works out a node's values. If it shows the live stroke, also returns the
@@ -539,7 +539,7 @@ impl<'a> Walker<'a> {
                 Place { block: Some(active.block), layer: Some(layer), local: active.local, frame }
             }
         };
-        let wires: Vec<&Wire> = self.value_wires(id).filter(|w| w.socket == name).collect();
+        let wires: Vec<&Wire> = self.value_wires(id).filter(|w| w.socket == name && w.output != cmd::PEGS).collect();
         if !wires.is_empty() {
             let wanted = self.registry.input_type(node, name).filter(|k| *k != ValueType::Image)?;
             // Of several on one layer, the active one has something.
@@ -580,6 +580,10 @@ impl<'a> Walker<'a> {
         let scene = self.scene;
         let missing = || format!("there is no peg called \"{name}\"");
         let (layer, _) = scene.layers.get_key_value(layer).ok_or_else(missing)?;
+        if name.is_empty() {
+            let first = cmd::pegs_on(scene, layer).into_iter().next().filter(|n| !n.is_empty());
+            return first.map_or(Ok(None), |name| self.peg(user, layer, &name, until, frame));
+        }
         let Some(active) = scene.active_block(layer, frame) else { return Ok(None) };
         // A drawing without the peg keeps it where it was on the one before.
         let cels: Vec<&Id> = match scene.timed_by(&active.block.places) {

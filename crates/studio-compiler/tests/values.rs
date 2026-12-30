@@ -343,11 +343,11 @@ fn drawing_tools_work_through_the_node_api() {
 }
 
 #[test]
-fn a_pencil_uses_pressure_for_opacity_and_has_its_own_eraser() {
+fn the_sketch_has_brushes_of_its_own_and_its_own_eraser() {
     let mut t = Test::new();
     let layer = t.drawings("a", &[(0, &[])]);
     let (node, _) = t.e.scene().nodes.iter().find(|(_, n)| n.kind == "core.sketch").map(|(id, n)| (id.clone(), n.clone())).unwrap();
-    let values: Object = vec![("size".into(), float(6.0)), ("opacity".into(), float(50.0)), ("lightest".into(), float(0.0)), ("eraser".into(), float(20.0))];
+    let values: Object = vec![("size".into(), float(6.0)), ("faintest".into(), float(0.0)), ("lightest".into(), float(100.0)), ("softness".into(), float(40.0)), ("eraser".into(), float(20.0))];
     let run = |t: &mut Test, tool: &str, path: &[(f32, f32, Option<f32>)]| {
         t.c.set_tool(Some((node.clone(), tool.into())));
         let scene = t.e.scene().clone();
@@ -362,18 +362,18 @@ fn a_pencil_uses_pressure_for_opacity_and_has_its_own_eraser() {
         t.e.scene().cels[&cel].art.clone().unwrap()
     };
     let line: Vec<_> = (0..=100).map(|i| (i as f32 * 4.0, 0.0, Some(i as f32 / 100.0))).collect();
-    let art = run(&mut t, "pencil", &line);
+    let art = run(&mut t, "brush", &line);
     let stroke = &art.sketches[0];
     assert!(art.strokes.is_empty());
     // The size is that of the picture, where the drawing shows at half its size.
     assert_eq!(stroke.pencil, Some(12.0));
     let (first, last) = (stroke.points[0].width, stroke.points.last().unwrap().width);
-    assert!(first < 0.01 && (last - 0.5).abs() < 0.01, "{first} {last}");
+    assert!(first < 0.01 && (last - 1.0).abs() < 0.01 && !stroke.brush.is_empty(), "{first} {last}");
     // The eraser cuts it in two, and leaves the opacity of the rest alone.
     let art = run(&mut t, "eraser", &[(200.0, -50.0, None), (200.0, 50.0, None)]);
     assert_eq!(art.sketches.len(), 2);
     let end = art.sketches[0].points.last().unwrap();
-    assert!((end.path.position[0] - 174.0).abs() < 0.5 && (end.width - 174.0 / 800.0).abs() < 0.02, "{end:?}");
+    assert!((end.path.position[0] - 174.0).abs() < 0.5 && (end.width - 174.0 / 400.0).abs() < 0.03, "{end:?}");
     assert!(art.sketches.iter().all(|s| s.pencil == Some(12.0)));
 }
 

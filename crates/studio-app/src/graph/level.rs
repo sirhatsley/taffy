@@ -229,7 +229,10 @@ impl<'a> Level<'a> {
             } else {
                 continue;
             };
-            level.items.push(Item { layer, active, ..item });
+            // A drawing gives its pegs to what is outside of it.
+            let gives = on.filter(|l| item.inside.is_some() && !cmd::pegs_on(scene, l).is_empty());
+            let outputs = gives.map(|_| Port { name: cmd::PEGS, label: "Pegs", kind: ValueType::Pegs, down: 0.0 }).into_iter().collect();
+            level.items.push(Item { layer, active, outputs, ..item });
         }
         for item in &mut level.items {
             let Some(kind) = item.settings.as_ref().and_then(|s| type_of(s.node)) else { continue };
@@ -300,7 +303,9 @@ impl<'a> Level<'a> {
                     }))
                 };
                 let (a, b) = (place(from, source), place(to, target));
-                let whole = local.contains_key(from) && local.contains_key(to);
+                // Pegs have a place of their own on the outside of a drawing.
+                let pegs = value.is_some_and(|(_, w)| w.output == cmd::PEGS) && source.is_some();
+                let whole = (local.contains_key(from) || pegs) && local.contains_key(to);
                 links.push(Link { from: a, to: b, wire, automatic, crossing: !whole, through: false, value: value.map(|(_, w)| (&*w.output, &*w.socket)) });
             }
         }
@@ -553,7 +558,7 @@ impl<'a> Level<'a> {
     /// What a link carries.
     pub fn carries(&self, link: &Link) -> ValueType {
         let Some((output, _)) = link.value else { return ValueType::Image };
-        self.items[link.from].outputs.iter().find(|p| p.name == output).map_or(ValueType::Image, |p| p.kind)
+        self.items[link.from].outputs.iter().find(|p| p.name == output).map_or(if output == cmd::PEGS { ValueType::Pegs } else { ValueType::Image }, |p| p.kind)
     }
     /// The settings start below the sockets.
     pub fn settings_top(&self, item: usize) -> f32 {
@@ -635,7 +640,7 @@ mod tests {
 
         let drawing = inside(e.scene(), &a, 30).unwrap().clone();
         assert_eq!(cmd::parent(e.scene(), &drawing), Some(body.clone()));
-        assert_eq!(look(e.scene(), &drawing).0, ["Output: Composite", "Composite: Stroke, Sketch, Fill"]);
+        assert_eq!(look(e.scene(), &drawing).0, ["Output: Composite", "Composite: Brush, Sketch, Fill"]);
         assert_eq!(inside(e.scene(), &body, 0), Some(&body));
 
         // Once something is placed, new things get a free place near it.

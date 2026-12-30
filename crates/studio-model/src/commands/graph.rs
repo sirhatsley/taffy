@@ -84,7 +84,9 @@ pub fn composite(scene: &Scene, group: &Id) -> Option<Id> {
 /// Changes a scene from an older format. In format 1, groups had no composite
 /// node: everything went to the group's output, and the parts of a drawing did
 /// so without wires. Before format 3, effects accepted several wires. Before
-/// format 6, wires ended at layers, and layers could share a drawing.
+/// format 6, wires ended at layers, and layers could share a drawing. Later changes
+/// have no format of their own, since older programs only ignore those wires: the
+/// parts of a drawing get its timing instead of its strokes, and pegs have wires.
 pub fn upgrade(scene: &Scene, version: u32) -> Transaction {
     let mut b = Builder::new(scene);
     let groups: Vec<Id> = if version < 2 { scene.groups.keys().cloned().collect() } else { vec![] };
@@ -126,6 +128,7 @@ pub fn upgrade(scene: &Scene, version: u32) -> Transaction {
     if version < 6 {
         b.split_layers();
     }
+    b.send_timing();
     b.done("Upgrade")
 }
 
@@ -415,11 +418,12 @@ pub fn reset_positions(scene: &Scene, level: &Id) -> Result<Transaction> {
 }
 
 /// Adds a node that is active on every frame. It isn't connected to anything.
+/// Without a position, the graph finds a free place for it.
 /// Returns the node.
-pub fn add_graph_node(scene: &Scene, group: &Id, mut node: Node, position: [f32; 2]) -> Result<(Transaction, Id)> {
+pub fn add_graph_node(scene: &Scene, group: &Id, mut node: Node, position: impl Into<Option<[f32; 2]>>) -> Result<(Transaction, Id)> {
     let mut b = Builder::new(scene);
     let id = Id::new("n");
-    node.position = Some(position);
+    node.position = position.into();
     node.always_active.get_or_insert(true);
     b.push(Edit::Node(id.clone(), Some(Arc::new(node))));
     b.edit_group(group, |g| g.nodes.push(id.clone()))?;

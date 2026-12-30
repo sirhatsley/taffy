@@ -4,6 +4,7 @@
 use super::brush::{Sample, resample};
 use super::curve::{cubic, split};
 use super::fit::fit;
+use super::stroke::On;
 use super::tolerance;
 use crate::node::{Changes, Eval, Gesture, Pointer, Preview};
 use studio_model::{Art, Stroke};
@@ -30,6 +31,7 @@ struct Target {
 }
 
 pub struct Reshaping {
+    on: On,
     how: usize,
     radius: f32,
     strength: f32,
@@ -52,7 +54,7 @@ fn samples(stroke: &Stroke, step: f32) -> Vec<Sample> {
 }
 
 impl Reshaping {
-    pub fn new(eval: &Eval) -> Reshaping {
+    pub fn new(on: On, eval: &Eval) -> Reshaping {
         let target = |stroke: &Stroke| {
             let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
             for p in &stroke.points {
@@ -65,12 +67,13 @@ impl Reshaping {
         };
         let radius = eval.tool_number("reach", 60.0) / 2.0 * eval.scale;
         Reshaping {
+            on,
             how: eval.tool_choice("how", &HOW),
             radius: radius.max(1e-3),
             strength: eval.tool_number("strength", 50.0) / 100.0,
             fine: tolerance(eval) * 2.0,
             at: None,
-            strokes: eval.art().map_or(vec![], |a| a.strokes.iter().map(target).collect()),
+            strokes: on.here(eval).iter().map(target).collect(),
         }
     }
 
@@ -141,7 +144,7 @@ impl Reshaping {
         let mut any = false;
         for target in self.strokes.iter_mut().filter(|t| t.stale) {
             (target.stale, any) = (false, true);
-            // An opacity is fitted as if it was a width. See `sketch.rs`.
+            // An opacity is fitted as if it was a width. See `drawn` in `stroke.rs`.
             let most = if target.stroke.pencil.is_some() { 100.0 * tolerance } else { 1.0 };
             let samples: Vec<Sample> = target.samples.iter().map(|s| Sample { width: s.width * most, ..*s }).collect();
             let mut points = fit(&samples, tolerance);
@@ -152,7 +155,7 @@ impl Reshaping {
     }
 
     fn art(&self, eval: &Eval) -> Option<Art> {
-        Some(Art { strokes: self.strokes.iter().map(|t| t.now.as_ref().unwrap_or(&t.stroke).clone()).collect(), ..eval.art()?.clone() })
+        self.on.with(eval, self.strokes.iter().map(|t| t.now.as_ref().unwrap_or(&t.stroke).clone()).collect())
     }
 }
 

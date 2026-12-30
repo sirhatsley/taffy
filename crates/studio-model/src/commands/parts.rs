@@ -8,17 +8,34 @@ use crate::Id;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-/// The type of the node with a drawing's strokes. Every other part of the
-/// drawing takes these as an input, which is where it gets its timing from.
+/// The type of the Brush node, with a drawing's strokes. The other parts of the
+/// drawing get their timing from it. The ID is from when it was called Stroke.
 pub const STROKE: &str = "core.stroke";
 /// The type of the node with a drawing's fills.
 pub const FILL: &str = "core.fill";
-/// The name of that input, and of the output it is connected to.
+/// The name of the strokes as an output, and as the input of what changes them.
 pub const STROKES: &str = "strokes";
 /// The type of the node with a drawing's pegs. It makes no picture.
 pub const DRAWING_PEG: &str = "core.drawingPeg";
 /// The type of the node with a drawing's rough lines.
 pub const SKETCH: &str = "core.sketch";
+
+/// The name of the output with a drawing's pegs. What it goes to saves which peg
+/// it uses, and of which layer.
+pub const PEGS: &str = "pegs";
+
+/// What a part of a drawing gets from the Brush node. Those that the program
+/// comes with only follow its timing. The others work with its strokes.
+fn needs(kind: &str) -> &'static str {
+    if [FILL, SKETCH, DRAWING_PEG, BITMAP].contains(&kind) { TIMING } else { STROKES }
+}
+
+/// Before the Brush node had an output for its timing, the other parts of a
+/// drawing were connected to its strokes. This says whether a wire is one of
+/// those, given the types of the nodes at its ends.
+pub(crate) fn is_old_timing(wire: &Wire, from: &str, to: &str) -> bool {
+    wire.output == STROKES && wire.socket == STROKES && from == STROKE && needs(to) == TIMING
+}
 
 /// Whether a type of node in drawings makes a picture. The ones that are there
 /// already tell.
@@ -29,6 +46,17 @@ fn makes_picture(scene: &Scene, kind: &str) -> bool {
 }
 
 impl Builder {
+    /// Changes wires with strokes to wires with timing where only that is needed.
+    pub(super) fn send_timing(&mut self) {
+        let scene = self.scene.clone();
+        let kind = |id: &Id| scene.nodes.get(id).map_or("", |n| &*n.kind);
+        for (id, wire) in scene.wires.iter().filter(|(_, w)| is_old_timing(w, kind(&w.from), kind(&w.to))) {
+            let timed = scene.wires.values().any(|w| w.to == wire.to && w.socket == TIMING);
+            let new = Wire { output: TIMING.into(), socket: TIMING.into(), ..Wire::clone(wire) };
+            self.push(Edit::Wire(id.clone(), if timed { None } else { Some(Arc::new(new)) }));
+        }
+    }
+
     /// Adds a node to a drawing. It uses the drawing's cels, so it shows on the
     /// same frames as the strokes. It comes right behind them, but strokes go to
     /// the front, fills behind any lines, and a picture to the back. Returns the node,
@@ -56,7 +84,8 @@ impl Builder {
         self.push(Edit::Node(id.clone(), Some(Arc::new(node))));
         self.edit_group(group, |g| g.nodes.insert(at, id.clone()))?;
         if drawn.kind == STROKE {
-            self.wire_output(&stroke, STROKES, &id, STROKES, false);
+            let what = needs(&self.scene.nodes[&id].kind);
+            self.wire_output(&stroke, what, &id, what, false);
         }
         if let Some(composite) = self.composite(group).filter(|_| shows) {
             self.wire_once(&id, &composite, IMAGE, true);
@@ -116,6 +145,27 @@ pub fn add_timing(scene: &Scene, group: &Id, node: Node) -> Result<(Transaction,
     b.unwire(|w| w.to == *to && w.socket == TIMING);
     b.wire_output(&id, TIMING, to, TIMING, false);
     Ok((b.done("Add node"), id))
+}
+
+/// Adds a layer with a new drawing that has a node: a part of drawings, or one that
+/// decides which cels show. For a part, `shows` is whether it makes a picture. The
+/// drawings to come on the layer have it, too. Returns the layer and the node.
+pub fn add_drawing_with(scene: &Scene, parent: &Id, name: &str, frame: i32, node: Node, shows: Option<bool>) -> Result<(Transaction, [Id; 2])> {
+    let (first, layer) = super::add_drawing_layer(scene, parent, name, frame)?;
+    let mut found = None;
+    let all = first.then(scene, |s| {
+        let group = s.placed_on(&layer).first().map(|g| (*g).clone()).ok_or(Refused::NotADrawing)?;
+        let Some(shows) = shows else {
+            let (t, id) = add_timing(s, &group, node)?;
+            found = Some(id);
+            return Ok(t);
+        };
+        let t = add_part_to_layer(s, &layer, &node, shows)?;
+        let after = s.with(&t);
+        found = after.groups.get(&group).and_then(|g| g.nodes.iter().find(|n| after.nodes.get(n).is_some_and(|n| n.kind == node.kind))).cloned();
+        Ok(t)
+    })?;
+    Ok((Transaction { label: "Add drawing".into(), ..all }, [layer, found.ok_or(Refused::NotHere)?]))
 }
 
 /// Adds a type of node to every drawing on a layer, and to the ones that will be

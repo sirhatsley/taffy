@@ -72,7 +72,7 @@ cargo run --release -p studio-render --example brushes brushes.png
 | Left, Right | Previous or next frame |
 | Home, End | First or last frame |
 | Drag on the ruler | Scrub |
-| B, E | Brush and eraser, which belong to the Stroke node. E again goes back to the tool before, so a pen button set to E switches between the two |
+| B, E | Brush and eraser, which belong to the Brush node. With the Sketch node selected, E erases the sketch. E again goes back to the tool before, so a pen button set to E switches between the two |
 | Shift, and Ctrl as well, with the brush | A straight line, and one in steps of 15 degrees |
 | U | Shapes: lines, rectangles and ellipses with the brush. Shift makes them even, Ctrl starts in the middle |
 | R | Reshape: push, smooth, thicken or thin strokes |
@@ -80,7 +80,7 @@ cargo run --release -p studio-render --example brushes brushes.png
 | [, ] | Smaller or larger brush or eraser. With a tool that has no size, this changes the Brush |
 | G, L | Fill, and lines that close gaps, which belong to the Fill node. Shift+click removes a fill |
 | P | Peg, which belongs to the Drawing Peg node |
-| S | Sketch |
+| S | Sketch, with any brush |
 | H | Move the view |
 | Right click on the picture, or the side button of a pen. It can slip or take long; the menu opens where you pressed | Select another node, cut and paste, or follow a peg |
 | Ctrl+C, Ctrl+X, Ctrl+V on the picture | Copy, cut or paste what the selected node holds |
@@ -151,17 +151,19 @@ The buttons above it set the type of the selected keyframes. The frame and the v
 
 ## Tools
 
-Tools belong to the selected node, and the bar at the top shows them with their settings. Clicking a drawing on the timeline selects its Stroke node. The letter of a tool of the Fill node selects that node, and the other way round.
+Tools belong to the selected node, and the bar at the top shows them with their settings. Clicking a drawing on the timeline selects its Brush node. The letter of a tool of the Fill node selects that node, and the other way round.
 
-**Right-clicking the picture** opens two lists. On the right are commands. On the left are the nodes beside the selected one, such as Stroke and Fill, and below them what is one level up, such as other layers in the group. Typing searches both.
+**Right-clicking the picture** opens two lists. On the right are commands. On the left are the nodes beside the selected one, such as Brush and Fill, and below them what is one level up, such as other layers in the group. Typing searches both.
 
 ## Brushes
 
-The **Brushes** panel has every brush, with a picture of what it draws. It is part of the Drawing workspace. In others, open it from the Window menu, or click the name of the brush in the bar at the top.
+The **Brush** node has the strokes of a drawing. It gives its **Timing**, which is what says when each drawing shows, to the Fill, Sketch and Drawing Peg nodes. It also gives the strokes themselves, for nodes such as Draw On. Until December 2026 it was called Stroke.
+
+The **Brushes** panel has every brush, with a picture of what it draws. It is for the Brush node and the Sketch node, whichever is selected. It is part of the Drawing workspace. In others, open it from the Window menu, or click the name of the brush in the bar at the top.
 
 - **Library:** 73 brushes under eleven headings, a search, and favorites with the star. Clicking one changes the brush, but not the color or the stabilizer.
 - **Settings:** everything about the brush. The picture at the top follows. A double click on a slider goes back to the default.
-- **Your own:** "Save as..." keeps the settings under a name. A right click renames or deletes it. "More" saves all of yours to a file, and reads such files. They belong to the program and not to a project.
+- **Your own:** "Save as..." keeps the settings under a name. A right click renames or deletes it. "More" saves all of yours to a file, and reads such files. They belong to the program and not to a project, and are there for sketches, too.
 
 **It stays a vector brush.** A stroke is still a curve with a width at each point. The brush is saved beside it, as its settings, and what it looks like is worked out for each sample. So it is sharp at any size, it bends along with deformers, and another brush can be put on it later. A plain round line has no brush at all, and draws as quickly as before.
 
@@ -202,7 +204,7 @@ Sources: [Harmony: Brush Tool Properties](https://docs.toonboom.com/help/harmony
 
 ## Pegs
 
-Pegs belong to the **Drawing Peg** node, which every new drawing has. It takes the strokes as an input, like Fill and Sketch, so all of them change on the same frames. On older drawings, P adds it.
+Pegs belong to the **Drawing Peg** node, which every new drawing has. It gets its timing from the Brush node, like Fill and Sketch, so all of them change on the same frames. On older drawings, P adds it.
 
 1. Select a drawing, press P, and click to place a peg. Drag it to move it. Its name is in the bar at the top.
 2. On the layer's other drawings, the first click places the same peg again.
@@ -213,6 +215,8 @@ Pegs belong to the **Drawing Peg** node, which every new drawing has. It takes t
 | Follow a peg | Follow peg | Moves, turns and scales with it |
 | Follow a peg on a spring | Spring constraint | The same, but late, too far, and then settling. **Tension** is how hard it pulls, **Inertia** how much speed it keeps |
 | Stretch between two pegs | Two-point constraint | Keeps both ends on their peg. **Volume** makes it thinner as it gets longer |
+
+**In the graph**, the Drawing Peg node has an output called **Pegs**. It is also on the outside of the drawing, as soon as there is a peg. Connect it to anything that uses a peg, and choose which one there. It works the other way round, too: choosing a peg in a list connects it, on every drawing of that layer. Taking the wire away leaves nothing to follow.
 
 "Rest frame" is the frame on which everything stays where it was drawn. The constraints are modeled on the ones in Toon Boom Harmony. **Get Peg** gives a peg's place to any other node, as a point or as numbers.
 
@@ -248,7 +252,7 @@ Saving one as "Drawing" changes what all new drawings are made of. Presets are s
 
 Press **S** on a layer with drawings to sketch on it. New drawings have a **Sketch** node. On older ones, S adds it to every drawing on the layer. Right-clicking the layer's name adds or removes it too.
 
-- The pencil has one width. Pressure changes its opacity, up to the Opacity slider, and Lightest is the opacity of the lightest touch. Its eraser only erases sketch lines.
+- It has the same brushes and tools as the Brush node, with settings of its own. It starts as "Sketch pencil", in blue. Its tools only change the sketch.
 - The sketch is part of the drawing, so it has the timing of the strokes. It shows under the strokes and over the fills.
 - It only shows in the editor. `render` and `preview` always leave it out.
 - View > Sketches shows or hides all of them. This switch comes from the node type, so plugins can add their own there.
@@ -364,7 +368,7 @@ These keys work while the pointer is over the timeline:
 
 | On the timeline | Does |
 |---|---|
-| Shift+A, or right-click an empty place | Add a drawing, an effect, a layer, a group or a sound. A drawing or an effect goes on the selected layer if there is room and it holds the same kind, and otherwise gets a new layer in front. A right click adds at the frame that was clicked |
+| Shift+A, or right-click an empty place | Add a drawing, any node, a layer, a group or a sound. A drawing or an effect goes on the selected layer if there is room and it holds the same kind, and otherwise gets a new layer in front. A right click adds at the frame that was clicked. See "Adding nodes" |
 | Shift+P, or "Place node" | Put a block on this frame with something that exists: an effect that is only in the graph, or a drawing or effect that has blocks already. It always goes on the layer it is on, since nothing can be on two |
 | Drag a block | Move it, also to another layer. With Ctrl, copy it |
 | Drag its start or end | Trim it, or hold it for longer |
@@ -445,7 +449,7 @@ The displacement is a grid with 128 squares across the longer side of the page, 
 A Lip-Sync node listens to a layer with a voice, and chooses the drawing on every frame. It uses [Rhubarb Lip Sync](https://github.com/DanielSWolf/rhubarb-lip-sync), a free program that isn't included. Unpack it beside this program, or pick the file when asked. That is remembered.
 
 1. Import the voice on any layer.
-2. Select the layer for the mouth, which needs a drawing, and add **Lip-Sync** with Shift+A over the timeline. It goes into the drawing, connected to the Timing of its Stroke node.
+2. Select the layer for the mouth, which needs a drawing, and add **Lip-Sync** with Shift+A over the timeline. It goes into the drawing, connected to the Timing of its Brush node.
 3. Pick the layer under "Sound", and press **Listen**. The first time, the block gets as long as the speech.
 4. Go to a frame with a mouth that is still yellow on the timeline, press N, and draw it. It then shows wherever that mouth comes up.
 
@@ -464,7 +468,7 @@ Shows the strokes of a drawing as if they were being drawn. Select the layer and
 - The strokes come in the order in which they were drawn, each from its first point to its last. **Order** can start them all together, and **Reverse** goes from the end to the beginning.
 - Animating **Start** as well takes the lines away from their beginning. With both a little apart, a short piece travels along the path.
 - **Taper** thins the tip. The full width is back when the lines are complete.
-- Draw On shows the lines instead of the Stroke node, as long as it is connected. New strokes show while they are drawn, and then only as far as Draw On has come. Bypass it to see everything.
+- Draw On shows the lines instead of the Brush node, as long as it is connected. New strokes show while they are drawn, and then only as far as Draw On has come. Bypass it to see everything.
 - Fills don't grow along. A stroke that was cut by the eraser counts as several.
 - Its keyframes count from the start of the block. They have a row under the layer on the timeline.
 
@@ -476,7 +480,7 @@ A small panel in the corner of the picture shows the way to the selected node, t
 
 The panel to the right of the picture. Blender's node editor is the reference for how it looks and works. Shift+F3 or the Window menu shows and hides it.
 
-**What it shows.** One level at a time: the nodes and groups in one group, and that group's output. The path at the top shows where you are. Double-click or Tab opens a group, or a drawing to show its strokes and fill. Blue makes a picture, purple changes one, green is a group, and gray-blue makes values. Sockets have a color for each type: yellow for pictures, gray for numbers, violet for points, pink for colors, orange for pegs, teal for strokes and light blue for timing.
+**What it shows.** One level at a time: the nodes and groups in one group, and that group's output. The path at the top shows where you are. Double-click or Tab opens a group, or a drawing to show its strokes and fill. Blue makes a picture, purple changes one, green is a group, and gray-blue makes values. Sockets have a color for each type: yellow for pictures, gray for numbers, violet for points, pink for colors, orange for a peg or the pegs of a drawing, teal for strokes and light blue for timing.
 
 **Composites.** Every group, and every drawing, has a composite node that puts its inputs on top of each other, and the group's output shows the result. The first drawing on a new layer goes to the composite by itself. An effect between the composite and the output changes the whole group. More composites can be added with Shift+A, to join only some layers. "Flatten" makes the result one layer, so that nothing outside can go between its inputs. It is on for drawings.
 
@@ -484,11 +488,19 @@ The panel to the right of the picture. Blender's node editor is the reference fo
 
 The output itself has one input, so connecting something else replaces what was there.
 
+### Adding nodes
+
+Every node is in the lists of both the graph and the timeline, and can be dragged to both from the Node Library. Where it goes depends on what it is for:
+
+- **Brush, Fill, Sketch and other parts of a drawing** go into the selected drawing, or on the timeline into all drawings of the selected layer. If those have one already, or nothing is selected, they come with a new drawing. Inside a drawing, the list selects the one that is there, since a drawing has one of each.
+- **Lip-Sync** and others that decide which drawing shows go into the selected drawing, too, or else come with a new one.
+- **Values, pegs and composites** have no block, because they work on every frame. Adding one on the timeline puts it in the graph and selects it there.
+
 **Keys go to the panel under the pointer**, so B, F, G and H keep their meaning over the picture. The "?" button lists all of these:
 
 | Keys | Does |
 |---|---|
-| Shift+A | Add a layer or an effect, with search |
+| Shift+A | Add a layer or any node, with search |
 | Drag between sockets, F | Connect. F on one thing alone connects it to the composite, and on several joins them. Dropping a wire on empty space adds something there |
 | Drag off an input | Disconnect, or connect to something else |
 | Ctrl+right drag | Cut wires |

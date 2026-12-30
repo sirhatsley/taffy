@@ -6,7 +6,7 @@ use crate::node::{
     Changes, Done, Drag, Eval, Field, FieldInput, FieldKind, GpuType, GpuValue, Handle, Job, Line, Look, NodeType, Overlay, Role, Setting,
     Socket, Style, ValueType,
 };
-use studio_model::commands::{BITMAP, FILES, STROKES};
+use studio_model::commands::{BITMAP, FILES};
 use studio_model::json::Value;
 use studio_model::{Art, Record, TIMING, files};
 
@@ -145,7 +145,7 @@ impl NodeType for Bitmap {
         true
     }
     fn inputs(&self) -> &[Socket] {
-        const { &[Socket::new(TIMING, "Timing", ValueType::Timing), Socket::new(STROKES, "Strokes", ValueType::Shapes)] }
+        const { &[Socket::new(TIMING, "Timing", ValueType::Timing)] }
     }
     fn settings(&self) -> &[Setting] {
         settings!()

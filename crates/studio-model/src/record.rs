@@ -456,7 +456,7 @@ impl Record for Block {
     }
 }
 
-/// The set of cels shared by a stroke node and a fill node.
+/// The set of cels shared by the Brush node, the Fill node and the other parts.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Drawing {
     pub cels: Vec<Id>,

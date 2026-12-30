@@ -3,10 +3,12 @@
 use super::*;
 use crate::node::{Drag, Handle, Look};
 use studio_model::Peg;
-use studio_model::commands::{DRAWING_PEG, STROKES};
+use studio_model::commands::{DRAWING_PEG, PEGS};
 
-/// Places the pegs of a drawing. It gets the strokes as an input, like the fills
-/// and the sketch, so its pegs change on the same frames.
+/// Places the pegs of a drawing. It gets its timing from the Brush node, like the
+/// fills and the sketch, so its pegs change on the same frames. Its output is how
+/// other nodes get the pegs. Each of those chooses one, and the program works out
+/// where that shows: see `Walker::peg`.
 pub struct DrawingPeg;
 
 const PEG: &str = "peg";
@@ -43,7 +45,11 @@ impl NodeType for DrawingPeg {
         Role::Value
     }
     fn inputs(&self) -> &[Socket] {
-        const { &[Socket::new(STROKES, "Strokes", ValueType::Shapes)] }
+        const { &[Socket::new(TIMING, "Timing", ValueType::Timing)] }
+    }
+
+    fn outputs(&self) -> &[Socket] {
+        const { &[Socket::new(PEGS, "Pegs", ValueType::Pegs)] }
     }
 
     fn tools(&self) -> &[Tool] {

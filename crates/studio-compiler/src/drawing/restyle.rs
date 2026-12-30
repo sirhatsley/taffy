@@ -1,7 +1,8 @@
 //! Gives strokes another brush or color, and takes a brush from a stroke.
 
 use super::curve::{cubic, split};
-use super::{NO_ART, SOFT_BLACK};
+use super::NO_ART;
+use super::stroke::On;
 use crate::ink;
 use crate::node::{Action, Changes, Eval, Gesture, Pointer, Preview};
 use studio_model::json::Value;
@@ -49,13 +50,16 @@ pub fn nearest(strokes: &[Stroke], p: P, reach: f32) -> Option<usize> {
 }
 
 /// Goes on with the brush of the stroke at the pointer.
-pub fn pick(eval: &Eval, pointer: &Pointer, brush: &'static str) -> Changes {
+pub fn pick(on: On, eval: &Eval, pointer: &Pointer, brush: &'static str) -> Changes {
     if !matches!(pointer.action, Action::Press | Action::DoublePress) {
         return Changes::none();
     }
-    let Some(art) = eval.art() else { return Changes::say(NO_ART) };
-    let Some(i) = nearest(&art.strokes, pointer.at, 12.0 * eval.unit) else { return Changes::say("There is no stroke here on the selected drawing") };
-    let stroke = &art.strokes[i];
+    if eval.art().is_none() {
+        return Changes::say(NO_ART);
+    }
+    let strokes = on.here(eval);
+    let Some(i) = nearest(strokes, pointer.at, 12.0 * eval.unit) else { return Changes::say("There is no stroke here on the selected drawing") };
+    let stroke = &strokes[i];
     let mut settings = ink::load(stroke, eval.scale);
     settings.push(("color".into(), stroke.color.write()));
     Changes { settings, tool: Some(Some(brush)), say: Some("The brush is now the one of this stroke".into()), ..Changes::none() }
@@ -84,6 +88,7 @@ fn restyled(stroke: &Stroke, eval: &Eval) -> Stroke {
 }
 
 pub struct Restyling {
+    on: On,
     what: usize,
     reach: f32,
     at: Option<P>,
@@ -93,12 +98,12 @@ pub struct Restyling {
 }
 
 impl Restyling {
-    pub fn new(eval: &Eval) -> Restyling {
-        let strokes = eval.art().map_or(vec![], |a| a.strokes.clone());
-        Restyling { what: eval.tool_choice("what", &WHAT), reach: 6.0 * eval.unit, at: None, done: vec![false; strokes.len()], strokes, news: false }
+    pub fn new(on: On, eval: &Eval) -> Restyling {
+        let strokes = on.here(eval).to_vec();
+        Restyling { on, what: eval.tool_choice("what", &WHAT), reach: 6.0 * eval.unit, at: None, done: vec![false; strokes.len()], strokes, news: false }
     }
     fn art(&self, eval: &Eval) -> Option<Art> {
-        Some(Art { strokes: self.strokes.clone(), ..eval.art()?.clone() })
+        self.on.with(eval, self.strokes.clone())
     }
     fn touch(&mut self, eval: &Eval, i: usize) {
         self.done[i] = true;
@@ -107,7 +112,7 @@ impl Restyling {
             *stroke = restyled(stroke, eval);
         }
         if self.what != 1 {
-            stroke.color = eval.tool_color("color", SOFT_BLACK);
+            stroke.color = eval.tool_color("color", self.on.color());
         }
         self.news = true;
     }

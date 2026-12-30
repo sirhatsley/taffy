@@ -39,10 +39,9 @@ impl Preset {
 
     /// The drawing that the program comes with: strokes in front of a sketch and
     /// fills, flattened so that a drawing acts as one layer, and its pegs. The
-    /// other parts take the strokes as an input, which is where their timing is
-    /// from.
+    /// other parts get their timing from the Brush node.
     pub fn drawing() -> Preset {
-        use crate::commands::{COMPOSITE, DRAWING_PEG, SKETCH, STROKE, STROKES};
+        use crate::commands::{COMPOSITE, DRAWING_PEG, SKETCH, STROKE};
         let id = |name: &str| Id::parse(&format!("p-{name}")).expect("a valid ID");
         let [stroke, sketch, fill, peg, mix, root] = ["stroke", "sketch", "fill", "peg", "composite", "group"].map(id);
         let part = |kind| Node { drawing: Some(id("art")), ..Node::new(kind) };
@@ -57,8 +56,8 @@ impl Preset {
             extra: vec![],
         };
         let pictures = [(&stroke, &mix), (&sketch, &mix), (&fill, &mix), (&mix, &root)].map(|(from, to)| wire(from, to, IMAGE, true));
-        let strokes = [&sketch, &fill, &peg].map(|to| wire(&stroke, to, STROKES, false));
-        let wires = pictures.into_iter().chain(strokes).enumerate().map(|(i, w)| (id(&format!("w{}", i + 1)), w)).collect();
+        let timing = [&sketch, &fill, &peg].map(|to| wire(&stroke, to, TIMING, false));
+        let wires = pictures.into_iter().chain(timing).enumerate().map(|(i, w)| (id(&format!("w{}", i + 1)), w)).collect();
         let mut group = Group::new("Drawing");
         group.nodes = [&stroke, &sketch, &fill, &peg, &mix].map(Id::clone).to_vec();
         Preset {
@@ -181,7 +180,7 @@ impl Record for Preset {
             })
         }
         let mut f = Fields::new(value)?;
-        let preset = Preset {
+        let mut preset = Preset {
             name: f.string("name")?,
             folder: f.read_or("folder", String::new(), |v| v.as_str().map(String::from))?,
             root: f.read("root", |v| v.as_id())?,
@@ -195,6 +194,12 @@ impl Record for Preset {
             extra: f.rest(),
         };
         preset.check()?;
+        let kind = |id: &Id| preset.nodes.get(id).map_or("", |n| &*n.kind);
+        for wire in preset.wires.values_mut() {
+            if crate::commands::is_old_timing(wire, kind(&wire.from), kind(&wire.to)) {
+                (wire.output, wire.socket) = (TIMING.into(), TIMING.into());
+            }
+        }
         Ok(preset)
     }
     fn write(&self) -> Value {

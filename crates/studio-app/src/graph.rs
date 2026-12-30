@@ -48,7 +48,7 @@ fn color_of(kind: ValueType) -> Color32 {
         ValueType::Number => Color32::from_rgb(168, 168, 176),
         ValueType::Point => Color32::from_rgb(134, 128, 240),
         ValueType::Color => Color32::from_rgb(204, 120, 236),
-        ValueType::Peg => Color32::from_rgb(255, 146, 72),
+        ValueType::Peg | ValueType::Pegs => Color32::from_rgb(255, 146, 72),
         ValueType::Shapes => Color32::from_rgb(64, 204, 178),
         ValueType::Timing => Color32::from_rgb(96, 190, 255),
     }
@@ -89,6 +89,8 @@ pub enum Action {
     Layer(Id),
     /// The node that was selected last is now this one, or none.
     Node(Option<Id>),
+    /// Go to a node in a drawing on a layer, which was just added.
+    Inside { layer: Id, node: Id },
     /// Keep a group or a drawing as a preset.
     SavePreset(Id),
     /// The set of bypassed things changed.
@@ -227,6 +229,8 @@ pub struct Graph {
     drag: Option<Id>,
     /// A key that makes adding something and placing it one step.
     step: Option<Id>,
+    /// A node in a drawing that was just added from outside of it, and its layer.
+    inside: Option<(Id, Id)>,
     /// Something from another panel, for the next time this is drawn.
     wanted: Option<Item>,
 }
@@ -268,6 +272,7 @@ impl Graph {
             tab: None,
             drag: None,
             step: None,
+            inside: None,
             wanted: None,
         }
     }
@@ -574,6 +579,8 @@ impl Graph {
             self.told = node.clone();
             actions.push(Action::Node(node));
         }
+        // After what is selected here, since this counts for more.
+        actions.extend(self.inside.take().map(|(layer, node)| Action::Inside { layer, node }));
         actions
     }
 
@@ -1316,7 +1323,9 @@ impl Graph {
         links.first()?;
         let mut out = Ok(Transaction::new("Cut wires", vec![]));
         for wire in links.iter().map(|l| l.wire) {
-            out = out.and_then(|t| t.then(scene, |s| cmd::disconnect(s, wire)));
+            // The pegs of a layer go together, so this one may be gone already.
+            let cut = |s: &Scene| if s.wires.contains_key(wire) { cmd::disconnect(s, wire) } else { Ok(Transaction::new("", vec![])) };
+            out = out.and_then(|t| t.then(scene, cut));
         }
         Some(Action::Change(out.map(|t| Transaction { label: "Cut wires".into(), ..t }).map_err(|e| e.to_string())))
     }
@@ -1630,7 +1639,8 @@ impl Graph {
             let painter = ui.painter_at(self.rect);
             painter.text(place.left_center(), Align2::LEFT_CENTER, setting.label, font(12.0), Color32::from_white_alpha(200));
             // What is connected counts instead.
-            if level.links.iter().any(|l| l.to == i && l.value.is_some_and(|v| v.1 == setting.name)) {
+            // Of several pegs, one is still to be chosen.
+            if level.links.iter().any(|l| l.to == i && l.value.is_some_and(|v| v.1 == setting.name && v.0 != cmd::PEGS)) {
                 continue;
             }
             let state = now.as_ref().map_or(State::Still, |e| state(e, setting.name));
@@ -1799,15 +1809,16 @@ impl Graph {
             }
             choices.push((Entry::new("Media", "Bitmap"), New::Preset(Preset::bitmap_id())));
         }
-        // Strokes, fills and the like belong to a drawing. Each has one of a type.
+        // Brushes, fills and the like belong to a drawing. Each has one of a type,
+        // and outside, they come with a drawing. A bitmap is in the list already.
         let parts: Vec<&Node> = level.items.iter().filter_map(|i| scene.nodes.get(i.id)).filter(|n| n.drawing.is_some()).map(|n| &**n).collect();
         for kind in registry.types() {
             let mut node = new_node(kind, self.page, frame);
             if kind.in_drawing() {
-                if parts.is_empty() || parts.iter().any(|p| p.kind == kind.id()) {
+                if wanted.is_some() && parts.iter().any(|p| p.kind == kind.id()) || parts.is_empty() && (!level.has_rows || wanted.is_some() || kind.id() == cmd::BITMAP) {
                     continue;
                 }
-                node.drawing = parts[0].drawing.clone();
+                node.drawing = parts.first().and_then(|p| p.drawing.clone());
             }
             if wanted.is_none_or(|(back, end)| matching(kind, !back, end.kind).is_some()) {
                 choices.push((Entry::of(kind), New::Node(node)));
@@ -1820,10 +1831,51 @@ impl Graph {
                 let adding = self.adding.take().expect("the menu is open");
                 let new = choices.swap_remove(i).1;
                 let pointer = ui.input(|i| i.pointer.latest_pos()).filter(|p| self.rect.contains(*p)).unwrap_or(adding.search.screen);
+                if let New::Node(node) = &new
+                    && let Some(text) = self.go_to_part(scene, registry, level, node)
+                {
+                    return actions.push(Action::Say(text));
+                }
                 actions.push(Action::Change(self.add(scene, registry, level, adding, new, pointer, frame)));
             }
             Answer::Closed { click } => (self.adding, self.ignore) = (None, click),
         }
+    }
+
+    /// Selects the part of a drawing that a new one would be a second of. Returns
+    /// what to say about it.
+    fn go_to_part(&mut self, scene: &Scene, registry: &Registry, level: &Level, new: &Node) -> Option<String> {
+        let same = |i: &&level::Item| scene.nodes.get(i.id).is_some_and(|n| n.drawing.is_some() && n.kind == new.kind);
+        let id = level.items.iter().find(same)?.id.clone();
+        self.select(id, false);
+        Some(format!("This drawing already has a {} node, which is selected now", label(registry, new)))
+    }
+
+    /// Adds a node that belongs into a drawing from outside: to the drawing that is
+    /// selected, or else with a new one, which is put at a place.
+    fn add_inside(&mut self, scene: &Scene, registry: &Registry, level: &Level, node: &Node, at: [f32; 2], frame: i32) -> Result<(Transaction, Option<Id>), String> {
+        let shows = registry.get(&node.kind, node.kind_version).filter(|t| t.in_drawing()).map(|t| t.role() != Role::Value);
+        let has = |group: &Id| match shows {
+            Some(_) => scene.groups.get(group).is_some_and(|g| g.nodes.iter().any(|n| scene.nodes.get(n).is_some_and(|n| n.kind == node.kind))),
+            None => scene.timed_by(group).is_some(),
+        };
+        let selected = self.chosen(level).into_iter().find(|id| scene.groups.contains_key(id) && scene.drawing_of(id).is_some() && scene.layer_of(id).is_some() && !has(id));
+        if let Some(group) = selected {
+            let (t, id) = match shows {
+                Some(shows) => cmd::add_part(scene, &group, node.clone(), shows),
+                None => cmd::add_timing(scene, &group, node.clone()),
+            }
+            .map_err(|e| e.to_string())?;
+            self.inside = scene.layer_of(&group).map(|layer| (layer.clone(), id));
+            return Ok((t, None));
+        }
+        let (change, (layer, node, group)) = Self::change(scene, level, |s| {
+            let (t, [layer, node]) = cmd::add_drawing_with(s, level.group, &layer_name(s), frame, node.clone(), shows)?;
+            let group = s.with(&t).placed_on(&layer).first().map(|g| (*g).clone()).ok_or(cmd::Refused::NotHere)?;
+            Ok((t.then(s, |s| cmd::set_positions(s, &[(group.clone(), at)], None))?, (layer, node, group)))
+        })?;
+        self.inside = Some((layer, node));
+        Ok((Transaction { label: "Add".into(), ..change }, Some(group)))
     }
 
     /// Adds something from another panel, where it was dropped or in the middle.
@@ -1838,15 +1890,10 @@ impl Graph {
                 let kind = registry.types().find(|t| t.id() == kind).ok_or("This node isn't installed")?;
                 let mut node = new_node(kind, self.page, frame);
                 if kind.in_drawing() {
-                    let part = |i: &level::Item| scene.nodes.get(i.id).filter(|n| n.drawing.is_some()).cloned();
-                    let parts: Vec<_> = level.items.iter().filter_map(part).collect();
-                    let Some(first) = parts.first() else {
-                        return Err(format!("\"{}\" is part of a drawing. Look inside one with Tab, and add it there", kind.label()));
-                    };
-                    if parts.iter().any(|p| p.kind == kind.id()) {
-                        return Err(format!("This drawing already has \"{}\"", kind.label()));
+                    if let Some(text) = self.go_to_part(scene, registry, level, &node) {
+                        return Err(text);
                     }
-                    node.drawing = first.drawing.clone();
+                    node.drawing = level.items.iter().find_map(|i| scene.nodes.get(i.id)?.drawing.clone());
                 }
                 New::Node(node)
             }
@@ -1878,6 +1925,17 @@ impl Graph {
             Some((_, back, _)) => on_top(adding.at, vec2(if *back { -WIDTH } else { 0.0 }, -HEADER * 1.5)),
             None => on_top(self.to_graph(pointer), vec2(-WIDTH / 2.0, -HEADER / 2.0)),
         };
+        if let New::Node(node) = &new
+            && level.has_rows
+            && adding.wire.is_none()
+            && (times(registry, node) || registry.get(&node.kind, node.kind_version).is_some_and(|t| t.in_drawing()))
+        {
+            let (change, made) = self.add_inside(scene, registry, level, node, at, frame)?;
+            let Some(group) = made else { return Ok(change) };
+            self.select(group, false);
+            // One that decides the drawings is shown right away, inside of it.
+            return Ok(if times(registry, node) { change } else { self.place_next(pointer, change) });
+        }
         let (change, id) = Self::change(scene, level, |s| {
             // The end of the new item that the wire goes to.
             let end = |back: bool, kind| match &new {
@@ -1948,9 +2006,11 @@ enum New {
     Node(Node),
 }
 
-/// Whether a type of node decides which drawings show.
+/// Whether a type of node decides which drawings show. The parts of a drawing only
+/// pass that on.
 pub fn times(registry: &Registry, node: &Node) -> bool {
-    registry.output_type(node, studio_model::TIMING) == Some(ValueType::Timing)
+    let part = registry.get(&node.kind, node.kind_version).is_some_and(|t| t.in_drawing());
+    !part && registry.output_type(node, studio_model::TIMING) == Some(ValueType::Timing)
 }
 
 /// A name for what is made from a preset.
@@ -2162,6 +2222,7 @@ mod tests {
                     Action::Change(Err(e)) | Action::Say(e) => self.said = Some(e),
                     Action::Layer(id) => self.layer = Some(id),
                     Action::Node(id) => self.node = id,
+                    Action::Inside { layer, node } => (self.layer, self.node) = (Some(layer), Some(node)),
                     Action::Bypass | Action::SavePreset(_) => {}
                 }
             }
@@ -2323,7 +2384,7 @@ mod tests {
         t.click(a, NONE);
         assert_eq!(t.layer.as_ref().map(|id| t.editor.scene().layers[id].name.clone()), Some("a".into()));
         t.key(NONE, Key::Tab);
-        assert_eq!(t.wires(), "Output=Stroke+Sketch+Fill");
+        assert_eq!(t.wires(), "Output=Brush+Sketch+Fill");
         t.key(NONE, Key::A);
         t.key(NONE, Key::X);
         assert!(t.said.take().unwrap().contains("needs both"));
@@ -2540,7 +2601,81 @@ mod tests {
         assert_eq!(t.wires(), "Output=layer 1+a+b+c+Clouds");
         t.graph.want(Item::Kind("core.fill".into()));
         t.frame(vec![], NONE);
-        assert!(t.said.take().unwrap().contains("part of a drawing"));
+        // A part of drawings brings one with it, unless one without it is selected.
+        assert_eq!((t.wires(), t.said.take()), ("Output=layer 2+layer 1+a+b+c+Clouds".into(), None));
+        let scene = t.editor.scene();
+        assert_eq!(scene.nodes[t.node.as_ref().unwrap()].kind, "core.fill");
+        assert_eq!(scene.layers[t.layer.as_ref().unwrap()].name, "layer 2");
+    }
+
+    #[test]
+    fn every_node_can_be_added() {
+        let kinds: Vec<String> = Test::new().registry.types().map(|t| t.id().to_string()).collect();
+        for kind in kinds {
+            let mut t = Test::new();
+            let count = |t: &Test| t.editor.scene().nodes.values().filter(|n| n.kind == kind).count();
+            let before = count(&t);
+            t.graph.want(Item::Kind(kind.clone()));
+            t.frame(vec![], NONE);
+            assert_eq!((count(&t), t.said.take()), (before + 1, None), "{kind}");
+            assert!(t.editor.problems().is_empty());
+        }
+    }
+
+    #[test]
+    fn the_parts_of_a_drawing_are_in_the_list() {
+        let mut t = Test::new();
+        // On an empty place, it comes with a drawing.
+        t.add(pos2(120.0, 520.0), "brush");
+        assert_eq!(t.wires(), "Output=layer 1+a+b+c");
+        assert_eq!(t.editor.scene().nodes[t.node.as_ref().unwrap()].kind, cmd::STROKE);
+        // Inside, there is one already.
+        let inside = t.at("a", 't');
+        t.click(inside, NONE);
+        t.key(NONE, Key::Tab);
+        for (text, kind) in [("sketch", cmd::SKETCH), ("fill", cmd::FILL), ("brush", cmd::STROKE)] {
+            let before = t.editor.scene().nodes.len();
+            t.frame(vec![Event::PointerMoved(pos2(120.0, 520.0))], NONE);
+            t.key(Modifiers::SHIFT, Key::A);
+            t.frame(vec![Event::Text(text.into())], NONE);
+            t.key(NONE, Key::Enter);
+            assert!(t.said.take().unwrap().contains("already has a"));
+            assert_eq!((t.editor.scene().nodes.len(), &*t.editor.scene().nodes[t.node.as_ref().unwrap()].kind), (before, kind));
+        }
+    }
+
+    #[test]
+    fn a_drawing_gives_its_pegs_to_other_nodes() {
+        let mut t = Test::new();
+        let layer = t.editor.scene().groups[&Id::root()].rows[0].clone();
+        let cel = t.editor.scene().cel_at(&layer, 0).unwrap().clone();
+        let pegs = ["elbow", "hand"].map(|n| studio_model::Peg { name: n.into(), at: [0.0; 2], extra: vec![] }).to_vec();
+        t.editor.apply(cmd::edit_art(t.editor.scene(), &cel, "", |a| a.pegs = pegs).unwrap()).unwrap();
+        t.add(pos2(120.0, 520.0), "get peg");
+        t.key(NONE, Key::Home);
+        let port = |t: &mut Test, title: &str, name: &str| {
+            t.look(|graph, level| {
+                let i = level.items.iter().position(|i| i.layer.unwrap_or(&i.title) == title).unwrap();
+                let item = &level.items[i];
+                let out = item.outputs.iter().find(|p| p.name == name && title == "a");
+                let port = out.or(item.inputs.iter().find(|p| p.name == name)).unwrap();
+                graph.to_screen(level.port(i, port, out.is_some()))
+            })
+        };
+        let (from, to) = (port(&mut t, "a", cmd::PEGS), port(&mut t, "Get Peg", "peg"));
+        t.drag(from, to, LEFT, NONE);
+        let uses = |t: &Test| {
+            let node = t.editor.scene().nodes.values().find(|n| n.kind == "core.getPeg").unwrap().clone();
+            node.params.iter().find_map(|(_, v)| cmd::read_peg_reference(v))
+        };
+        assert_eq!((uses(&t), t.said.take()), (Some((layer, "elbow".into())), None));
+        t.look(|_, level| {
+            let link = level.links.iter().find(|l| l.value.is_some()).unwrap();
+            assert!(!link.crossing && level.carries(link) == ValueType::Pegs);
+        });
+        // Pulling it off leaves nothing to follow.
+        t.drag(to, pos2(880.0, 560.0), LEFT, NONE);
+        assert_eq!(uses(&t), None);
     }
 
     #[test]
@@ -2623,7 +2758,7 @@ mod tests {
         };
         let value = |t: &Test| -> Vec<String> {
             // Drawings have some of their own.
-            let wires = t.editor.scene().wires.values().filter(|w| !w.is_image() && w.socket != cmd::STROKES);
+            let wires = t.editor.scene().wires.values().filter(|w| !w.is_image() && w.socket != studio_model::TIMING);
             wires.map(|w| format!("{} to {}", w.output, w.socket)).collect()
         };
         let before = t.wires();

@@ -1,12 +1,12 @@
 //! Making things from node group presets, and pegs.
 
-use super::{Builder, Refused, Result, get};
+use super::{Builder, DRAWING_PEG, PEGS, Refused, Result, get};
 use crate::edit::{Edit, Transaction};
 use crate::json::Value;
 use crate::record::*;
 use crate::scene::Scene;
 use crate::{Id, Preset};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// The type of the node that makes a layer follow a peg.
@@ -39,7 +39,8 @@ pub fn set_preset(scene: &Scene, layer: &Id, preset: Option<Id>) -> Result<Trans
     Ok(b.done("Use preset"))
 }
 
-/// The value that a node saves to say which peg it uses.
+/// The value that a node saves to say which peg it uses. Without a name, it is
+/// the first one on that layer.
 pub fn peg_reference(layer: &Id, peg: &str) -> Value {
     Value::Object(vec![("layer".into(), Value::id(layer)), ("peg".into(), Value::text(peg))])
 }
@@ -49,6 +50,52 @@ pub fn read_peg_reference(value: &Value) -> Option<(Id, String)> {
     let Value::Object(fields) = value else { return None };
     let find = |key: &str| fields.iter().find(|(k, _)| k == key).map(|(_, v)| v);
     Some((find("layer")?.as_id().ok()?, find("peg")?.as_str().ok()?.to_string()))
+}
+
+impl Builder {
+    /// Connects the pegs of a layer to every setting that uses one of them, and
+    /// nothing else. So the wires always say what the settings do, whichever of
+    /// the two was changed, and also after copying or deleting something.
+    pub(super) fn send_pegs(&mut self) {
+        let scene = &self.scene;
+        let have: BTreeMap<(&Id, &Id, &str), &Id> = scene.wires.iter().filter(|(_, w)| w.output == PEGS).map(|(id, w)| ((&w.from, &w.to, &*w.socket), id)).collect();
+        let uses = scene.nodes.iter().flat_map(|(id, n)| n.params.iter().filter_map(move |(key, v)| Some((id, &**key, read_peg_reference(v)?.0))));
+        let mut uses = uses.peekable();
+        if have.is_empty() && uses.peek().is_none() {
+            return;
+        }
+        // Deleting a block keeps its nodes, but they aren't part of anything.
+        let here: BTreeSet<&Id> = scene.groups.values().flat_map(|g| &g.nodes).chain(scene.blocks.values().map(|b| &b.places)).collect();
+        let mut wanted: BTreeSet<(&Id, &Id, &str)> = BTreeSet::new();
+        for (to, socket, layer) in uses.filter(|u| here.contains(u.0)) {
+            if scene.wires.values().any(|w| w.to == *to && w.socket == socket && w.output != PEGS) {
+                continue;
+            }
+            let drawings = scene.placed_on(&layer).into_iter().filter_map(|g| scene.groups.get(g));
+            let pegs = drawings.flat_map(|g| &g.nodes).filter(|n| scene.nodes.get(n).is_some_and(|n| n.kind == DRAWING_PEG));
+            wanted.extend(pegs.map(|from| (from, to, socket)));
+        }
+        let old: Vec<Id> = have.iter().filter(|(ends, _)| !wanted.contains(*ends)).map(|(_, id)| (*id).clone()).collect();
+        let new: Vec<(Id, Id, String)> = wanted.into_iter().filter(|ends| !have.contains_key(ends)).map(|(from, to, socket)| (from.clone(), to.clone(), socket.to_string())).collect();
+        old.into_iter().for_each(|id| self.push(Edit::Wire(id, None)));
+        for (from, to, socket) in new {
+            if !super::feeds(&self.scene, &to, &from) {
+                self.wire_output(&from, PEGS, &to, &socket, false);
+            }
+        }
+    }
+
+    /// Makes a setting use a peg of a layer: one with the same name as before, or
+    /// else the first.
+    pub(super) fn use_pegs_of(&mut self, layer: &Id, node: &Id, setting: &str) -> Result<()> {
+        let names = pegs_on(&self.scene, layer);
+        let old = get(&self.scene.nodes, node)?.params.iter().find(|(key, _)| key == setting).and_then(|(_, v)| read_peg_reference(v));
+        let name = old.map(|o| o.1).filter(|n| names.contains(n)).or(names.first().cloned()).unwrap_or_default();
+        self.edit_node(node, |n| {
+            n.params.retain(|(key, _)| key != setting);
+            n.params.push((setting.into(), peg_reference(layer, &name)));
+        })
+    }
 }
 
 /// Makes something follow a peg, by putting a node right after it. `node` is an

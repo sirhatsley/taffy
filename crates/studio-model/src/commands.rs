@@ -105,7 +105,8 @@ impl Builder {
         self.scene.apply(edit.clone());
         self.edits.push(edit);
     }
-    fn done(self, label: &str) -> Transaction {
+    fn done(mut self, label: &str) -> Transaction {
+        self.send_pegs();
         Transaction::new(label, self.edits)
     }
 
@@ -289,7 +290,7 @@ pub fn add_preset_layer(scene: &Scene, parent: &Id, name: &str, frame: i32, pres
     Ok((b.done("Add layer"), id))
 }
 
-/// "Add new drawing": a one-frame block holding a stroke node and a fill node.
+/// "Add new drawing": a one-frame block holding a Brush node, a Fill node and other parts.
 pub fn add_drawing(scene: &Scene, layer: &Id, frame: i32) -> Result<(Transaction, Id)> {
     let mut b = Builder::new(scene);
     let block = b.add_drawing(layer, frame)?;
@@ -427,7 +428,8 @@ pub fn remove_block(scene: &Scene, block_id: &Id) -> Result<Transaction> {
 }
 
 /// Hands a value from one thing to an input or a setting of another. The picture
-/// that `from` makes goes where it went before.
+/// that `from` makes goes where it went before. With pegs, `from` can be a drawing
+/// as well, and `to` uses the first of them until another one is chosen.
 pub fn connect_value(scene: &Scene, from: &Id, output: &str, to: &Id, socket: &str) -> Result<Transaction> {
     let (sources, targets) = (ends(scene, from), ends(scene, to));
     if sources.iter().any(|from| targets.iter().any(|to| feeds(scene, to, from))) {
@@ -435,6 +437,12 @@ pub fn connect_value(scene: &Scene, from: &Id, output: &str, to: &Id, socket: &s
     }
     let mut b = Builder::new(scene);
     let before = b.unwire(|w| targets.contains(&w.to) && w.socket == socket);
+    if output == PEGS {
+        let group = if scene.groups.contains_key(from) { from.clone() } else { parent(scene, from).ok_or(Refused::NotHere)? };
+        let layer = scene.layer_of(&group).ok_or(Refused::NotHere)?;
+        targets.iter().try_for_each(|to| b.use_pegs_of(layer, to, socket))?;
+        return Ok(b.done("Connect"));
+    }
     for from in &sources {
         // What only cuts or lights something else shouldn't also show by itself.
         if socket == MATTE {
@@ -500,6 +508,10 @@ pub fn disconnect(scene: &Scene, wire_id: &Id) -> Result<Transaction> {
     let mut b = Builder::new(scene);
     let wire = get(&scene.wires, wire_id)?;
     b.push(Edit::Wire(wire_id.clone(), None));
+    if wire.output == PEGS {
+        // Without this, it would only be connected again.
+        b.edit_node(&wire.to, |n| n.params.retain(|(key, _)| *key != wire.socket))?;
+    }
     if !wire.automatic && wire.is_picture() {
         b.restore_automatic(&wire.from);
     }

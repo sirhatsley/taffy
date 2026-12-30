@@ -486,7 +486,7 @@ impl Open {
     }
 
     /// The [ and ] keys. What they do is up to the selected node, or else to the
-    /// Stroke node, so there is always a brush to change.
+    /// Brush node, so there is always a brush to change.
     fn resize(&mut self, to: Resize) {
         let tool = self.controls.tool().map(|t| t.name);
         let own = self.kind().map(|kind| (kind, tool));
@@ -672,6 +672,16 @@ impl Open {
                 }
             }
             Pick::Node(id, layer) => self.select_node(id, layer),
+        }
+    }
+
+    /// Selects a node inside a drawing on a layer, or one in the graph.
+    fn go_inside(&mut self, layer: Option<Id>, node: Id) {
+        // The parts of a drawing have tools of their own.
+        let part = self.editor.scene().nodes.get(&node).filter(|n| n.drawing.is_some()).map(|n| n.kind.clone());
+        match (layer, part) {
+            (Some(layer), Some(kind)) => self.pick(Pick::Part(layer, kind)),
+            (layer, _) => self.select_node(node, layer),
         }
     }
 
@@ -1614,12 +1624,7 @@ impl Open {
                     }
                 }
                 Action::Inside { layer, node } => {
-                    // The parts of a drawing have tools of their own.
-                    let part = scene.nodes.get(&node).filter(|n| n.drawing.is_some());
-                    match (layer, part) {
-                        (Some(layer), Some(part)) => self.pick(Pick::Part(layer, part.kind.clone())),
-                        (layer, _) => self.select_node(node, layer),
-                    }
+                    self.go_inside(layer, node);
                 }
                 Action::NewLayer { above } => self.new_layer(above),
                 Action::Import { what, layer, frame } => self.import(what, layer, frame),
@@ -1671,6 +1676,7 @@ impl Open {
                         None => self.node = id,
                     }
                 }
+                graph::Action::Inside { layer, node } => self.go_inside(Some(layer), node),
                 graph::Action::SavePreset(id) => self.name_preset(&id),
                 graph::Action::Bypass => {
                     self.compiler.set_bypassed(self.graph.bypassed.clone());
@@ -2200,19 +2206,25 @@ mod tests {
         let path = [([10.0, 10.0], Some(0.5)), ([90.0, 10.0], Some(1.0)), ([200.0, 10.0], Some(0.5))];
         assert!(open.tool_key('S'));
         assert_eq!(parts(&open), ["core.stroke", "core.sketch", "core.fill", "core.drawingPeg", "core.composite"]);
-        draw(&mut open, "core.sketch", "pencil", &path, false);
+        draw(&mut open, "core.sketch", "brush", &path, false);
         let art = |open: &Open| current_cel(open).unwrap().art.clone().unwrap();
+        // It has the same brushes as the Brush node, and starts as a pencil.
+        let registry = open.compiler.registry();
+        let [sketch, brush] = ["core.sketch", STROKE].map(|k| registry.get(k, 1).unwrap());
+        assert_eq!(open.brushes.name(sketch, &sketch.tools()[0], &open.tool_values["core.sketch"]), ("Sketch pencil".into(), false));
+        assert_eq!(sketch.presets().len(), brush.presets().len());
+        assert!(art(&open).sketches[0].brush.iter().any(|(key, _)| key == "grain"));
         assert_eq!((art(&open).sketches.len(), art(&open).strokes.len()), (1, 0));
         // A new drawing on this layer has a sketch of its own.
         open.auto_create = true;
         open.player.seek(9);
-        draw(&mut open, "core.sketch", "pencil", &path, false);
+        draw(&mut open, "core.sketch", "brush", &path, false);
         assert_eq!((art(&open).sketches.len(), parts(&open).len()), (1, 5));
         assert_eq!(open.editor.scene().cels.len(), 2);
         // Nothing changes while they are hidden, which is explained.
         open.hint = None;
         open.set_options([("core.sketches".to_string(), false)].into());
-        draw(&mut open, "core.sketch", "pencil", &path, false);
+        draw(&mut open, "core.sketch", "brush", &path, false);
         assert!(open.hint.as_ref().unwrap().0.contains("View menu") && art(&open).sketches.len() == 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -1,0 +1,16 @@
+[package]
+name = "studio-media"
+description = "Reads the pictures and videos of a project, and imports them."
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tga", "tiff", "webp"] }
+studio-compiler = { path = "../studio-compiler" }
+studio-model = { path = "../studio-model" }
+
+[dev-dependencies]
+png = "0.18.1"

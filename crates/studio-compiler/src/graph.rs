@@ -856,7 +856,10 @@ impl<'a> Walker<'a> {
                 }
                 next = (to, None);
                 if !self.passes(to, frame) {
-                    let chain = if through { self.chain(to, frame) } else { vec![to] };
+                    let mut chain = if through { self.chain(to, frame) } else { vec![to] };
+                    // It may only go as far as one of them.
+                    let end = chain.iter().position(|c| stop.until == Some(*c)).map_or(chain.len(), |i| i + 1);
+                    chain.truncate(end);
                     next = (chain.last().copied().unwrap_or(to), None);
                     nodes = chain.into_iter().filter_map(|id| Some((id, self.placed(id, frame)?))).collect();
                 }

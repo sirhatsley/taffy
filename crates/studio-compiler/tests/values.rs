@@ -684,3 +684,23 @@ fn steps_add_up_through_a_long_loop() {
     let route = t.c.route(t.e.scene(), &layer, 2999).unwrap();
     assert_eq!(t.c.to_picture(&route, [0.0; 2]).unwrap()[0], 14990.0);
 }
+
+#[test]
+fn a_peg_can_be_seen_between_effects_that_share_a_layer() {
+    let mut t = Test::new();
+    let layer = t.drawings("a", &[(0, &[("hand", [10.0, 0.0])])]);
+    let effects = t.run(|s| cmd::add_layer(s, &Id::root(), "effects"));
+    let slide = |by: f32| Node { params: vec![("x".into(), float(by))], ..Node::new("core.transform") };
+    t.run(|s| cmd::add_node(s, &effects, slide(100.0), 0, 5));
+    let first = t.e.scene().placed_on(&effects)[0].clone();
+    t.act(|s| Ok(cmd::connect(s, &layer, &first, "image")));
+    t.run(|s| cmd::add_node(s, &effects, slide(1000.0), 10, 5));
+    t.act(|s| cmd::set_always_active(s, &first, true));
+    let second = t.e.scene().placed_on(&effects)[1].clone();
+    let get = t.node("core.getPeg", &[("peg", cmd::peg_reference(&layer, "hand"))]);
+    assert_eq!(t.number(&get, "x", 12), 1110.0);
+    for (from, x) in [(&first, 110.0), (&second, 1110.0)] {
+        t.act(|s| cmd::connect_value(s, from, IMAGE, &get, "from"));
+        assert_eq!(t.number(&get, "x", 12), x);
+    }
+}

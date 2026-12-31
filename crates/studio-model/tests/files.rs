@@ -25,7 +25,7 @@ fn sample() -> (Scene, Id) {
     for (frame, x) in [(0, 0.1), (1, 1e-7), (2, 16777217.0)] {
         let point = StrokePoint { path: PathPoint { position: [x, -x], ..Default::default() }, width: 1.0 / 3.0 };
         let color = Color::Fixed { space: "linear-srgb".into(), rgba: [12.5, 0.0, 0.0, 1.0] };
-        let stroke = Stroke { id: Id::new("s"), color, points: vec![point; 2], pencil: None, extra: vec![] };
+        let stroke = Stroke { id: Id::new("s"), color, points: vec![point; 2], pencil: None, brush: vec![], extra: vec![] };
         let t = cmd::draw_stroke(e.scene(), &layer, frame, stroke, true).unwrap();
         e.apply(t).unwrap();
     }
@@ -128,9 +128,9 @@ fn newer_files_are_refused() {
     let (dir, (scene, _)) = (Folder::new(), sample());
     store::save_scene(&dir.0, &scene, None).unwrap();
     let path = scene_file(&dir.0, &scene);
-    let text = fs::read_to_string(&path).unwrap().replacen(r#""version": 7"#, r#""version": 8"#, 1);
+    let text = fs::read_to_string(&path).unwrap().replacen(r#""version": 8"#, r#""version": 9"#, 1);
     fs::write(&path, text).unwrap();
-    assert!(matches!(store::load_scene(&dir.0, &scene.info.id), Err(store::Error::TooNew(_, 8))));
+    assert!(matches!(store::load_scene(&dir.0, &scene.info.id), Err(store::Error::TooNew(_, 9))));
 }
 
 #[test]
@@ -266,6 +266,7 @@ fn wires_of_a_layer_go_to_everything_on_it() {
     let id = |s: &str| Id::parse(s).unwrap();
     let inputs = |to: &str| new.wires.values().filter(|w| w.to == id(to)).map(|w| w.from.clone()).collect::<std::collections::BTreeSet<_>>();
     assert_eq!((inputs("n-5"), inputs("n-6")), ([id("g-1"), id("g-2")].into(), [id("g-1"), id("g-2")].into()));
+    assert!(new.nodes[&id("n-1")].tagged && !new.nodes[&id("n-5")].tagged, "a drawing starts with its strokes");
     let copy = new.blocks[&id("b-3")].places.clone();
     assert!(copy != id("g-1") && new.drawing_of(&copy) == Some(&id("d-1")), "it has nodes of its own, and shares the drawings");
     assert_eq!(inputs("n-c"), [id("n-5"), id("n-6"), copy].into());

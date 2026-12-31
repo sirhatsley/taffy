@@ -91,7 +91,7 @@ fn sample(p: vec2f, ctx: Ctx) -> vec4f {
 }
 ```
 
-`params`, `input_image`, `Ctx`, `shapes_color` (which draws a list of strokes or fills), `number_at` and `point_at` (which read a list of numbers) and `random` are supplied by the compiler. In Rust, the node lists its parameters, works out their values for each frame, and states its role:
+`params`, `input_image`, `Ctx`, `shapes_color` (which draws a list of strokes or fills; `strokes_color` and `fills_color` draw only one kind, and make a much smaller shader), `number_at` and `point_at` (which read a list of numbers) and `random` are supplied by the compiler. In Rust, the node lists its parameters, works out their values for each frame, and states its role:
 
 | Role | Meaning |
 |---|---|
@@ -112,8 +112,9 @@ What the user sees over the picture is part of the node type, so plugins have th
 - **Tools** are listed in `tools()`, each with an icon made of lines, a letter, and settings of its own, such as a brush size. The program shows them, keeps their values, and passes on what the pen does, with its **pressure**. There are two ways to receive it:
   - `gesture(eval)` returns an object that gets every position from a press to a release, can show a preview, and makes one change at the end. Brushes and erasers work like this. The preview is asked for in every redraw, so a brush can go on while the pen is still. It can also change the node's settings, which is how the Displacement Brush shows its work.
   - `pointer(eval, pointer)` receives presses, drags, double presses, Enter and Esc one by one, and can change something each time.
+- **Presets** are ready-made settings for tools, from `presets()`, such as brushes. A tool with more settings than fit beside it lists them in `more`, under headings. The Brushes panel shows both, and gets its pictures from `sample(tool, values, ink, size)`. `Changes::settings` gives a tool new values, such as those picked up from a stroke. Settings in `keeps` belong to the hand, so presets leave them alone.
 - A tool with `draws` can start a new drawing on an empty or held frame. One with `stays` remains picked when another node of the same type is selected. With `returns`, as erasers have, its letter goes back to the tool before when it is already used. `first_tool` starts one by itself. `Eval::tool` tells `evaluate` as well, so the node can show the drawing without the effect.
-- **The [ and ] keys** go to `resize(tool, values, to)`, whatever tool is used. It returns new values for settings of the tools. By default, that is the `size` of the tool, or of the node's first tool with one. If it returns nothing, the Stroke node gets the key instead.
+- **The [ and ] keys** go to `resize(tool, values, to)`, whatever tool is used. It returns new values for settings of the tools. By default, that is the `size` of the tool, or of the node's first tool with one. If it returns nothing, the Brush node gets the key instead.
 - **Fields** are buttons, names and notes that aren't settings, such as "Generate lines" or the names of pegs.
 - **Lists** are settings with many numbers that a tool changes and that move together (`Setting::list`), such as the grid of the Displacement Brush. `Eval::list` returns the numbers on the current frame, and `Changes::list` changes them. One keyframe holds the whole list.
 - **Jobs** are for work that takes a while. A field or tool returns `Changes::job`, the program does it in the background, and `done(eval, result)` turns the result into changes. Finding mouths for a voice is the only one so far.
@@ -123,16 +124,16 @@ What the user sees over the picture is part of the node type, so plugins have th
 - **Starting values** can depend on the size of the page, such as a pivot in the middle, and on the frame.
 - **Headings:** `group()` is the heading in the lists of nodes to add. Any name works, so a plugin can make its own. `about()` says what the node does in a sentence, for the Node Library.
 
-- **Parts of a drawing:** a node with `in_drawing()` can be added to drawings, beside Stroke and Fill. It has the same cels, so the same timing.
+- **Parts of a drawing:** a node with `in_drawing()` has drawings, as Brush and Fill do. In the group of a drawing it has the same cels as the others, so the same timing. Anywhere else it uses the ones of the Brush that it gets its timing from. `Eval::art` finds the right art, also for a node that has its own.
 - **Strokes in another way:** a node with `shows_strokes()` takes over the strokes that are connected to it, as Draw On does. The node they come from then shows only a stroke that is still being drawn.
 - **Only for editing:** a node with `editor_only()` is left out unless the program calls `Compiler::set_editing`. Exports don't, so they can't include it by mistake.
 - **View options:** `view_options()` lists switches for the View menu, such as "Sketches". `Eval::shows` reads one. They belong to the user, not to the scene, and exports use the defaults.
 
-The brush, eraser, sketch, peg, fill and line tools are part of the stroke, sketch, Drawing Peg and fill nodes, in `crates/studio-compiler/src/drawing`. The program itself only knows how to move the view.
+The brush, eraser, sketch, peg, fill and line tools are part of the Brush, Sketch, Drawing Peg and Fill nodes, in `crates/studio-compiler/src/drawing`. Brush and Sketch share theirs (`tools!` and `On` in `stroke.rs`). The program itself only knows how to move the view.
 
 ### Values and pegs
 
-`inputs()` and `outputs()` list sockets for values, and `output(eval, name)` works one out. In `Eval`, `number`, `point`, `color` and `peg` return what is connected, or the node's own value. `number_on` and `peg_on` do so on any frame of the scene. Values are only worked out when something asks, and are kept until the scene changes. `pegs.rs`, `path.rs` and `values.rs` have examples. A node in a drawing can also give only values, as Drawing Peg does.
+`inputs()` and `outputs()` list sockets for values, and `output(eval, name)` works one out. In `Eval`, `number`, `point`, `color` and `peg` return what is connected, or the node's own value. `number_on` and `peg_on` do so on any frame of the scene. Values are only worked out when something asks, and are kept until the scene changes. `pegs.rs`, `path.rs` and `values.rs` have examples. A node in a drawing can also give only values, as Drawing Peg does. Its output has the type `Pegs`, which only a setting for a peg and a composite take. The compiler finds the place of the one that is chosen itself, so such a node has nothing to work out.
 
 ### Color pickers
 
@@ -163,7 +164,7 @@ A node asks for a file, one of a sequence, or a frame of a video with `Eval::pic
 
 ### Choosing drawings
 
-A value of the type `Timing` decides which cel of a drawing shows. The node saves a list called `timing`, and every part of the program reads that directly (`DATA_MODEL.md`), without asking the node. `lipsync.rs` is the example.
+A value of the type `Timing` decides which cel of a drawing shows. The node saves a list called `timing`, and every part of the program reads that directly (`DATA_MODEL.md`), without asking the node. `lipsync.rs` is the example. The Brush node only passes the timing on.
 
 **Authors don't handle depth.** Every node so far has a constant z, so the compiler takes care of it. Nodes whose z varies by position will get a second form of `sample` with the `limit` argument.
 
@@ -175,6 +176,7 @@ A stroke being drawn is compiled as its own small list of shapes in front of the
 
 ### What the compiler does with it
 
+- **Passes on `ctx`.** A node can change a copy of it for its input. Line boil adds to `ctx.grain`, which moves the texture of brushes in every stroke behind it.
 - **Renames** every module-level name to include the node's ID and version, because WGSL has no namespaces.
 - **Replaces `input_image`** with a direct call to the next node in the chain.
 - **Asks each node for its area**, so tiles can skip its layers. A node that doesn't say is drawn everywhere, which is correct but slower.
@@ -205,8 +207,8 @@ for (var i = tiles[t]; i < tiles[t + 1] && acc.a < 0.9999; i++) {
 | Layers | Program number, first slot, and for other frames in the onion skin their color and opacity, sorted front to back |
 | Slots | For each node in a layer, where its parameters start |
 | Parameters | All node parameters, packed together, with the lists of numbers they point to |
-| Shapes | Color, kind and first curve of each stroke or fill, and the width of a pencil stroke |
-| Curves | Quadratic Béziers for all visible shapes |
+| Shapes | Color, kind and first curve of each stroke or fill, how many curves it has, and the width of a pencil stroke |
+| Curves | Quadratic Béziers for all visible shapes, and after those of a stroke with a brush what the brush needs |
 | Tiles | For each tile, where its list of layers starts, then all the lists |
 | Grids | For each drawing, the curves near each cell |
 | Pictures | A texture with pieces of 256 x 256 pixels. Where each piece of a picture is comes after the other parameters |
@@ -229,13 +231,24 @@ Each drawing's strokes and fills have their own grid, in the drawing's own space
 
 The format is described in `grid.rs`.
 
+### Brushes
+
+A stroke with a `brush` is a kind of shape of its own. `ink.rs` turns the settings into rows beside its curves, whenever the drawing changes:
+
+- **A line** has the curves of the stroke. A flat nib is a round one in a space that is stretched, so the search for the nearest place stays the same. How far along the stroke a curve is, its opacity and the pressure come in a second row for each curve.
+- **Stamps** have one curve each, which is only a place and a size, so the grid finds them like any other. The second row turns a point into the stamp's own space. The outline of the stamp is there once for the whole stroke, and tested like a fill.
+
+Edges, bristles and grain are formulas in `studio_brush_color`. The same calculation is in `ink::color_at` for small pictures, and a test compares the two for every brush. Change both together.
+
+Graphics drivers copy such functions into every program that uses them, so their length counts many times when a shader is built. Noise, grain and bristles are therefore worked out in as few places as possible, and a node that has no strokes doesn't include them.
+
 ### Keeping drawings on the GPU
 
 Curves and grids don't belong to a frame. The compiler keeps one store of every drawing used lately, and data is only added at the end, so each drawing is uploaded once and then reused by every frame that shows it. When too much is unused, or the store passes 120 MB, it starts again as a new *generation*. A frame records its generation, and the renderer refuses a frame from an older one.
 
 ## 7. The reference shot, compiled
 
-Each drawing is a group of a stroke node, a fill node and others that draw nothing here, joined by a flattened composite (see `DESIGN.md`, section 7).
+Each drawing is a group of a Brush node, a Fill node and others that draw nothing here, joined by a flattened composite (see `DESIGN.md`, section 7).
 
 **Programs**
 

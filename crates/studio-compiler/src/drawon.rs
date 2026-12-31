@@ -123,7 +123,13 @@ fn cut(stroke: &Stroke, from: f32, to: f32, tip: f32, taper: f32) -> Option<Stro
         }
         start = end;
     }
-    (points.len() > 1).then(|| Stroke { points, ..stroke.clone() })
+    if points.len() < 2 {
+        return None;
+    }
+    // What a brush leaves along the line stays in its place while the line grows.
+    let gone = if from > 0.0 && !stroke.brush.is_empty() { cut(stroke, 0.0, from, 0.0, 0.0) } else { None };
+    let brush = gone.map_or_else(|| stroke.brush.clone(), |gone| crate::ink::after(stroke, &gone.points));
+    Some(Stroke { points, brush, ..stroke.clone() })
 }
 
 /// The part of all strokes between `start` and `end`, which go from 0 to 1.
@@ -186,11 +192,11 @@ impl NodeType for DrawOn {
         &[("shapes", GpuType::Shapes)]
     }
     fn evaluate(&self, eval: &Eval) -> Vec<GpuValue> {
-        // Without a wire there is nothing to show, since the Stroke node does.
+        // Without a wire there is nothing to show, since the Brush node does.
         let Some(Data::Shapes(strokes)) = eval.input(STROKES) else { return vec![GpuValue::Shapes(Arc::default())] };
         let part = |name, default| (eval.number(name, default) / 100.0).clamp(0.0, 1.0);
         let strokes = drawn(&strokes, part("start", 0.0), part("end", 100.0), eval.choice("order", &ORDER) == 1, eval.switch("reverse", false), eval.number("taper", 0.0).max(0.0));
-        vec![GpuValue::Shapes(Arc::new(ShapeSet::new(strokes.iter().filter_map(Shape::stroke).collect())))]
+        vec![GpuValue::Shapes(Arc::new(ShapeSet::new(strokes.iter().filter_map(Shape::line).collect())))]
     }
     fn area(&self, values: &[GpuValue], _input: Area) -> Area {
         match values {
@@ -205,7 +211,7 @@ impl NodeType for DrawOn {
         MapResult::Point(point)
     }
     fn kernel(&self) -> &str {
-        "fn sample(p: vec2f, ctx: Ctx) -> vec4f { return shapes_color(params.shapes, p); }"
+        "fn sample(p: vec2f, ctx: Ctx) -> vec4f { return strokes_color(params.shapes, p, ctx); }"
     }
 }
 
@@ -219,7 +225,7 @@ mod tests {
         let third = length / 3.0;
         let point = |x: f32, width| StrokePoint { path: PathPoint { position: [x, y], handle_in: [-third, 0.0], handle_out: [third, 0.0] }, width };
         let color = Color::Fixed { space: "linear-srgb".into(), rgba: [0.0, 0.0, 0.0, 1.0] };
-        Stroke { id: Id::new("s"), color, points: vec![point(0.0, 10.0), point(length, 20.0)], pencil: None, extra: vec![] }
+        Stroke { id: Id::new("s"), color, points: vec![point(0.0, 10.0), point(length, 20.0)], pencil: None, brush: vec![], extra: vec![] }
     }
     fn ends(strokes: &[Stroke]) -> Vec<[f32; 3]> {
         let round = |n: f32| (n * 10.0).round() / 10.0;

@@ -147,7 +147,7 @@ impl Open {
         if self.apply(change) {
             self.changed();
             let undrawn = scene.wires.values().any(|w| w.from == *effect.id && w.socket == studio_model::TIMING);
-            let next = if undrawn { "Go to a frame with a mouth and draw it" } else { "Connect Timing to a Stroke node to use them" };
+            let next = if undrawn { "Go to a frame with a mouth and draw it" } else { "Connect Timing to a Brush node to use them" };
             self.say(format!("Found {count} mouths. {next}"));
         }
     }

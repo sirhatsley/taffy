@@ -86,6 +86,8 @@ pub struct Item<'a> {
     /// Inputs for values. The ones of settings are last.
     pub inputs: Vec<Port>,
     pub outputs: Vec<Port>,
+    /// Whether it stays on the timeline while this group is closed there.
+    pub tagged: bool,
     /// The group that opens when looking inside.
     pub inside: Option<&'a Id>,
     pub at: [f32; 2],
@@ -168,7 +170,12 @@ pub fn label(registry: &Registry, node: &Node) -> String {
         return name.clone();
     }
     let plain = || node.kind.rsplit('.').next().unwrap_or(&node.kind).to_string();
-    registry.get(&node.kind, node.kind_version).map_or_else(plain, |t| t.label().to_string())
+    let name = registry.get(&node.kind, node.kind_version).map_or_else(plain, |t| t.label().to_string());
+    // The second one of a type in a drawing, and so on.
+    match node.number() {
+        Some(n) => format!("{name} {n}"),
+        None => name,
+    }
 }
 
 impl<'a> Level<'a> {
@@ -190,6 +197,7 @@ impl<'a> Level<'a> {
             links: vec![],
             inputs: vec![],
             outputs: vec![],
+            tagged: false,
             inside: None,
             at: [0.0; 2],
             home: [0.0; 2],
@@ -197,7 +205,7 @@ impl<'a> Level<'a> {
             collapsed: options.collapsed.contains(id),
         };
         // The parts of a drawing follow the block that shows it.
-        let inner = scene.layer_of(group).filter(|_| !has_rows);
+        let inner = scene.placed_with(group).and_then(|p| scene.layer_of(p)).filter(|_| !has_rows);
         let type_of = |node: &Node| registry.get(&node.kind, node.kind_version);
         level.items.push(Item { takes_input: true, ..blank(group, Kind::Output, "Output") });
         for id in cmd::members(scene, group) {
@@ -216,7 +224,10 @@ impl<'a> Level<'a> {
                 let kind = type_of(node);
                 let source = node.drawing.is_some() || kind.is_some_and(|t| t.role() == Role::Source);
                 let idle = has_rows && node.always_active == Some(false);
-                let note = if kind.is_none() { "Not installed" } else if idle { "Not on the timeline" } else { "" };
+                // It shows the drawings of the Brush that it gets this from.
+                let timed = || scene.wires.values().any(|w| w.to == *id && [studio_model::TIMING, cmd::STROKES].contains(&&*w.socket));
+                let lost = node.own.is_some() && node.drawing.is_none() && node.draws() && !timed();
+                let note = if kind.is_none() { "Not installed" } else if lost { "Not connected to a Brush" } else if idle { "Not on the timeline" } else { "" };
                 let now = if has_rows { scene.effect_at(id, frame) } else { inner.and_then(|layer| scene.effect_inside(layer, id, frame)) };
                 let settings = kind.map(|t: &dyn NodeType| Settings { id, node, list: t.settings(), now });
                 let look = match kind.map(|t| t.role()) {
@@ -229,8 +240,12 @@ impl<'a> Level<'a> {
             } else {
                 continue;
             };
-            level.items.push(Item { layer, active, ..item });
+            // A drawing gives its pegs to what is outside of it.
+            let gives = on.filter(|l| item.inside.is_some() && !cmd::pegs_on(scene, l).is_empty() && cmd::has_pegs(scene, id));
+            let outputs = gives.map(|_| Port { name: cmd::PEGS, label: "Pegs", kind: ValueType::Pegs, down: 0.0 }).into_iter().collect();
+            level.items.push(Item { layer, active, outputs, tagged: scene.is_tagged(id), ..item });
         }
+        let gathers = record.nodes.iter().any(|n| scene.nodes.get(n).is_some_and(|n| n.kind == cmd::DRAWING_PEG));
         for item in &mut level.items {
             let Some(kind) = item.settings.as_ref().and_then(|s| type_of(s.node)) else { continue };
             let port = |s: &studio_compiler::Socket| Port { name: s.name, label: s.label, kind: s.kind, down: 0.0 };
@@ -238,6 +253,11 @@ impl<'a> Level<'a> {
             let settings = kind.settings().iter().filter_map(|s| Some(Port { name: s.name, label: "", kind: s.input.kind()?, down: 0.0 }));
             item.inputs.extend(settings);
             item.outputs = kind.outputs().iter().map(port).collect();
+            // Only the composite of a drawing with pegs has something to do with them.
+            if item.kind == Kind::Composite && !gathers {
+                item.inputs.retain(|p| p.kind != ValueType::Pegs);
+                item.outputs.retain(|p| p.kind != ValueType::Pegs);
+            }
             if has_rows && matches!(item.kind, Kind::Effect | Kind::Source) {
                 item.always = cmd::always_active(scene, item.id);
             }
@@ -300,7 +320,9 @@ impl<'a> Level<'a> {
                     }))
                 };
                 let (a, b) = (place(from, source), place(to, target));
-                let whole = local.contains_key(from) && local.contains_key(to);
+                // Pegs have a place of their own on the outside of a drawing.
+                let pegs = value.is_some_and(|(_, w)| w.output == cmd::PEGS) && source.is_some();
+                let whole = (local.contains_key(from) || pegs) && local.contains_key(to);
                 links.push(Link { from: a, to: b, wire, automatic, crossing: !whole, through: false, value: value.map(|(_, w)| (&*w.output, &*w.socket)) });
             }
         }
@@ -553,7 +575,7 @@ impl<'a> Level<'a> {
     /// What a link carries.
     pub fn carries(&self, link: &Link) -> ValueType {
         let Some((output, _)) = link.value else { return ValueType::Image };
-        self.items[link.from].outputs.iter().find(|p| p.name == output).map_or(ValueType::Image, |p| p.kind)
+        self.items[link.from].outputs.iter().find(|p| p.name == output).map_or(if output == cmd::PEGS { ValueType::Pegs } else { ValueType::Image }, |p| p.kind)
     }
     /// The settings start below the sockets.
     pub fn settings_top(&self, item: usize) -> f32 {
@@ -635,7 +657,7 @@ mod tests {
 
         let drawing = inside(e.scene(), &a, 30).unwrap().clone();
         assert_eq!(cmd::parent(e.scene(), &drawing), Some(body.clone()));
-        assert_eq!(look(e.scene(), &drawing).0, ["Output: Composite", "Composite: Stroke, Sketch, Fill"]);
+        assert_eq!(look(e.scene(), &drawing).0, ["Output: Composite", "Composite: Brush, Sketch, Fill"]);
         assert_eq!(inside(e.scene(), &body, 0), Some(&body));
 
         // Once something is placed, new things get a free place near it.

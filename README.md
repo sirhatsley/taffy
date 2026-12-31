@@ -12,7 +12,9 @@ Taffy is a free, open-source 2D animation program for people who like to play. D
 
 ## What it does
 
-- **Drawing** with pen pressure, an eraser, onion skin, sketch layers, and fills that close small gaps
+- **Drawing** with pen pressure, a stabilizer, onion skin, sketch layers, and fills that close small gaps
+- **A library of vector brushes:** inks, pencils, charcoal, paint, calligraphy, sprays and stamps that stay sharp at any size, with settings to make your own
+- **Changing strokes** that are there: push, smooth or thicken them, give them another brush, or erase up to a crossing
 - **Bending drawings** with curves, a mesh, or brushes that push the picture around
 - **A timeline** with keyframes, looping blocks, and drawing on twos or threes, and an X-sheet
 - **A function editor** with curves and formulas
@@ -21,6 +23,8 @@ Taffy is a free, open-source 2D animation program for people who like to play. D
 - **Pictures and videos** beside your drawings, one by one, as sequences or as files that ffmpeg can read
 - **Sound**, with lip-sync through [Rhubarb](https://github.com/DanielSWolf/rhubarb-lip-sync) (a separate download)
 - **Rendering** to MP4 (needs [ffmpeg](https://ffmpeg.org), as videos do), AVI or PNG pictures
+
+![Eight brushes on a drawing, and the library they come from. All of them are vectors](docs/brushes.png)
 
 ![Bending the scarf with a curve. It is one drawing, moved by four keyframes that repeat](docs/bending.png)
 

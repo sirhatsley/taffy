@@ -16,7 +16,7 @@ use std::{fmt, fs, io};
 /// 6, wires go from node to node instead of from layer to layer. See [`upgrade`](crate::commands::upgrade).
 /// Format 4 added pegs, color pickers, and wires for values. Format 7 added
 /// keyframes with handles or a formula, and an order for a composite's inputs.
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 
 #[derive(Debug)]
 pub enum Error {

@@ -34,7 +34,7 @@ An animator is in-betweening a character and doesn't want to redraw the torso on
 | Deformers | Chainable nodes placed after the drawing |
 | Composite default | Pass-through |
 | Depth | Every sample returns an integer z value, which may vary by position |
-| Drawing | A group of stroke, sketch, fill and Drawing Peg nodes, acting as one layer. Several layers means several drawings and a composite |
+| Drawing | A group of Brush, Sketch, Fill and Drawing Peg nodes, acting as one layer. Several layers means several drawings and a composite |
 | Fills | Stored as Bézier shapes, optionally with masks. Never carried over between frames |
 | Project files | A folder of JSON files, with one folder per scene |
 | Timeline | Rows are layers, which may hold different nodes over time |
@@ -73,6 +73,7 @@ See `COMPILER.md` for the full design.
 - Each sample casts a ray and counts curve crossings to decide inside or outside.
 - Each drawing has a grid that lists the curves near each cell, so a sample tests only a few.
 - A stroke is the area covered by a round brush that changes size along its centerline. Samples are tested against that directly, so no outline is needed.
+- A stroke can have a brush: a flat nib or stamps, with edges, bristles and grain. These are curves and formulas too, never pictures, and are kept as settings beside the curve.
 - The Slug algorithm is useful prior art. Its patent has been dedicated to the public domain.
 
 ### 4.5 Depth and compositing
@@ -177,7 +178,7 @@ Node
 
 - `ctx` carries time and pixel footprint. Time allows time offsets, onion skins and motion blur.
 - Overlay items are in the node's output space. While a deformer's rest curve is being drawn or adjusted, the deformer does nothing, so both spaces are the same.
-- Sockets carry typed values. Besides images, a node can pass **shapes** (vector curves), pegs and numbers. All of these except images are computed in the CPU phase, so the fill tools can read a stroke node's curves.
+- Sockets carry typed values. Besides images, a node can pass **shapes** (vector curves), pegs and numbers. All of these except images are computed in the CPU phase, so a node can work with the curves of a Brush node.
 - Pegs are named points on a drawing, mapped by each node between it and where they are used.
 - A node can take a second image called `matte`, such as the shape that a cutter cuts with. What is connected there leaves the picture unless it also goes somewhere else.
 - An input takes one wire, whatever its type. Only a composite's image input takes several, except that nodes on one timeline layer can share any input, since they take turns.
@@ -187,7 +188,7 @@ Node
 Built on 2026-12-29.
 
 - **Every setting with a type is also an input** of the same name. With nothing connected, it uses the value typed on the node, or its keyframes. With a wire, it uses that, and the node hides the field, as in Blender. Switches and choices can't be connected.
-- **Types:** image, number, point, color, peg, shapes (strokes) and timing (which drawing shows). Each has its own socket color, and only matching types connect. The one exception: a peg can be used as a point, and a point as a peg without angle or size.
+- **Types:** image, number, point, color, peg, pegs (all of a drawing), shapes (strokes) and timing (which drawing shows). Each has its own socket color, and only matching types connect. The exceptions: a peg can be used as a point, and a point as a peg without angle or size. An input for a peg takes the pegs of a drawing as well, and has a list to choose one.
 - **Several outputs:** a node lists named outputs next to its image. Wires name the output they come from.
 - **Two kinds of wires:** the picture goes from `image` to `image`. Any other wire hands on a value and leaves the picture alone, so an arm can give its place to a sword and still be drawn itself.
 - **CPU only:** these values are worked out once per frame, before drawing (section 4). Pixels can't drive them.
@@ -205,7 +206,7 @@ Built on 2026-12-29.
 ## 7. Drawings and deformation
 
 - **Cels:** a drawing holds many pictures, called cels. Each timeline block lists which cel shows on which frame. See `TIMELINE.md`.
-- **Stroke and fill:** a typical drawing is a group of two nodes that both hold vector shapes. Both follow the block's cel list, so stroke and fill cels always have the same names. See "Filling" below.
+- **Stroke and fill:** a typical drawing is a group with nodes that hold vector shapes. It is a group like any other, and the nodes also work without one. Both follow the block's cel list, so stroke and fill cels always have the same names. See "Filling" below.
 - **One layer per drawing:** the stroke and fill are combined by a *flattened* composite, so a drawing has one z. This is a default of the group, not a limit of the contract.
 - **Folds:** where a deformer folds one drawing over itself, the front part of the fold covers the back. If its input has several layers, the higher z wins instead. Flatten the composite before the deformer to make the fold decide. Drawings are flattened by default for this reason: otherwise the back part's outline would show through the front part's fill.
 - **Rest poses:** each deformer block on the timeline has one rest pose. After a redraw, the animator starts a new block with a new deformer node.

@@ -126,10 +126,13 @@ impl Builder {
         Ok(())
     }
 
-    /// Gives something the same wires for the picture as something else.
+    /// Gives something the same wires for the picture as something else. Another Brush
+    /// also gives its timing to the same nodes.
     pub(super) fn wire_like(&mut self, id: &Id, like: &Id) {
         let node = self.scene.nodes.contains_key(like) && self.scene.nodes.contains_key(id);
-        let all: Vec<Wire> = self.scene.wires.values().filter(|w| w.from == *like && w.is_picture() || node && w.to == *like && w.is_image()).map(|w| Wire::clone(w)).collect();
+        let draws = node && self.scene.nodes[like].draws();
+        let hands = |w: &Wire| w.from == *like && (w.is_picture() || draws && w.output != super::PEGS) || draws && w.to == *like && w.socket == crate::TIMING;
+        let all: Vec<Wire> = self.scene.wires.values().filter(|w| hands(w) || node && w.to == *like && w.is_image()).map(|w| Wire::clone(w)).collect();
         for w in all {
             let new = if w.from == *like { Wire { from: id.clone(), ..w } } else { Wire { to: id.clone(), ..w } };
             self.push(Edit::Wire(Id::new("w"), Some(Arc::new(new))));

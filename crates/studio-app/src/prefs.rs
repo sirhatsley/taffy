@@ -1,6 +1,7 @@
 //! Settings of the program itself, kept between sessions.
 
 use crate::brand::NAME;
+use crate::brushes::{Kept, Own};
 use crate::onion;
 use crate::timeline::Shows;
 use crate::workspace::{Panel, Workspaces};
@@ -29,13 +30,15 @@ pub struct Prefs {
     pub onion: onion::Settings,
     /// Types of nodes that come first in the Node Library.
     pub favorites: BTreeSet<String>,
+    /// The user's own brushes, and the ones that come first.
+    pub brushes: Kept,
     /// What the user shows and hides, by the names of nodes' view options.
     pub options: BTreeMap<String, bool>,
 }
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { workspaces: Workspaces::default(), organize: false, hide_inactive: false, scrub: true, info: true, recent: vec![], rhubarb: None, timeline: Shows::default(), onion: onion::Settings::default(), favorites: BTreeSet::new(), options: BTreeMap::new() }
+        Prefs { workspaces: Workspaces::default(), organize: false, hide_inactive: false, scrub: true, info: true, recent: vec![], rhubarb: None, timeline: Shows::default(), onion: onion::Settings::default(), favorites: BTreeSet::new(), brushes: Kept::default(), options: BTreeMap::new() }
     }
 }
 
@@ -90,6 +93,11 @@ impl Prefs {
             timeline: f.read_or("timeline", old.timeline, read_shows)?,
             onion: f.read_or("onionSkin", old.onion, read_onion)?,
             favorites: f.read_or("favoriteNodes", BTreeSet::new(), |v| Ok(json::list(&v, |p| p.as_str().map(String::from))?.into_iter().collect()))?,
+            brushes: Kept {
+                // One that can't be read shouldn't lose the others.
+                own: f.read_or("brushes", vec![], |v| Ok(json::list(&v, |b| Ok(Own::read(b.clone()).ok()))?.into_iter().flatten().collect()))?,
+                favorites: f.read_or("favoriteBrushes", BTreeSet::new(), |v| Ok(json::list(&v, |p| p.as_str().map(String::from))?.into_iter().collect()))?,
+            },
             options: f.read_or("show", old.options, |v| Fields::new(v)?.rest().into_iter().map(|(name, on)| Ok((name, on.as_bool()?))).collect())?,
         })
     }
@@ -112,6 +120,8 @@ impl Prefs {
         onion.push(("after".into(), numbers(&o.after.map(i32::from))));
         all.push(("onionSkin".into(), Value::Object(onion)));
         all.push(("favoriteNodes".into(), Value::Array(self.favorites.iter().map(Value::text).collect())));
+        all.push(("brushes".into(), Value::Array(self.brushes.own.iter().map(Own::write).collect())));
+        all.push(("favoriteBrushes".into(), Value::Array(self.brushes.favorites.iter().map(Value::text).collect())));
         all.push(("show".into(), Value::Object(self.options.iter().map(|(name, on)| (name.clone(), Value::Bool(*on))).collect())));
         json::write(&Value::Object(all))
     }
@@ -159,13 +169,15 @@ mod tests {
     fn settings_survive_and_missing_ones_are_the_default() {
         let onion = onion::Settings { on: true, only_layer: true, relative: vec![-5, 2], opacity: 30.0, before: [1, 2, 3], after: [4, 5, 255] };
         let timeline = Shows { rates: true, markers: false, layer_onion: false, keys: false };
+        let own = Own { kind: "core.stroke".into(), tool: "brush".into(), name: "Mine".into(), values: vec![("size".into(), Value::float(3.0))] };
+        let brushes = Kept { own: vec![own], favorites: ["Charcoal".to_string()].into() };
         let options = [("acme.guides".to_string(), false)].into();
         let mut workspaces = Workspaces::default();
         workspaces.layout().close(&[Panel::Graph]);
         assert_eq!(Prefs::read("{ \"showGraph\": false }").unwrap().workspaces, workspaces);
         assert_eq!(Prefs::read("{ \"workspaces\": 3 }"), Ok(Prefs::default()));
         workspaces.add("Mine");
-        let prefs = Prefs { workspaces, organize: true, hide_inactive: true, scrub: false, info: false, recent: vec!["/a/b".into()], rhubarb: Some("/r/rhubarb".into()), timeline, onion, favorites: ["core.blur".to_string()].into(), options };
+        let prefs = Prefs { workspaces, organize: true, hide_inactive: true, scrub: false, info: false, recent: vec!["/a/b".into()], rhubarb: Some("/r/rhubarb".into()), timeline, onion, favorites: ["core.blur".to_string()].into(), brushes, options };
         assert_eq!(Prefs::read(&prefs.write()), Ok(prefs));
         assert_eq!(Prefs::read("{ \"organizeGraph\": true }"), Ok(Prefs { organize: true, ..Prefs::default() }));
         assert!(Prefs::read("nonsense").is_err());

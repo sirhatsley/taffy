@@ -32,6 +32,14 @@ pub struct Node {
     pub kind: String,
     pub kind_version: u32,
     pub drawing: Option<Id>,
+    /// Which part of the art of each drawing is the node's own, so that a drawing
+    /// can have several nodes of a type. Without this, it is the art itself. See
+    /// [`Art::own`]. A node with this but without a drawing uses the drawings of
+    /// the Brush node that it gets its timing from.
+    pub own: Option<String>,
+    /// Whether it stays on the timeline while its group is closed there. See
+    /// [`Scene::main_node`](crate::Scene::main_node).
+    pub tagged: bool,
     pub params: Object,
     /// The settings that are animated, with their keys in frame order. These
     /// replace the values in `params`.
@@ -46,11 +54,28 @@ pub struct Node {
 
 impl Node {
     pub fn new(kind: &str) -> Node {
-        Node { name: None, kind: kind.into(), kind_version: 1, drawing: None, params: vec![], keys: BTreeMap::new(), position: None, always_active: None, extra: vec![] }
+        Node { name: None, kind: kind.into(), kind_version: 1, drawing: None, own: None, tagged: false, params: vec![], keys: BTreeMap::new(), position: None, always_active: None, extra: vec![] }
     }
 }
 
 impl Node {
+    /// Whether it shows something that was drawn.
+    pub fn draws(&self) -> bool {
+        self.drawing.is_some() || self.own.is_some()
+    }
+
+    /// Which one of its type in a drawing it is, if that is not the first.
+    pub fn number(&self) -> Option<u32> {
+        let kind = self.kind.rsplit('.').next().unwrap_or(&self.kind);
+        self.own.as_ref()?.strip_prefix(kind)?.parse().ok()
+    }
+
+    /// What tells it from the other nodes of its drawing: its type, and which art
+    /// it has if that isn't the usual one.
+    pub fn part(&self) -> String {
+        self.own.as_ref().map_or(self.kind.clone(), |own| format!("{}#{own}", self.kind))
+    }
+
     /// The value of an animated setting. See [`value_at`](crate::value_at).
     pub fn animated(&self, setting: &str, when: keys::When) -> Option<f32> {
         keys::value_at(self.keys.get(setting)?, when)
@@ -89,6 +114,11 @@ pub fn timing(entry: &Value) -> Option<(i32, &str)> {
     }
 }
 
+/// The type and the own art of a node, from what [`Node::part`] gives.
+pub fn split_part(part: &str) -> (&str, Option<&str>) {
+    part.split_once('#').map_or((part, None), |(kind, own)| (kind, Some(own)))
+}
+
 impl Record for Node {
     fn read(value: Value) -> Result<Self> {
         let mut f = Fields::new(value)?;
@@ -97,6 +127,8 @@ impl Record for Node {
             kind: f.string("type")?,
             kind_version: f.read("typeVersion", |v| v.as_int())?,
             drawing: f.read_or("drawing", None, |v| v.as_id().map(Some))?,
+            own: f.read_or("own", None, |v| Ok(Some(v.as_str()?.to_string())))?,
+            tagged: f.read_or("tagged", false, |v| v.as_bool())?,
             params: f.read_or("params", vec![], Value::into_object)?,
             keys: f.read_or("keyframes", BTreeMap::new(), |v| {
                 v.into_object()?.into_iter().map(|(name, keys)| Ok((name, keys::read(keys)?))).collect()
@@ -115,6 +147,8 @@ impl Record for Node {
         if let Some(d) = &self.drawing {
             known.push(("drawing", Value::id(d)));
         }
+        known.extend(self.own.as_ref().map(|o| ("own", Value::text(o))));
+        known.extend(self.tagged.then_some(("tagged", Value::Bool(true))));
         known.push(("params", Value::Object(self.params.clone())));
         if !self.keys.is_empty() {
             let keys = self.keys.iter().map(|(name, keys)| (name.clone(), keys::write(keys)));
@@ -203,12 +237,14 @@ pub struct Group {
     pub position: Option<[f32; 2]>,
     /// Where the group's output is, when looking inside it.
     pub output_position: Option<[f32; 2]>,
+    /// The same as for a node.
+    pub tagged: bool,
     pub extra: Object,
 }
 
 impl Group {
     pub fn new(name: &str) -> Group {
-        Group { name: name.into(), rows: vec![], nodes: vec![], z: 0, position: None, output_position: None, extra: vec![] }
+        Group { name: name.into(), rows: vec![], nodes: vec![], z: 0, position: None, output_position: None, tagged: false, extra: vec![] }
     }
 }
 
@@ -222,6 +258,7 @@ impl Record for Group {
             z: f.read_or("z", 0, |v| v.as_int())?,
             position: read_position(&mut f, "position")?,
             output_position: read_position(&mut f, "outputPosition")?,
+            tagged: f.read_or("tagged", false, |v| v.as_bool())?,
             extra: f.rest(),
         })
     }
@@ -236,6 +273,7 @@ impl Record for Group {
         }
         known.extend(self.position.map(|p| ("position", write_numbers(&p))));
         known.extend(self.output_position.map(|p| ("outputPosition", write_numbers(&p))));
+        known.extend(self.tagged.then_some(("tagged", Value::Bool(true))));
         object(known, &self.extra)
     }
 }
@@ -252,7 +290,10 @@ pub struct Layer {
     /// The preset that new drawings on this layer are made from, if it isn't
     /// the usual one.
     pub preset: Option<Id>,
-    /// Types of nodes that new drawings get besides those, such as a sketch.
+    /// The type of the node that each new drawing is, if that isn't a group of them.
+    pub node: Option<String>,
+    /// Nodes that new drawings get besides those, such as a sketch. See
+    /// [`Node::part`].
     pub parts: Vec<String>,
     /// Types of nodes that new drawings leave out, although their preset has them.
     pub without: Vec<String>,
@@ -265,7 +306,7 @@ pub struct Layer {
 
 impl Layer {
     pub fn new(name: &str) -> Layer {
-        Layer { name: name.into(), blocks: vec![], z: 0, position: None, preset: None, parts: vec![], without: vec![], onion_skin: true, sounds: vec![], extra: vec![] }
+        Layer { name: name.into(), blocks: vec![], z: 0, position: None, preset: None, node: None, parts: vec![], without: vec![], onion_skin: true, sounds: vec![], extra: vec![] }
     }
 }
 
@@ -278,6 +319,7 @@ impl Record for Layer {
             z: f.read_or("z", 0, |v| v.as_int())?,
             position: read_position(&mut f, "position")?,
             preset: f.read_or("preset", None, |v| v.as_id().map(Some))?,
+            node: f.read_or("node", None, |v| Ok(Some(v.as_str()?.to_string())))?,
             parts: f.read_or("parts", vec![], |v| json::list(&v, |p| p.as_str().map(String::from)))?,
             without: f.read_or("without", vec![], |v| json::list(&v, |p| p.as_str().map(String::from)))?,
             onion_skin: f.read_or("onionSkin", true, |v| v.as_bool())?,
@@ -288,6 +330,7 @@ impl Record for Layer {
     fn write(&self) -> Value {
         let mut known = vec![("name", Value::text(&self.name)), ("blocks", write_ids(&self.blocks))];
         known.extend(self.preset.as_ref().map(|p| ("preset", Value::id(p))));
+        known.extend(self.node.as_ref().map(|n| ("node", Value::text(n))));
         if !self.parts.is_empty() {
             known.push(("parts", Value::Array(self.parts.iter().map(Value::text).collect())));
         }
@@ -456,7 +499,7 @@ impl Record for Block {
     }
 }
 
-/// The set of cels shared by a stroke node and a fill node.
+/// The set of cels shared by the Brush node, the Fill node and the other parts.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Drawing {
     pub cels: Vec<Id>,
@@ -511,6 +554,8 @@ pub struct Art {
     pub sketches: Vec<Stroke>,
     /// The file with a picture that belongs to the drawing. See [`files`](crate::files).
     pub picture: Option<String>,
+    /// The art of the nodes that have their own, by the name of it.
+    pub more: BTreeMap<String, Art>,
     pub extra: Object,
 }
 
@@ -534,6 +579,26 @@ impl Record for Peg {
 }
 
 impl Art {
+    /// The art of a node, given its [`Node::own`]. It is empty until something is
+    /// drawn with that node.
+    pub fn own(&self, own: Option<&str>) -> &Art {
+        static NOTHING: std::sync::LazyLock<Art> = std::sync::LazyLock::new(Art::default);
+        own.map_or(self, |own| self.more.get(own).unwrap_or(&NOTHING))
+    }
+
+    /// Replaces the art of a node, and leaves that of the others.
+    pub fn set_own(&mut self, own: Option<&str>, art: Art) {
+        match own {
+            Some(own) => drop(self.more.insert(own.into(), Art { more: BTreeMap::new(), ..art })),
+            None => *self = Art { more: std::mem::take(&mut self.more), ..art },
+        }
+    }
+
+    /// The art of every node.
+    pub fn all(&self) -> impl Iterator<Item = &Art> {
+        std::iter::once(self).chain(self.more.values())
+    }
+
     /// Replaces the generated boundary lines with ones along the middle of the
     /// strokes. Lines drawn by hand are kept.
     pub fn generate_lines(&mut self) {
@@ -545,6 +610,7 @@ impl Art {
         self.lines.retain(|l| !l.is_generated());
         let lines = strokes.iter().map(|s| Stroke {
             id: Id::new("s"),
+            brush: vec![],
             extra: vec![(GENERATED.into(), Value::Bool(true))],
             ..s.clone()
         });
@@ -582,6 +648,7 @@ impl Record for Art {
             sketches: f.read_or("sketches", vec![], strokes)?,
             pegs: f.read_or("pegs", vec![], |v| json::list_owned(v, Peg::read))?,
             picture: f.read_or("picture", None, |v| Ok(Some(v.as_str()?.to_string())))?,
+            more: f.read_or("more", BTreeMap::new(), |v| v.into_object()?.into_iter().map(|(own, v)| Ok((own, Art::read(v)?))).collect())?,
             extra: f.rest(),
         })
     }
@@ -599,6 +666,9 @@ impl Record for Art {
             known.push(("sketches", strokes(&self.sketches)));
         }
         known.extend(self.picture.as_ref().map(|p| ("picture", Value::text(p))));
+        if !self.more.is_empty() {
+            known.push(("more", Value::Object(self.more.iter().map(|(own, art)| (own.clone(), art.write())).collect())));
+        }
         object(known, &self.extra)
     }
 }
@@ -689,6 +759,9 @@ pub struct Stroke {
     /// The width of a pencil stroke, which is the same everywhere. The points of
     /// such a stroke have an opacity from 0 to 1 instead of a width.
     pub pencil: Option<f32>,
+    /// How the brush that drew it looks, as the settings of that brush. Empty for
+    /// a plain round line. What the settings mean is up to whoever draws them.
+    pub brush: Object,
     pub extra: Object,
 }
 
@@ -713,6 +786,7 @@ impl Record for Stroke {
                 })
             })?,
             pencil: f.read_or("pencil", None, |v| v.as_float().map(Some))?,
+            brush: f.read_or("brush", vec![], Value::into_object)?,
             extra: f.rest(),
         })
     }
@@ -720,6 +794,9 @@ impl Record for Stroke {
         let points = self.points.iter().map(|p| write_numbers(&[&p.path.numbers()[..], &[p.width]].concat()));
         let mut known = vec![("id", Value::id(&self.id)), ("color", self.color.write())];
         known.extend(self.pencil.map(|w| ("pencil", Value::float(w))));
+        if !self.brush.is_empty() {
+            known.push(("brush", Value::Object(self.brush.clone())));
+        }
         known.push(("points", Value::Array(points.collect())));
         object(known, &self.extra)
     }

@@ -95,7 +95,7 @@ impl Open {
 
     fn select_target(&mut self, target: Target) {
         let scene = self.editor.scene();
-        let part = scene.nodes.get(&target.id).filter(|n| n.drawing.is_some()).map(|n| n.kind.clone());
+        let part = scene.nodes.get(&target.id).filter(|n| n.drawing.is_some()).map(|n| n.part());
         let layer = target.layer.clone().or_else(|| Some(scene.layer_of(&cmd::parent(scene, &target.id)?)?.clone()));
         match (part, layer) {
             (Some(kind), Some(layer)) => self.pick(Pick::Part(layer, kind)),
@@ -365,7 +365,7 @@ impl Open {
         ui.painter().rect_filled(picture.shrink(3.0), 4.0, Color32::from_gray(236));
         let swatches = self.compiler.swatches(&self.project.color_models);
         // One that is still being read shows once it is there.
-        let file = cel.art.as_ref().and_then(|a| a.picture.as_deref());
+        let file = cel.art.as_ref().and_then(|a| a.all().find_map(|a| a.picture.as_deref()));
         let image = file.and_then(|file| match self.library.picture(&Want::File(file)) {
             Found::Ready(image) => Some(image),
             Found::Waiting(image) => image,

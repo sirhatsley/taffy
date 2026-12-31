@@ -187,7 +187,7 @@ fn draw_on_takes_the_strokes_over_from_the_stroke_node() {
     let layer = t.drawing.clone();
     let point = |x: f32| StrokePoint { path: PathPoint { position: [x, 30.0], ..Default::default() }, width: 10.0 };
     let color = Color::Fixed { space: "linear-srgb".into(), rgba: [1.0, 0.0, 0.0, 1.0] };
-    let stroke = Stroke { id: Id::new("s"), color, points: vec![point(20.0), point(180.0)], pencil: None, extra: vec![] };
+    let stroke = Stroke { id: Id::new("s"), color, points: vec![point(20.0), point(180.0)], pencil: None, brush: vec![], extra: vec![] };
     t.act(|s| cmd::draw_stroke(s, &layer, 0, stroke, false));
     let row = |t: &Test, r: &mut Renderer, frame: i32| {
         let image = t.draw(r, frame).0;
@@ -204,7 +204,7 @@ fn draw_on_takes_the_strokes_over_from_the_stroke_node() {
         t.act(|s| cmd::set_ease(s, &[(node.clone(), frame)], None, Ease::Sharp));
     }
     assert_eq!([0, 5, 10, 20].map(|f| row(&t, &mut r, f)), [[0.0; 4], [1.0, 0.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0], [1.0; 4]]);
-    // Without it, the Stroke node shows everything again.
+    // Without it, the Brush node shows everything again.
     t.act(|s| cmd::remove_items(s, &[node], false));
     assert_eq!(row(&t, &mut r, 0), [1.0; 4]);
 }

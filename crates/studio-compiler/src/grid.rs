@@ -256,7 +256,7 @@ mod tests {
                     let pencil = (r.next(0.0, 1.0) < 0.3).then(|| r.next(0.0, 9.0));
                     let most = if pencil.is_some() { 1.0 } else { 9.0 };
                     let points = (0..r.next(1.0, 9.0) as u32).map(|_| StrokePoint { path: r.path(straight), width: r.next(0.0, most) });
-                    shapes.extend(Shape::stroke(&Stroke { id: Id::new("s"), color: COLOR, points: points.collect(), pencil, extra: vec![] }));
+                    shapes.extend(Shape::stroke(&Stroke { id: Id::new("s"), color: COLOR, points: points.collect(), pencil, brush: vec![], extra: vec![] }));
                 }
             }
             let set = ShapeSet::new(shapes);
@@ -305,7 +305,7 @@ mod tests {
         let mut r = Random(1);
         let mut wide = |width: f32| {
             let point = |r: &mut Random| StrokePoint { path: r.path(false), width };
-            let strokes = (0..200).map(|_| Stroke { id: Id::new("s"), color: COLOR, points: vec![point(&mut r), point(&mut r)], pencil: None, extra: vec![] });
+            let strokes = (0..200).map(|_| Stroke { id: Id::new("s"), color: COLOR, points: vec![point(&mut r), point(&mut r)], pencil: None, brush: vec![], extra: vec![] });
             ShapeSet::new(strokes.filter_map(|s| Shape::stroke(&s)).collect())
         };
         for set in [wide(1.0), wide(300.0)] {
@@ -315,7 +315,7 @@ mod tests {
         // A flat line and a dot have no height.
         for x in [0.0, 1e6] {
             let point = |x| StrokePoint { path: PathPoint { position: [x, 5.0], ..Default::default() }, width: 0.0 };
-            let line = Stroke { id: Id::new("s"), color: COLOR, points: vec![point(0.0), point(x)], pencil: None, extra: vec![] };
+            let line = Stroke { id: Id::new("s"), color: COLOR, points: vec![point(0.0), point(x)], pencil: None, brush: vec![], extra: vec![] };
             let set = ShapeSet::new(Shape::stroke(&line).into_iter().collect());
             assert_eq!(look_up(set.grid(), [x / 2.0, 5.0]).len(), 1);
         }

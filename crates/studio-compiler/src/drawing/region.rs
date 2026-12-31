@@ -539,7 +539,7 @@ mod tests {
 
     fn stroke(points: &[[f32; 2]], width: f32) -> Stroke {
         let point = |p: &[f32; 2]| StrokePoint { path: PathPoint { position: *p, ..Default::default() }, width };
-        Stroke { id: Id::new("s"), color: COLOR, points: points.iter().map(point).collect(), pencil: None, extra: vec![] }
+        Stroke { id: Id::new("s"), color: COLOR, points: points.iter().map(point).collect(), pencil: None, brush: vec![], extra: vec![] }
     }
     /// A circle from four curves, from one angle to another in quarter turns.
     fn circle(center: [f32; 2], radius: f32, from: f32, to: f32) -> Stroke {

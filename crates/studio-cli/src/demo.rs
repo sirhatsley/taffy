@@ -88,7 +88,7 @@ pub fn write(dir: &Path) -> Result<()> {
             .enumerate()
             .map(|(i, p)| StrokePoint { path: *p, width: if i % 2 == 0 { 4.0 } else { 9.0 } })
             .collect();
-        let stroke = Stroke { id: Id::new("s"), color: line.clone(), points, pencil: None, extra: vec![] };
+        let stroke = Stroke { id: Id::new("s"), color: line.clone(), points, pencil: None, brush: vec![], extra: vec![] };
         act(&mut e, |s| cmd::draw_stroke(s, &torso, 0, stroke, false))?;
     }
     let mut node = Node::new("core.transform");
@@ -142,5 +142,5 @@ fn stroke(points: &[[f32; 2]], widths: &[f32], color: Color) -> Stroke {
         let handle = [0, 1].map(|k| (after[k] - before[k]) / if i == 0 || i == last { 3.0 } else { 6.0 });
         StrokePoint { path: smooth(points[i], handle), width: widths[i] }
     };
-    Stroke { id: Id::new("s"), color, points: (0..=last).map(point).collect(), pencil: None, extra: vec![] }
+    Stroke { id: Id::new("s"), color, points: (0..=last).map(point).collect(), pencil: None, brush: vec![], extra: vec![] }
 }

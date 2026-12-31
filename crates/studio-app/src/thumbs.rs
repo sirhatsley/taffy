@@ -54,7 +54,7 @@ impl Thumbs {
         let page = page.map(|n| n.max(1) as f32);
         let mut cels = cels.peekable();
         // Pictures from files can be anywhere.
-        let files = |cel: &&Arc<Cel>| cel.art.as_ref().is_some_and(|a| a.picture.is_some());
+        let files = |cel: &&Arc<Cel>| cel.art.as_ref().is_some_and(|a| a.all().any(|a| a.picture.is_some()));
         if cels.peek().is_some_and(files) {
             return [0.0, 0.0, page[0], page[1]];
         }
@@ -87,8 +87,8 @@ impl Thumbs {
 }
 
 fn bounds(art: &Art) -> Option<[f32; 4]> {
-    let strokes = art.strokes.iter().chain(&art.sketches).flat_map(|s| s.points.iter().map(|p| (p.path.position, s.width_at(p) / 2.0)));
-    let fills = art.fills.iter().flat_map(|f| &f.contours).flatten().map(|p| (p.position, 0.0));
+    let strokes = art.all().flat_map(|a| a.strokes.iter().chain(&a.sketches)).flat_map(|s| s.points.iter().map(|p| (p.path.position, s.width_at(p) / 2.0)));
+    let fills = art.all().flat_map(|a| &a.fills).flat_map(|f| &f.contours).flatten().map(|p| (p.position, 0.0));
     let all = strokes.chain(fills).map(|([x, y], r)| [x - r, y - r, x + r, y + r]);
     all.reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
 }
@@ -209,10 +209,10 @@ fn picture(art: &Art, file: Option<&Image>, part: Part, color: impl Fn(&Color) -
     if let Some(file) = file {
         canvas.image(file);
     }
-    for fill in &art.fills {
+    for fill in art.all().flat_map(|a| &a.fills) {
         canvas.fill(&fill.contours, color(&fill.color));
     }
-    for stroke in art.sketches.iter().chain(&art.strokes) {
+    for stroke in art.all().flat_map(|a| &a.sketches).chain(art.all().flat_map(|a| &a.strokes)) {
         canvas.stroke(stroke, color(&stroke.color));
     }
     let small = |i: usize| {
@@ -241,7 +241,7 @@ mod tests {
         let (red, blue) = (studio_compiler::color::fixed([1.0, 0.0, 0.0, 1.0]), studio_compiler::color::fixed([0.0, 0.0, 1.0, 1.0]));
         let fill = Fill { id: Id::new("f"), color: red, contours: vec![square(20.0, 80.0), hole], extra: vec![] };
         let points = [point(0.0, 90.0), point(100.0, 90.0)].map(|path| StrokePoint { path, width: 10.0 }).to_vec();
-        let stroke = Stroke { id: Id::new("s"), color: blue.clone(), points, pencil: None, extra: vec![] };
+        let stroke = Stroke { id: Id::new("s"), color: blue.clone(), points, pencil: None, brush: vec![], extra: vec![] };
         let art = Art { fills: vec![fill], strokes: vec![stroke], ..Art::default() };
         let image = picture(&art, None, [0.0, 0.0, 100.0, 100.0], |c| if *c == blue { Color32::BLUE } else { Color32::RED });
         assert_eq!(image.resolution(), [144, 144]);

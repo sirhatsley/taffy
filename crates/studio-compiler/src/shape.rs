@@ -6,7 +6,8 @@
 //! * strokes keep their centerline, with a radius at each end. A stroke is the
 //!   area covered by a round brush that changes size along the way;
 //! * pencil strokes are the same, but have one radius for the whole stroke, and
-//!   an opacity at each end instead.
+//!   an opacity at each end instead;
+//! * strokes with a brush have more data than that. See `ink.rs`.
 
 use crate::area::Area;
 use studio_model::{Art, Color, PathPoint, Stroke};
@@ -19,6 +20,7 @@ pub enum Kind {
     Fill = 0,
     Stroke = 1,
     Pencil = 2,
+    Brush = 3,
 }
 
 /// `[x0, y0, x1, y1, x2, y2, start radius, end radius]`, or opacities for a
@@ -34,6 +36,8 @@ pub struct Shape {
     /// `[left, top, right, bottom]`
     pub bounds: [f32; 4],
     pub curves: Vec<Curve>,
+    /// What a brush needs besides. It comes after the curves on the GPU.
+    pub extra: Vec<Curve>,
 }
 
 /// Shapes in painting order: later ones cover earlier ones.
@@ -65,18 +69,19 @@ impl ShapeSet {
     pub fn area(&self) -> Area {
         self.area
     }
+    /// With everything else that shapes have in the same buffer.
     pub(crate) fn curve_count(&self) -> usize {
-        self.shapes.iter().map(|s| s.curves.len()).sum()
+        self.shapes.iter().map(Shape::rows).sum()
     }
     /// Which curves are where. The format is described in `grid.rs`.
     pub(crate) fn grid(&self) -> &[u32] {
         &self.grid
     }
     pub fn strokes(art: &Art) -> ShapeSet {
-        ShapeSet::new(art.strokes.iter().filter_map(Shape::stroke).collect())
+        ShapeSet::new(art.strokes.iter().filter_map(Shape::line).collect())
     }
     pub fn sketches(art: &Art) -> ShapeSet {
-        ShapeSet::new(art.sketches.iter().filter_map(Shape::stroke).collect())
+        ShapeSet::new(art.sketches.iter().filter_map(Shape::line).collect())
     }
     pub fn fills(art: &Art) -> ShapeSet {
         ShapeSet::new(art.fills.iter().filter_map(|f| Shape::fill(&f.contours, &f.color)).collect())
@@ -95,8 +100,11 @@ fn sub(a: P, b: P) -> P {
     [a[0] - b[0], a[1] - b[1]]
 }
 
+/// The nib of a round brush.
+const ROUND: [f64; 3] = [1.0, 0.0, 1.0];
+
 /// The four control points between two path points.
-fn cubic(a: &PathPoint, b: &PathPoint) -> [P; 4] {
+pub(crate) fn cubic(a: &PathPoint, b: &PathPoint) -> [P; 4] {
     let (start, end) = (point(a.position), point(b.position));
     let (out, back) = (point(a.handle_out), point(b.handle_in));
     [start, [start[0] + out[0], start[1] + out[1]], [end[0] + back[0], end[1] + back[1]], end]
@@ -121,18 +129,20 @@ fn angle(a: P, b: P) -> f64 {
 }
 
 /// How many quadratics are needed for the tolerance, and so that no single one
-/// turns far, which keeps the closest-point search on the GPU reliable.
-fn pieces(c: &[P; 4]) -> usize {
+/// turns far, which keeps the closest-point search on the GPU reliable. A flat
+/// nib stretches everything by `nib` for that search, which makes turns sharper.
+fn pieces(c: &[P; 4], nib: [f64; 3]) -> usize {
     let third = [0, 1].map(|i| c[3][i] - 3.0 * c[2][i] + 3.0 * c[1][i] - c[0][i]);
     let error = third[0].hypot(third[1]) * 3f64.sqrt() / 36.0;
-    let (a, b, d) = (sub(c[1], c[0]), sub(c[2], c[1]), sub(c[3], c[2]));
+    let seen = |v: P| [nib[0] * v[0] + nib[1] * v[1], nib[1] * v[0] + nib[2] * v[1]];
+    let (a, b, d) = (seen(sub(c[1], c[0])), seen(sub(c[2], c[1])), seen(sub(c[3], c[2])));
     let turn = (angle(a, b) + angle(b, d)) / 0.6;
     (error / TOLERANCE).cbrt().max(turn).ceil().clamp(1.0, 64.0) as usize
 }
 
 /// Calls `f` with each quadratic and the cubic parameters it spans.
-fn quadratics(c: &[P; 4], mut f: impl FnMut([P; 3], f64, f64)) {
-    let n = pieces(c);
+pub(crate) fn quadratics(c: &[P; 4], nib: [f64; 3], mut f: impl FnMut([P; 3], f64, f64)) {
+    let n = pieces(c, nib);
     let mut start = c[0];
     for i in 0..n {
         let (from, to) = (i as f64 / n as f64, (i + 1) as f64 / n as f64);
@@ -168,8 +178,25 @@ impl Shape {
         self.kind.reach(c, self.radius)
     }
 
+    /// How many rows it has in the buffer of curves.
+    pub(crate) fn rows(&self) -> usize {
+        self.curves.len() + self.extra.len()
+    }
+
+    /// The shape for `strokes_color` in the shader, which has no pencils. A pencil
+    /// stroke is drawn with a brush instead, and looks the same.
+    pub fn line(stroke: &Stroke) -> Option<Shape> {
+        if stroke.pencil.is_none() || !stroke.brush.is_empty() {
+            return Shape::stroke(stroke);
+        }
+        let brush = vec![("seed".into(), studio_model::json::Value::int(0))];
+        Shape::stroke(&Stroke { brush, ..stroke.clone() })
+    }
     /// Returns `None` if there is nothing to draw.
     pub fn stroke(stroke: &Stroke) -> Option<Shape> {
+        if !stroke.brush.is_empty() {
+            return crate::ink::shape(stroke);
+        }
         let (kind, half) = if stroke.pencil.is_some() { (Kind::Pencil, 1.0) } else { (Kind::Stroke, 0.5) };
         let mut curves = vec![];
         let mut add = |q: [P; 3], r: [f64; 2]| {
@@ -180,11 +207,11 @@ impl Shape {
         }
         for pair in stroke.points.windows(2) {
             let [a, b] = [pair[0].width, pair[1].width].map(|w| f64::from(w) * half);
-            quadratics(&cubic(&pair[0].path, &pair[1].path), |q, from, to| {
+            quadratics(&cubic(&pair[0].path, &pair[1].path), ROUND, |q, from, to| {
                 add(q, [from, to].map(|t| a + (b - a) * t));
             });
         }
-        Shape::new(kind, &stroke.color, stroke.pencil.unwrap_or(0.0) / 2.0, curves)
+        Shape::with(kind, &stroke.color, stroke.pencil.unwrap_or(0.0) / 2.0, curves, vec![])
     }
 
     /// Returns `None` if there is nothing to draw.
@@ -200,7 +227,7 @@ impl Shape {
         for contour in contours {
             for (i, a) in contour.iter().enumerate() {
                 let b = &contour[(i + 1) % contour.len()];
-                quadratics(&cubic(a, b), |q, _, _| {
+                quadratics(&cubic(a, b), ROUND, |q, _, _| {
                     let (rise, fall) = (q[1][1] - q[0][1], q[1][1] - q[2][1]);
                     if rise * fall > 0.0 {
                         // Split at the highest or lowest point.
@@ -215,13 +242,13 @@ impl Shape {
                 });
             }
         }
-        Shape::new(Kind::Fill, color, 0.0, curves)
+        Shape::with(Kind::Fill, color, 0.0, curves, vec![])
     }
 
-    fn new(kind: Kind, color: &Color, radius: f32, curves: Vec<Curve>) -> Option<Shape> {
+    pub(crate) fn with(kind: Kind, color: &Color, radius: f32, curves: Vec<Curve>, extra: Vec<Curve>) -> Option<Shape> {
         let bounds = bounds(&curves, |c| kind.reach(c, radius));
         // Extreme coordinates can overflow. Those shapes are far outside any view.
-        let ok = !curves.is_empty() && curves.iter().flatten().chain(&bounds).all(|n| n.is_finite());
-        ok.then(|| Shape { kind, color: color.clone(), radius, bounds, curves })
+        let ok = !curves.is_empty() && curves.iter().chain(&extra).flatten().chain(&bounds).all(|n| n.is_finite());
+        ok.then(|| Shape { kind, color: color.clone(), radius, bounds, curves, extra })
     }
 }

@@ -2,11 +2,11 @@
 
 use crate::affine;
 use crate::area::Area;
-use crate::node::{Changes, Drag, Handle, Look, Overlay, Setting, Eval, MapResult, GpuType, GpuValue, NodeType, Role};
+use crate::node::{Changes, Drag, Handle, Look, Overlay, Setting, Eval, MapResult, GpuType, GpuValue, NodeType, Role, Socket, ValueType};
 
 pub fn all() -> Vec<Box<dyn NodeType>> {
     let mut all: Vec<Box<dyn NodeType>> =
-        vec![Box::new(crate::drawing::Stroke), Box::new(crate::drawing::Sketch), Box::new(crate::drawing::Fill::default()), Box::new(crate::drawing::DrawingPeg), Box::new(Composite), Box::new(Transform), Box::new(Opacity)];
+        vec![Box::new(crate::drawing::BrushNode), Box::new(crate::drawing::Sketch), Box::new(crate::drawing::Fill::default()), Box::new(crate::drawing::DrawingPeg), Box::new(Composite), Box::new(Transform), Box::new(Opacity)];
     all.push(Box::new(crate::drawon::DrawOn));
     all.push(Box::new(crate::lipsync::LipSync));
     all.extend(crate::pictures::all());
@@ -145,6 +145,14 @@ impl NodeType for Composite {
     }
     fn settings(&self) -> &[Setting] {
         const { &[Setting::switch("flatten", "Flatten", false).hidden()] }
+    }
+    // In a drawing, its pegs go through here together with the picture. They need
+    // no work, since what uses one finds its place itself: see `Walker::peg`.
+    fn inputs(&self) -> &[Socket] {
+        const { &[Socket::new(studio_model::commands::PEGS, "Pegs", ValueType::Pegs)] }
+    }
+    fn outputs(&self) -> &[Socket] {
+        const { &[Socket::new(studio_model::commands::PEGS, "Pegs", ValueType::Pegs)] }
     }
     fn role(&self) -> Role {
         Role::Composite

@@ -59,7 +59,7 @@ pub fn fit_block(scene: &Scene, block: &Id, length: i32) -> Result<Transaction> 
 
 /// The pictures of all drawings in a scene, each once.
 pub fn pictures_in(scene: &Scene) -> Vec<&str> {
-    let mut all: Vec<&str> = scene.cels.values().filter_map(|c| c.art.as_ref()?.picture.as_deref()).collect();
+    let mut all: Vec<&str> = scene.cels.values().filter_map(|c| c.art.as_ref()).flat_map(|a| a.all().filter_map(|a| a.picture.as_deref())).collect();
     all.sort_unstable();
     all.dedup();
     all

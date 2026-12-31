@@ -1,4 +1,5 @@
 use crate::brand;
+use crate::brushes::Brushes;
 use crate::dock::Dock;
 use crate::controls::{Context, Controls, Keys, Out, Target, part_of, tool_button};
 use crate::functions::Functions;
@@ -90,8 +91,9 @@ struct Before {
     row: Option<Id>,
     /// The effect, if one was selected instead of a part of the drawing.
     node: Option<Target>,
-    /// The type of the node.
+    /// The type of the node, and its part of the drawing.
     kind: String,
+    part: String,
     tool: &'static str,
 }
 
@@ -135,6 +137,7 @@ pub struct Open {
     pub graph: Graph,
     pub functions: Functions,
     pub nodes: NodeLibrary,
+    pub brushes: Brushes,
     pub panels: Panels,
     pub thumbs: Thumbs,
     pub controls: Controls,
@@ -144,6 +147,8 @@ pub struct Open {
     docked: bool,
     /// Whether something was opened in the graph, which then has to show.
     pub wants_graph: bool,
+    /// Whether the user asked for the brushes.
+    wants_brushes: bool,
     /// Changes whenever something visible does.
     version: u64,
     /// The layer that tools work on, or a group.
@@ -189,7 +194,7 @@ impl Open {
     /// A new project with one empty drawing.
     #[cfg(test)]
     pub fn empty(dir: &Path) -> Open {
-        create(dir).unwrap();
+        create_drawn(dir);
         Open::load(dir, 0).unwrap()
     }
 
@@ -226,12 +231,14 @@ impl Open {
             graph,
             functions: Functions::default(),
             nodes: NodeLibrary::default(),
+            brushes: Brushes::default(),
             panels: Panels::default(),
             thumbs: Thumbs::default(),
             controls: Controls::default(),
             showing: (true, true),
             docked: false,
             wants_graph: false,
+            wants_brushes: false,
             version: 0,
             selected: None,
             part: STROKE.into(),
@@ -331,28 +338,31 @@ impl Open {
                 blocks.into_iter().flatten().any(|b| scene.blocks.get(b).is_some_and(|b| scene.drawing_of(&b.places).is_some()))
             };
             self.selected = crate::timeline::layers(scene).into_iter().find(drawn).cloned();
-            (self.part, self.node) = (self.first_part(), None);
+            self.start_part();
         }
     }
 
-    /// The node of a drawing to start with on the selected layer: its strokes if it
-    /// has any, or else the one in front.
-    fn first_part(&self) -> String {
+    /// The node to start with on the selected layer: the one that stands for its
+    /// drawings. Sets the part, and the node if it isn't one that draws.
+    fn start_part(&mut self) {
         let (scene, frame) = (self.editor.scene(), self.frame());
-        let Some(record) = self.selected.as_ref().and_then(|l| scene.layers.get(l)) else { return STROKE.into() };
-        let of = |nodes: Vec<&Node>| {
-            let drawn: Vec<&Node> = nodes.into_iter().filter(|n| n.drawing.is_some()).collect();
-            drawn.iter().find(|n| n.kind == STROKE).or(drawn.first()).map(|n| n.kind.clone())
+        // A group stands for what is tagged in it, too.
+        if let Some(group) = self.selected.as_ref().filter(|g| scene.groups.contains_key(*g)) {
+            let tagged = |n: &&Id| scene.nodes.get(*n).is_some_and(|n| n.tagged && n.drawing.is_none());
+            let node = scene.nodes_in(group).into_iter().find(tagged).cloned();
+            (self.part, self.node) = (STROKE.into(), node);
+            return;
+        }
+        let layer = self.selected.as_ref().filter(|l| scene.layers.contains_key(*l));
+        let shown = layer.and_then(|l| graph::shown(scene, l, frame).or(scene.placed_on(l).first().copied()));
+        let node = shown.and_then(|p| scene.main_node(p)).and_then(|id| Some((id.clone(), scene.nodes.get(id)?)));
+        let (part, node) = match node {
+            Some((_, n)) if n.drawing.is_some() => (n.part(), None),
+            Some((id, _)) if shown.is_some_and(|p| *p != id) => (STROKE.into(), Some(id)),
+            // An empty layer goes by what its next drawing will have.
+            _ => (layer.and_then(|l| cmd::new_parts(scene, l).into_iter().next()).unwrap_or(STROKE.into()), None),
         };
-        let group = self.selected.as_ref().and_then(|l| graph::inside(scene, l, frame)).and_then(|g| scene.groups.get(g));
-        let found = match group {
-            Some(group) => of(group.nodes.iter().filter_map(|n| scene.nodes.get(n)).map(|n| &**n).collect()),
-            None => {
-                let preset = cmd::drawing_preset(scene, record.preset.as_ref());
-                of(preset.groups.get(&preset.root).into_iter().flat_map(|g| &g.nodes).filter_map(|n| preset.nodes.get(n)).collect())
-            }
-        };
-        found.unwrap_or(STROKE.into())
+        (self.part, self.node) = (part, node);
     }
 
     /// Shows files that were read or changed since.
@@ -393,11 +403,21 @@ impl Open {
     /// A new cel within a block, or a new block where there is none.
     pub fn new_drawing(&mut self) {
         self.player.pause();
-        let layer = match self.layer() {
-            Ok(layer) => layer,
-            Err(e) => return self.say(e),
-        };
         let (scene, frame) = (self.editor.scene(), self.frame());
+        let Ok(layer) = self.layer() else {
+            // In a group or an empty scene, it gets a layer.
+            let (parent, place) = timeline::above(scene, self.selected.as_ref());
+            let new = cmd::add_drawing_layer(scene, &parent, &graph::layer_name(scene), frame).and_then(|new| timeline::placed(scene, new, place));
+            match new {
+                Ok((change, layer)) => {
+                    if self.apply(Ok::<_, String>(change)) {
+                        self.select_row(layer);
+                    }
+                }
+                Err(e) => self.say(e.to_string()),
+            }
+            return;
+        };
         // Also refuses layers that hold modifiers.
         let change = cmd::cel_for_stroke(scene, &layer, frame, true).and_then(|(change, _)| {
             if change.edits.is_empty() { Err(cmd::Refused::CelExists) } else { Ok(change) }
@@ -448,7 +468,7 @@ impl Open {
         if let Some(effect) = target.as_ref().and_then(|t| t.effect(self.editor.scene(), self.frame())) {
             return Some((effect.node.kind.clone(), effect.node.kind_version));
         }
-        self.drawing_part().map(|(_, kind)| (kind.to_string(), 1))
+        self.drawing_part().map(|(_, part)| (studio_model::split_part(part).0.to_string(), 1))
     }
 
     /// Works out which tool is in use, after the selection or the frame changed.
@@ -465,7 +485,7 @@ impl Open {
         let Some((id, version)) = kind else { return };
         self.start_values(&id, version);
         if let Some(tool) = self.controls.tool().filter(|t| !t.returns) {
-            self.before = Some(Before { row: self.selected.clone(), node: self.effect_node(), kind: id, tool: tool.name });
+            self.before = Some(Before { row: self.selected.clone(), node: self.effect_node(), part: self.part.clone(), kind: id, tool: tool.name });
         }
     }
 
@@ -480,7 +500,7 @@ impl Open {
     }
 
     /// The [ and ] keys. What they do is up to the selected node, or else to the
-    /// Stroke node, so there is always a brush to change.
+    /// Brush node, so there is always a brush to change.
     fn resize(&mut self, to: Resize) {
         let tool = self.controls.tool().map(|t| t.name);
         let own = self.kind().map(|kind| (kind, tool));
@@ -524,7 +544,7 @@ impl Open {
             match before.node {
                 Some(node) if self.editor.scene().nodes.contains_key(&node.id) => self.select_node(node.id, node.layer),
                 Some(_) => return true,
-                None => self.pick(Pick::Part(row, before.kind.clone())),
+                None => self.pick(Pick::Part(row, before.part.clone())),
             }
             match self.kind() {
                 Some(kind) if kind.0 == before.kind => version = kind.1,
@@ -574,6 +594,16 @@ impl Open {
         if let Some(text) = out.say {
             self.say(text);
         }
+        if let Some((kind, new)) = out.settings {
+            self.brushes.forget(&kind);
+            let values = self.tool_values.entry(kind).or_default();
+            for (name, value) in new {
+                match values.iter_mut().find(|(key, _)| *key == name) {
+                    Some(old) => old.1 = value,
+                    None => values.push((name, value)),
+                }
+            }
+        }
         if out.new_drawing {
             self.new_drawing();
         }
@@ -604,34 +634,37 @@ impl Open {
         }
         let scene = self.editor.scene();
         let Some(layer) = self.selected.clone().filter(|l| scene.layers.contains_key(l)) else { return false };
-        let group = graph::inside(scene, &layer, self.frame()).and_then(|g| scene.groups.get(g));
-        let nodes = group.into_iter().flat_map(|g| &g.nodes).filter_map(|n| scene.nodes.get(n)).filter(|n| n.drawing.is_some());
-        let mut kinds: Vec<String> = nodes.map(|n| n.kind.clone()).collect();
+        let shown = graph::shown(scene, &layer, self.frame());
+        let nodes = shown.into_iter().flat_map(|p| scene.nodes_in(p).into_iter().chain([p])).filter_map(|n| scene.nodes.get(n)).filter(|n| n.drawing.is_some());
+        let mut kinds: Vec<String> = nodes.map(|n| n.part()).collect();
         if kinds.is_empty() && cmd::layer_holds(scene, &layer) != Some(Holds::Effects) {
             kinds = cmd::new_parts(scene, &layer);
         }
-        let found = kinds.into_iter().find_map(|k| Some((k.clone(), find(self, &k, 1)?)));
+        let found = kinds.into_iter().find_map(|k| Some((k.clone(), find(self, studio_model::split_part(&k).0, 1)?)));
         let Some((kind, tool)) = found else {
             // A tool of a node that the drawings can still get.
             let more = timeline::parts(self.compiler.registry(), scene, &layer);
-            let kind = more.iter().find(|(kind, on)| !on && kind.tools().iter().any(|t| t.key == Some(letter))).map(|(kind, _)| kind.id().to_string());
+            let kind = more.into_iter().find(|p| !p.on && p.kind.tools().iter().any(|t| t.key == Some(letter))).map(|p| p.part);
             return kind.is_some_and(|kind| self.add_part(&layer, &kind));
         };
         self.pick(Pick::Part(layer, kind.clone()));
-        pick(self, &kind, 1, &tool);
+        pick(self, studio_model::split_part(&kind).0, 1, &tool);
         true
     }
 
-    /// Adds a type of node to the drawings on a layer, and selects it.
+    /// Adds a type of node to the drawings on a layer, and selects it. If they have
+    /// one, this one gets art of its own.
     fn add_part(&mut self, layer: &Id, kind: &str) -> bool {
         let Some(node) = self.compiler.registry().get(kind, 1) else { return false };
         let (label, shows) = (node.label().to_string(), node.role() != Role::Value);
-        let node = crate::search::new_node(node, self.project.resolution, self.frame());
+        let own = cmd::own_for(self.editor.scene(), layer, kind);
+        let node = Node { own, ..crate::search::new_node(node, self.project.resolution, self.frame()) };
+        let part = node.part();
         let change = cmd::add_part_to_layer(self.editor.scene(), layer, &node, shows);
         if !self.apply(change) {
             return false;
         }
-        self.pick(Pick::Part(layer.clone(), kind.into()));
+        self.pick(Pick::Part(layer.clone(), part));
         self.moving = false;
         self.say(format!("Added a {label} node to the drawings on this layer"));
         true
@@ -656,6 +689,16 @@ impl Open {
                 }
             }
             Pick::Node(id, layer) => self.select_node(id, layer),
+        }
+    }
+
+    /// Selects a node inside a drawing on a layer, or one in the graph.
+    fn go_inside(&mut self, layer: Option<Id>, node: Id) {
+        // The parts of a drawing have tools of their own.
+        let part = self.editor.scene().nodes.get(&node).filter(|n| n.drawing.is_some()).map(|n| n.part());
+        match (layer, part) {
+            (Some(layer), Some(kind)) => self.pick(Pick::Part(layer, kind)),
+            (layer, _) => self.select_node(node, layer),
         }
     }
 
@@ -806,15 +849,10 @@ impl Open {
     }
 }
 
-/// A scene with one empty drawing.
-pub fn first_scene(name: &str) -> Result<Scene, String> {
-    let mut editor = Editor::new(Scene::new(name, 48));
-    let (layer, _) = cmd::add_drawing_layer(editor.scene(), &Id::root(), "layer 1", 0).map_err(|e| e.to_string())?;
-    editor.apply(layer).map_err(|e| e.to_string())?;
-    Ok(editor.scene().clone())
-}
+/// How long a new scene is, in frames.
+pub const LENGTH: i32 = 48;
 
-/// Makes a project with one empty drawing in an empty folder.
+/// Makes a project with one empty scene in an empty folder.
 fn create(dir: &Path) -> Result<(), String> {
     let mut files = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
     if files.next().is_some() {
@@ -822,10 +860,20 @@ fn create(dir: &Path) -> Result<(), String> {
     }
     let name = dir.file_name().map_or("Untitled".into(), |n| n.to_string_lossy().into_owned());
     let mut project = Project::new(&name);
-    let scene = first_scene("Scene 1")?;
+    let scene = Scene::new("Scene 1", LENGTH);
     project.scenes.push(scene.info.id.clone());
     store::save_scene(dir, &scene, None).map_err(|e| e.to_string())?;
     store::save_project(dir, &project).map_err(|e| e.to_string())
+}
+
+/// The same with one empty drawing.
+#[cfg(test)]
+fn create_drawn(dir: &Path) {
+    create(dir).unwrap();
+    let id = &store::load_project(dir).unwrap().value.scenes[0];
+    let scene = store::load_scene(dir, id).unwrap().value;
+    let drawn = scene.with(&cmd::add_drawing_layer(&scene, &Id::root(), "layer 1", 0).unwrap().0);
+    store::save_scene(dir, &drawn, Some(&scene)).unwrap();
 }
 
 impl App {
@@ -853,6 +901,7 @@ impl App {
                 open.speech.program = self.prefs.rhubarb.clone();
                 open.info = self.prefs.info;
                 open.nodes.favorites = self.prefs.favorites.clone();
+                open.brushes.kept = self.prefs.brushes.clone();
                 open.set_options(self.prefs.options.clone());
                 let title = format!("{} - {} - {}", open.editor.scene().info.name, open.project.name, brand::NAME);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
@@ -1160,6 +1209,9 @@ impl eframe::App for App {
             if self.prefs.favorites != open.nodes.favorites {
                 self.prefs.favorites = open.nodes.favorites.clone();
             }
+            if self.prefs.brushes != open.brushes.kept {
+                self.prefs.brushes = open.brushes.kept.clone();
+            }
             if open.speech.program.is_some() {
                 self.prefs.rhubarb = open.speech.program.clone();
             }
@@ -1198,6 +1250,7 @@ impl eframe::App for App {
                 Panel::Timeline => open.timeline(ui),
                 Panel::Graph => open.graph(ui),
                 Panel::Color => open.color(ui),
+                Panel::Brushes => open.brush_library(ui),
                 Panel::Functions => open.function_editor(ui),
                 Panel::Library => {
                     if let Some(item) = open.nodes.ui(ui, open.compiler.registry()) {
@@ -1226,6 +1279,9 @@ impl eframe::App for App {
         // A preset is changed in the graph.
         if open.presets.is_open() && !editing || std::mem::take(&mut open.wants_graph) {
             self.dock.open(self.prefs.workspaces.layout(), Panel::Graph);
+        }
+        if std::mem::take(&mut open.wants_brushes) {
+            self.dock.open(self.prefs.workspaces.layout(), Panel::Brushes);
         }
         open.scene_windows(ui);
         open.render_window(ui);
@@ -1459,6 +1515,13 @@ impl Open {
                     controls.toolbar(ui, picker, cx, kind, moving, &mut values, out)
                 });
                 self.moving &= !picked;
+                if let Some(kind) = self.compiler.registry().get(id, *version)
+                    && let Some(tool) = self.controls.tool().filter(|t| !t.more.is_empty() && !moving)
+                {
+                    let (name, changed) = self.brushes.name(kind, tool, &values);
+                    let text = if changed { format!("{name}*") } else { name };
+                    self.wants_brushes |= ui.button(text).on_hover_text("The brush. Click for all brushes and their settings").clicked();
+                }
                 self.tool_values.insert(id.clone(), values);
                 if self.compiler.registry().get(id, *version).is_some_and(|k| k.imports()) {
                     theme::divider(ui);
@@ -1467,6 +1530,32 @@ impl Open {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.pressure(ui));
         });
+    }
+
+    /// The brushes of the selected node, or else those for strokes.
+    fn brush_library(&mut self, ui: &mut Ui) {
+        self.choose_tool();
+        let has = |open: &Open, (id, version): &(String, u32)| open.compiler.registry().get(id, *version).is_some_and(|k| !k.presets().is_empty());
+        let own = self.kind().filter(|kind| has(self, kind));
+        let (id, version) = own.clone().unwrap_or((STROKE.into(), 1));
+        self.start_values(&id, version);
+        let mut values = self.tool_values.remove(&id).unwrap_or_default();
+        let Some(kind) = self.compiler.registry().get(&id, version) else { return };
+        let out = self.brushes.ui(ui, kind, &mut values);
+        self.tool_values.insert(id.clone(), values);
+        if let Some(tool) = out.tool {
+            // Picking a brush means drawing with it, unless something with
+            // another purpose is in use that brushes matter for as well.
+            let key = kind.tools().iter().find(|t| t.name == tool).and_then(|t| t.key);
+            let uses = self.controls.tool().is_some_and(|t| own.is_some() && !t.returns && t.name != tool && t.settings.iter().any(|s| s.name == "color"));
+            if let Some(key) = key.filter(|_| !uses) {
+                self.tool_key(key);
+            }
+            self.moving = false;
+        }
+        if let Some(text) = out.say {
+            self.say(text);
+        }
     }
 
     /// The color of the tool in use, or else of another one of the same node, or
@@ -1553,16 +1642,11 @@ impl Open {
                 Action::Part { layer, kind, add: false } => {
                     let change = cmd::remove_part_from_layer(self.editor.scene(), &layer, &kind);
                     if self.apply(change) && self.part == kind {
-                        self.part = self.first_part();
+                        self.start_part();
                     }
                 }
                 Action::Inside { layer, node } => {
-                    // The parts of a drawing have tools of their own.
-                    let part = scene.nodes.get(&node).filter(|n| n.drawing.is_some());
-                    match (layer, part) {
-                        (Some(layer), Some(part)) => self.pick(Pick::Part(layer, part.kind.clone())),
-                        (layer, _) => self.select_node(node, layer),
-                    }
+                    self.go_inside(layer, node);
                 }
                 Action::NewLayer { above } => self.new_layer(above),
                 Action::Import { what, layer, frame } => self.import(what, layer, frame),
@@ -1575,7 +1659,7 @@ impl Open {
     /// The same for a click on a row, which starts with the strokes of a drawing.
     pub fn select_row(&mut self, id: Id) {
         self.select(id);
-        (self.part, self.node) = (self.first_part(), None);
+        self.start_part();
     }
 
     /// Selects a layer or group, if it exists. An added one won't if adding it failed.
@@ -1583,7 +1667,7 @@ impl Open {
         let scene = self.editor.scene();
         if (scene.layers.contains_key(&id) || scene.groups.contains_key(&id)) && self.selected.as_ref() != Some(&id) {
             self.selected = Some(id);
-            (self.part, self.node) = (self.first_part(), None);
+            self.start_part();
         }
     }
 
@@ -1610,7 +1694,7 @@ impl Open {
                 graph::Action::Node(id) => {
                     let drawn = id.as_ref().and_then(|id| scene.nodes.get(id)).filter(|n| n.drawing.is_some());
                     match drawn {
-                        Some(node) => (self.part, self.node) = (node.kind.clone(), None),
+                        Some(node) => (self.part, self.node) = (node.part(), None),
                         None => self.node = id,
                     }
                 }
@@ -1901,7 +1985,7 @@ impl Open {
     /// A few keys that are useful now.
     fn tips(&self, ui: &mut Ui) {
         let mut tips = vec![("Space", if self.player.playing() { "Pause" } else { "Play" })];
-        if self.drawing_part().is_some() {
+        if self.drawing_part().is_some() || self.layer().is_err() {
             tips.push(("N", "New drawing"));
         } else if self.selected.is_some() {
             tips.push(("I", "Keyframe"));
@@ -2022,10 +2106,131 @@ mod tests {
     const FILL: &str = "core.fill";
 
     #[test]
-    fn a_new_project_can_be_drawn_in_saved_and_opened_again() {
+    fn brushes_shapes_and_changes_to_strokes_that_are_there() {
+        let dir = std::env::temp_dir().join(format!("studio-app-{}", Id::new("t")));
+        std::fs::create_dir(&dir).unwrap();
+        let mut open = Open::empty(&dir);
+        let strokes = |open: &Open| current_cel(open).unwrap().art.as_ref().unwrap().strokes.clone();
+        let line = |y: f32| (0..=20).map(|x| ([x as f32 * 10.0, y], Some(1.0))).collect::<Vec<_>>();
+        let text = |s: &str| Value::text(s);
+        // A plain brush leaves plain strokes, which older versions can read.
+        draw(&mut open, STROKE, "brush", &line(50.0), false);
+        assert!(strokes(&open)[0].brush.is_empty());
+        let chalk = [("size", Value::float(20.0)), ("grain", text("Chalk")), ("grainSize", Value::float(4.0)), ("behind", Value::Bool(true))];
+        set(&mut open, STROKE, &chalk);
+        draw(&mut open, STROKE, "brush", &line(100.0), false);
+        let all = strokes(&open);
+        assert!(all.len() == 2 && !all[0].brush.is_empty() && all[1].brush.is_empty(), "it goes behind the others");
+        // Picking the brush of the plain one, and drawing on with it.
+        draw(&mut open, STROKE, "pick", &[([100.0, 50.0], None)], false);
+        open.choose_tool();
+        assert_eq!(open.controls.tool().unwrap().name, "brush");
+        let value = |open: &Open, name: &str| open.tool_values[STROKE].iter().find(|(k, _)| k == name).map(|v| v.1.clone());
+        assert_eq!((value(&open, "grain"), value(&open, "size")), (Some(text("None")), Some(Value::float(8.0))));
+        draw(&mut open, STROKE, "pick", &[([100.0, 100.0], None)], false);
+        assert_eq!((value(&open, "grain"), value(&open, "size"), value(&open, "grainSize")), (Some(text("Chalk")), Some(Value::float(20.0)), Some(Value::float(4.0))));
+        // Drawing across both gives them the same brush, and as much width.
+        draw(&mut open, STROKE, "restyle", &[([100.0, 20.0], None), ([100.0, 140.0], None)], false);
+        let all = strokes(&open);
+        let grain = |s: &studio_model::Stroke| s.brush.iter().find(|(k, _)| k == "grain").map(|v| v.1.clone());
+        assert!(all.iter().all(|s| grain(s) == Some(text("Chalk")) && (s.points[0].width - 20.0).abs() < 0.1), "{all:?}");
+        // Pushing the middle of a stroke leaves its ends alone.
+        set(&mut open, STROKE, &[("reach", Value::float(60.0)), ("strength", Value::float(100.0))]);
+        let push: Vec<_> = (0..=10).map(|i| ([100.0, 50.0 - i as f32 * 3.0], None)).collect();
+        draw(&mut open, STROKE, "reshape", &push, false);
+        let bent = strokes(&open);
+        let top = |s: &studio_model::Stroke| s.points.iter().map(|p| p.path.position[1]).fold(f32::MAX, f32::min);
+        assert!(top(&bent[1]) < 30.0 && bent[0] == all[0], "{}", top(&bent[1]));
+        assert_eq!([bent[1].points[0].path.position, bent[1].points.last().unwrap().path.position], [[0.0, 50.0], [200.0, 50.0]]);
+        set(&mut open, STROKE, &[("how", text("Thin")), ("reach", Value::float(60.0)), ("strength", Value::float(100.0))]);
+        draw(&mut open, STROKE, "reshape", &(0..=20).map(|i| ([80.0 + i as f32 * 2.0, 100.0], None)).collect::<Vec<_>>(), false);
+        let least = strokes(&open)[0].points.iter().map(|p| p.width).fold(f32::MAX, f32::min);
+        assert!((1.0..15.0).contains(&least), "{least}");
+        // Shapes are drawn with the brush. Shift makes them even.
+        set(&mut open, STROKE, &[("form", text("Ellipse")), ("size", Value::float(5.0))]);
+        draw(&mut open, STROKE, "shapes", &[([300.0, 100.0], None), ([400.0, 160.0], None)], true);
+        let round = strokes(&open).pop().unwrap();
+        assert_eq!((round.points.len(), round.points[0].path.position, round.points[1].path.position), (5, [400.0, 150.0], [350.0, 200.0]));
+        // Whole strokes go with one touch, and that is one step.
+        set(&mut open, STROKE, &[("amount", text("Whole strokes")), ("eraser", Value::float(8.0))]);
+        draw(&mut open, STROKE, "eraser", &[([400.0, 150.0], None)], false);
+        assert_eq!(strokes(&open).len(), 2);
+        open.undo(false);
+        assert_eq!(strokes(&open).len(), 3);
+        // Saving keeps the brushes.
+        let before = strokes(&open);
+        open.save().unwrap();
+        let mut again = Open::load(&dir, 0).unwrap();
+        again.selected = open.selected.clone();
+        assert_eq!(strokes(&again), before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_scene_is_empty_until_something_is_added() {
         let dir = std::env::temp_dir().join(format!("studio-app-{}", Id::new("t")));
         std::fs::create_dir(&dir).unwrap();
         create(&dir).unwrap();
+        let mut open = Open::load(&dir, 0).unwrap();
+        for again in [false, true] {
+            if again {
+                open.new_scene();
+            }
+            let scene = open.editor.scene();
+            assert_eq!((scene.layers.len(), scene.drawings.len(), scene.nodes.len(), scene.info.length), (0, 0, 1, LENGTH));
+            assert_eq!((open.selected.clone(), open.target()), (None, None));
+            // The pen says what to do.
+            let events = [PenEvent::Down([5.0, 5.0], None), PenEvent::Up];
+            open.with_controls(1.0, 1.0, |controls, _, cx, out| controls.events(cx, events.to_vec(), Keys::default(), false, out));
+            assert!(open.hint.take().unwrap().0.contains("Press N"));
+            assert!(!open.tool_key('S'));
+            // That adds a layer, whose Brush is ready.
+            open.new_drawing();
+            let layer = open.selected.clone().unwrap();
+            assert_eq!((open.editor.scene().layers[&layer].name.as_str(), &*open.part), ("layer 1", STROKE));
+            draw(&mut open, STROKE, "brush", &[([10.0, 10.0], None), ([90.0, 10.0], None)], false);
+            assert_eq!(current_cel(&open).unwrap().art.as_ref().unwrap().strokes.len(), 1);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_node_beside_a_brush_draws_on_its_drawings() {
+        let (dir, mut open) = fresh();
+        let (change, [layer, brush]) = cmd::add_drawn_node(open.editor.scene(), &Id::root(), "ink", 0, Node::new(STROKE)).unwrap();
+        assert!(open.apply(Ok::<_, String>(change)));
+        open.select_row(layer.clone());
+        draw(&mut open, STROKE, "brush", &[([10.0, 10.0], None), ([90.0, 10.0], None)], false);
+        // Another brush in the graph, first without a timing.
+        let node = Node { own: Some("a1".into()), ..Node::new(cmd::SKETCH) };
+        let (change, sketch) = cmd::add_graph_node(open.editor.scene(), &Id::root(), node, None).unwrap();
+        assert!(open.apply(Ok::<_, String>(change)));
+        assert!(open.apply(cmd::show(open.editor.scene(), &sketch)));
+        open.go_inside(None, sketch.clone());
+        let stroke = |open: &mut Open| {
+            assert!(open.tool_key('S'));
+            open.choose_tool();
+            let events = [PenEvent::Down([5.0, 5.0], None), PenEvent::Move([50.0, 5.0], None), PenEvent::Up];
+            open.with_controls(1.0, 1.0, |controls, _, cx, out| controls.events(cx, events.to_vec(), Keys::default(), false, out));
+        };
+        stroke(&mut open);
+        assert!(open.hint.take().unwrap().0.contains("Connect the Timing"));
+        let timing = studio_model::TIMING;
+        let change = cmd::connect_value(open.editor.scene(), &brush, timing, &sketch, timing).unwrap();
+        assert!(open.apply(Ok::<_, String>(change)));
+        stroke(&mut open);
+        assert_eq!(open.hint.take().map(|h| h.0), None);
+        let scene = open.editor.scene();
+        let art = scene.cels[scene.cel_at(&layer, 0).unwrap()].art.clone().unwrap();
+        assert_eq!((art.strokes.len(), art.sketches.len(), art.more["a1"].sketches.len()), (1, 0, 1));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_project_can_be_drawn_in_saved_and_opened_again() {
+        let dir = std::env::temp_dir().join(format!("studio-app-{}", Id::new("t")));
+        std::fs::create_dir(&dir).unwrap();
+        create_drawn(&dir);
         assert!(create(&dir).unwrap_err().contains("empty folder"));
 
         let mut open = Open::load(&dir, 0).unwrap();
@@ -2082,19 +2287,25 @@ mod tests {
         let path = [([10.0, 10.0], Some(0.5)), ([90.0, 10.0], Some(1.0)), ([200.0, 10.0], Some(0.5))];
         assert!(open.tool_key('S'));
         assert_eq!(parts(&open), ["core.stroke", "core.sketch", "core.fill", "core.drawingPeg", "core.composite"]);
-        draw(&mut open, "core.sketch", "pencil", &path, false);
+        draw(&mut open, "core.sketch", "brush", &path, false);
         let art = |open: &Open| current_cel(open).unwrap().art.clone().unwrap();
+        // It has the same brushes as the Brush node, and starts as a pencil.
+        let registry = open.compiler.registry();
+        let [sketch, brush] = ["core.sketch", STROKE].map(|k| registry.get(k, 1).unwrap());
+        assert_eq!(open.brushes.name(sketch, &sketch.tools()[0], &open.tool_values["core.sketch"]), ("Sketch pencil".into(), false));
+        assert_eq!(sketch.presets().len(), brush.presets().len());
+        assert!(art(&open).sketches[0].brush.iter().any(|(key, _)| key == "grain"));
         assert_eq!((art(&open).sketches.len(), art(&open).strokes.len()), (1, 0));
         // A new drawing on this layer has a sketch of its own.
         open.auto_create = true;
         open.player.seek(9);
-        draw(&mut open, "core.sketch", "pencil", &path, false);
+        draw(&mut open, "core.sketch", "brush", &path, false);
         assert_eq!((art(&open).sketches.len(), parts(&open).len()), (1, 5));
         assert_eq!(open.editor.scene().cels.len(), 2);
         // Nothing changes while they are hidden, which is explained.
         open.hint = None;
         open.set_options([("core.sketches".to_string(), false)].into());
-        draw(&mut open, "core.sketch", "pencil", &path, false);
+        draw(&mut open, "core.sketch", "brush", &path, false);
         assert!(open.hint.as_ref().unwrap().0.contains("View menu") && art(&open).sketches.len() == 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2107,6 +2318,7 @@ mod tests {
         draw(&mut open, STROKE, "brush", &line, false);
         open.player.seek(0);
         open.new_scene();
+        open.new_drawing();
         assert_eq!((open.project.scenes.len(), open.scene_index, strokes(&open)), (2, 1, 0));
         open.rename_scene("Chase");
         draw(&mut open, STROKE, "brush", &line, false);
@@ -2292,6 +2504,7 @@ mod tests {
         let (dir, mut open) = fresh();
         open.project.resolution = [64, 36];
         open.new_scene();
+        open.new_drawing();
         let ctx = egui::Context::default();
         open.render.set_for_test();
         open.render_to(dir.join("all.avi"), "all".into(), &ctx);
@@ -2350,7 +2563,7 @@ mod tests {
     fn an_outline_with_a_gap_can_be_closed_filled_recolored_and_emptied() {
         let dir = std::env::temp_dir().join(format!("studio-app-{}", Id::new("t")));
         std::fs::create_dir(&dir).unwrap();
-        create(&dir).unwrap();
+        create_drawn(&dir);
         let mut open = Open::load(&dir, 0).unwrap();
         let color = |r| Color::Fixed { space: "linear-srgb".into(), rgba: [r, 0.0, 0.0, 1.0] };
         set(&mut open, STROKE, &[("size", Value::float(4.0)), ("lightest", Value::float(100.0)), ("color", color(0.0).write())]);
@@ -2444,7 +2657,7 @@ mod tests {
     fn deformers_are_set_up_and_animated_with_their_own_tools() {
         let dir = std::env::temp_dir().join(format!("studio-app-{}", Id::new("t")));
         std::fs::create_dir(&dir).unwrap();
-        create(&dir).unwrap();
+        create_drawn(&dir);
         let mut open = Open::load(&dir, 0).unwrap();
         let mut screen = Screen { ctx: egui::Context::default(), time: 0.0 };
         for _ in 0..3 {
@@ -2566,7 +2779,7 @@ mod tests {
     fn fresh() -> (PathBuf, Open) {
         let dir = std::env::temp_dir().join(format!("studio-app-{}", Id::new("t")));
         std::fs::create_dir(&dir).unwrap();
-        create(&dir).unwrap();
+        create_drawn(&dir);
         let open = Open::load(&dir, 0).unwrap();
         (dir, open)
     }

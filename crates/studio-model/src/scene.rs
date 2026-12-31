@@ -2,7 +2,7 @@ use crate::edit::Transaction;
 use crate::json::{Fields, Object, Value};
 use crate::record::*;
 use crate::Id;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 pub type Table<T> = Arc<BTreeMap<Id, Arc<T>>>;
@@ -213,7 +213,7 @@ impl Scene {
 
     /// Whether an effect works on frames where no block shows it.
     pub fn is_always_active(&self, node: &Id) -> bool {
-        self.nodes.get(node).is_some_and(|n| n.always_active == Some(true) && n.drawing.is_none())
+        self.nodes.get(node).is_some_and(|n| n.always_active == Some(true) && !n.draws())
     }
 
     /// The effect that a layer shows on a frame, or a node that has a block there
@@ -223,11 +223,15 @@ impl Scene {
             if let Some(layer) = self.layer_of(id) {
                 return self.effect_at(layer, frame).filter(|e| e.id == id);
             }
+            if let Some((layer, active)) = self.follows(id, frame) {
+                let cel = self.cel_of(active.block, active.local, frame);
+                return Some(Effect { id, node, frame: active.local, looped: active.block.repeats(), cel, layer: Some(layer), now: frame });
+            }
             return Some(Effect { id, node, frame, looped: None, cel: None, layer: None, now: frame });
         }
         let (layer, _) = self.layers.get_key_value(id)?;
         let active = self.active_block(id, frame)?;
-        let (id, node) = self.nodes.get_key_value(&active.block.places).filter(|(_, n)| n.drawing.is_none())?;
+        let (id, node) = self.nodes.get_key_value(&active.block.places).filter(|(_, n)| !n.draws())?;
         Some(Effect { id, node, frame: active.local, looped: active.block.repeats(), cel: None, layer: Some(layer), now: frame })
     }
 
@@ -238,7 +242,7 @@ impl Scene {
         let active = self.active_block(layer, frame)?;
         let (id, node) = self.nodes.get_key_value(node)?;
         let cel = node.drawing.as_ref().and_then(|_| self.cel_of(active.block, active.local, frame));
-        let here = self.groups.get(&active.block.places)?.nodes.contains(id);
+        let here = active.block.places == *id || self.holds(&active.block.places, id);
         here.then_some(Effect { id, node, frame: active.local, looped: active.block.repeats(), cel, layer: Some(layer), now: frame })
     }
 
@@ -247,7 +251,112 @@ impl Scene {
         if let Some(node) = self.nodes.get(places) {
             return node.drawing.as_ref();
         }
-        self.groups.get(places)?.nodes.iter().find_map(|n| self.nodes.get(n)?.drawing.as_ref())
+        self.nodes_in(places).into_iter().find_map(|n| self.nodes.get(n)?.drawing.as_ref())
+    }
+
+    /// The node that stands for a drawing on the timeline, given what its block
+    /// places: the first one that is tagged, where one that was added beside another
+    /// of its type comes later. Without a tag it is the first one that
+    /// draws, and a Brush before others.
+    pub fn main_node<'a>(&'a self, places: &'a Id) -> Option<&'a Id> {
+        if self.nodes.contains_key(places) {
+            return Some(places);
+        }
+        let all = self.nodes_in(places);
+        let find = |fits: &dyn Fn(&Node) -> bool| all.iter().copied().find(|id| self.nodes.get(id).is_some_and(|n| fits(n)));
+        find(&|n| n.tagged && n.own.is_none()).or_else(|| find(&|n| n.tagged)).or_else(|| find(&|n| n.kind == crate::commands::STROKE)).or_else(|| find(&|n| n.draws()))
+    }
+
+    /// Whether something is tagged. A layer is if anything on it is.
+    pub fn is_tagged(&self, id: &Id) -> bool {
+        let one = |id: &Id| self.nodes.get(id).map(|n| n.tagged).or(self.groups.get(id).map(|g| g.tagged)).unwrap_or(false);
+        one(id) || self.placed_on(id).into_iter().any(one)
+    }
+
+    /// The group that something is directly in.
+    pub fn group_of(&self, id: &Id) -> Option<&Id> {
+        self.groups.iter().find(|(_, g)| g.rows.contains(id) || g.nodes.contains(id)).map(|(id, _)| id)
+    }
+
+    /// The nodes in a group and in the groups inside of it, in their order.
+    pub fn nodes_in<'a>(&'a self, group: &Id) -> Vec<&'a Id> {
+        let mut out = vec![];
+        let mut stack = vec![group];
+        let mut left = self.groups.len() + 1;
+        while let Some(group) = stack.pop().and_then(|id| self.groups.get(id)).filter(|_| left > 0) {
+            left -= 1;
+            out.extend(&group.nodes);
+            stack.extend(group.rows.iter().rev().filter(|r| self.groups.contains_key(r)));
+        }
+        out
+    }
+
+    /// Whether something is in a group, or in a group inside of it.
+    pub fn holds(&self, group: &Id, id: &Id) -> bool {
+        let mut at = id;
+        for _ in 0..=self.groups.len() {
+            match self.group_of(at) {
+                Some(up) if up == group => return true,
+                Some(up) => at = up,
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// What a block places that is or holds something.
+    pub fn placed_with<'a>(&'a self, id: &'a Id) -> Option<&'a Id> {
+        let mut at = id;
+        for _ in 0..=self.groups.len() {
+            if self.layer_of(at).is_some() {
+                return Some(at);
+            }
+            at = self.group_of(at)?;
+        }
+        None
+    }
+
+    /// The nodes that something without a drawing of its own gets its timing from.
+    /// Strokes come with it.
+    fn timing_sources(&self, node: &Id) -> impl Iterator<Item = &Id> {
+        self.wires.values().filter(move |w| w.to == *node && w.socket == w.output && [TIMING, crate::commands::STROKES].contains(&&*w.socket)).map(|w| &w.from)
+    }
+
+    /// What decides which drawing a node shows that has none of its own: the block
+    /// that shows the Brush node it gets its timing from, and its layer.
+    pub fn follows(&self, node: &Id, frame: i32) -> Option<(&Id, Active<'_>)> {
+        let mut at: Vec<&Id> = vec![self.nodes.get_key_value(node).filter(|(_, n)| n.own.is_some() && n.drawing.is_none())?.0];
+        for _ in 0..self.nodes.len() {
+            let next: Vec<&Id> = at.pop().into_iter().flat_map(|id| self.timing_sources(id)).filter(|n| self.nodes.get(n).is_some_and(|n| n.draws())).collect();
+            for from in &next {
+                let Some(places) = self.placed_with(from) else { continue };
+                let layer = self.layer_of(places)?;
+                if let Some(active) = self.active_block(layer, frame).filter(|a| a.block.places == *places) {
+                    return Some((layer, active));
+                }
+            }
+            at.extend(next.into_iter().filter(|n| self.nodes[*n].drawing.is_none()));
+            if at.is_empty() {
+                break;
+            }
+        }
+        None
+    }
+
+    /// The drawings that a node can show: its own, or those that it follows.
+    pub fn drawings_for(&self, node: &Id) -> Vec<&Id> {
+        let (mut out, mut stack, mut seen) = (vec![], vec![node], BTreeSet::new());
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            match self.nodes.get(id).map(|n| &**n) {
+                Some(Node { drawing: Some(drawing), .. }) => out.push(drawing),
+                Some(n) if n.own.is_some() => stack.extend(self.timing_sources(id)),
+                _ => {}
+            }
+        }
+        out
     }
 
     /// The cel a layer shows on a frame.
@@ -265,13 +374,14 @@ impl Scene {
 
     /// The node that decides which cels a drawing shows, given what its block
     /// places. It is connected to one of the nodes with the drawing, and has
-    /// something to say.
+    /// something to say. The Brush node only passes the timing on.
     pub fn timed_by(&self, places: &Id) -> Option<(&Id, &Node)> {
-        let wire = self.wires.values().filter(|w| w.socket == TIMING).find(|w| {
+        // Few nodes have something to say, so that comes first.
+        self.wires.values().filter(|w| w.socket == TIMING).find_map(|w| {
+            let (id, node) = self.nodes.get_key_value(&w.from).filter(|(_, n)| !n.timings().is_empty())?;
             let drawn = self.nodes.get(&w.to).is_some_and(|n| n.drawing.is_some());
-            drawn && (w.to == *places || self.groups.get(places).is_some_and(|g| g.nodes.contains(&w.to)))
-        })?;
-        self.nodes.get_key_value(&wire.from).map(|(id, n)| (id, &**n)).filter(|(_, n)| !n.timings().is_empty())
+            (drawn && (w.to == *places || self.holds(places, &w.to))).then_some((id, &**node))
+        })
     }
 
     /// A drawing's cel with some name.

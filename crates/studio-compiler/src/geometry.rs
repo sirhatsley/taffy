@@ -83,7 +83,7 @@ impl Geometry {
             std::collections::hash_map::Entry::Vacant(new) => {
                 new.insert((Arc::downgrade(set), place));
                 self.grids.extend(set.grid());
-                set.shapes().iter().for_each(|shape| self.curves.extend(&shape.curves));
+                set.shapes().iter().for_each(|shape| self.curves.extend(shape.curves.iter().chain(&shape.extra)));
                 place
             }
         }

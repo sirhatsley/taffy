@@ -33,7 +33,7 @@ fn scene(drawings: i32, strokes: i32, width: f32, spread: bool) -> Scene {
                 StrokePoint { path, width: 3.0 }
             });
             let color = Color::Fixed { space: "linear-srgb".into(), rgba: [x, y, 0.0, 1.0] };
-            Stroke { id: Id::new("s"), color, points: points.collect(), pencil: None, extra: vec![] }
+            Stroke { id: Id::new("s"), color, points: points.collect(), pencil: None, brush: vec![], extra: vec![] }
         };
         c.art.as_mut().unwrap().strokes = (0..strokes).map(stroke).collect();
         e.apply(Transaction::new("art", vec![Edit::Cel(cel, Some(c.into()))])).unwrap();

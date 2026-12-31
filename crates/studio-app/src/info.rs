@@ -30,7 +30,7 @@ pub fn info(scene: &Scene, registry: &Registry, layer: Option<&Id>, node: Option
         }
         path.extend(up.into_iter().rev());
     };
-    let in_layer = |node: &Id, layer: &Id| scene.active_block(layer, frame).and_then(|a| scene.groups.get(&a.block.places)).is_some_and(|g| g.nodes.contains(node));
+    let in_layer = |node: &Id, layer: &Id| scene.active_block(layer, frame).is_some_and(|a| scene.holds(&a.block.places, node));
     match (layer, node) {
         (Some(layer), Some(node)) if in_layer(node, layer) => home(layer),
         (_, Some(node)) => home(node),

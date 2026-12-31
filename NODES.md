@@ -6,7 +6,7 @@ What there is, and what could be added. The candidates come from the lists of no
 
 | Group | Nodes |
 |---|---|
-| Drawing | Stroke, Sketch, Fill, Drawing Peg, Bitmap, Lip-Sync, Draw On |
+| Drawing | Brush, Sketch, Fill, Drawing Peg, Bitmap, Lip-Sync, Draw On |
 | Media | Bitmap Sequence, Video |
 | Composite | Composite, Cutter, Blend |
 | Transform | Transform, Flip, Crop, Corner Pin, Tile, Kaleidoscope, Camera Shake |
@@ -37,7 +37,7 @@ What there is, and what could be added. The candidates come from the lists of no
 | Filter | Bokeh Blur, blur by a matte, Edge Detection, Emboss, Kuwahara (a painted look), Anti-Flicker for lines | Kuwahara needs many places per sample, so it is slow |
 | Light | Inner Shadow, Bevel, Rim Light, light from a direction | They feel out the shape's edge, like Outline |
 | Combine | Image Switch, Dissolve, Wipe | Two pictures at most for now |
-| Lines | Line Width, Rough Lines, Auto Patch | They use the curves of a Stroke node, so they stay sharp |
+| Lines | Line Width, Rough Lines, Auto Patch | They use the curves of a Brush node, so they stay sharp |
 | Values | Wiggle, Oscillator, Map Range, Clamp, Look At, Two-Bone Arm | On the CPU, once per frame |
 | Deform | Envelope, Bend, Wave Deform | |
 

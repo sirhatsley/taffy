@@ -5,10 +5,10 @@ pub fn about(id: &str) -> &'static str {
     let Some(name) = id.strip_prefix("core.") else { return "" };
     match name {
         // Drawing
-        "stroke" => "The lines of a drawing, with the brush and the eraser",
-        "sketch" => "Rough pencil lines to work from. They never show in a finished picture",
+        "stroke" => "The strokes of a drawing, with a library of brushes. Its timing goes to the other parts",
+        "sketch" => "Rough lines to work from, with the same brushes. They never show in a finished picture",
         "fill" => "The colored areas of a drawing",
-        "drawingPeg" => "Named points on a drawing that other things can follow. They change with the drawing",
+        "drawingPeg" => "Named points on a drawing that other things can follow. Connect its output to them",
         "bitmap" => "A picture from a file on a drawing. Each drawing can have another one",
         // Media
         "bitmapSequence" => "Plays pictures from files, one after the other",

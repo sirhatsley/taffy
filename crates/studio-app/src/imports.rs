@@ -82,7 +82,7 @@ impl Imports {
 /// Whether the drawings on a layer have a picture, so that more can go there.
 fn takes_pictures(scene: &Scene, layer: &Id) -> bool {
     let placed = scene.placed_on(layer);
-    let has = |id: &&Id| scene.groups.get(*id).is_some_and(|g| g.nodes.iter().any(|n| scene.nodes.get(n).is_some_and(|n| n.kind == cmd::BITMAP)));
+    let has = |id: &&Id| scene.nodes_in(id).into_iter().chain([*id]).any(|n| scene.nodes.get(n).is_some_and(|n| n.kind == cmd::BITMAP));
     !placed.is_empty() && placed.iter().all(has)
 }
 

@@ -71,7 +71,7 @@ pub fn place(scene: &Scene, item: &Id, layer: Option<&Id>, name: &str, frame: i3
     let node = get(&scene.nodes, item)?;
     // The parts of a drawing are placed together, and composites hold a group
     // together.
-    if node.drawing.is_some() || node.kind == super::COMPOSITE || !super::holds_rows(scene, &home) {
+    if node.draws() || node.kind == super::COMPOSITE || !super::holds_rows(scene, &home) {
         return Err(Refused::NotHere);
     }
     let empty = |l: &&Id| scene.layers.get(*l).is_some_and(|r| r.blocks.is_empty()) && parent(scene, l).as_ref() == Some(&home);
@@ -107,7 +107,7 @@ pub fn set_always_active(scene: &Scene, id: &Id, on: bool) -> Result<Transaction
         Some(layer) => layer.blocks.iter().filter_map(|b| Some(scene.blocks.get(b)?.places.clone())).collect(),
         None => [id.clone()].into(),
     };
-    let nodes: Vec<Id> = nodes.into_iter().filter(|n| scene.nodes.get(n).is_some_and(|n| n.drawing.is_none())).collect();
+    let nodes: Vec<Id> = nodes.into_iter().filter(|n| scene.nodes.get(n).is_some_and(|n| !n.draws())).collect();
     if nodes.is_empty() {
         return Err(Refused::NotHere);
     }
@@ -119,11 +119,37 @@ pub fn set_always_active(scene: &Scene, id: &Id, on: bool) -> Result<Transaction
 
 /// The value of that setting. `None` if there is no effect to have it.
 pub fn always_active(scene: &Scene, id: &Id) -> Option<bool> {
-    if let Some(node) = scene.nodes.get(id).filter(|n| n.drawing.is_none()) {
+    if let Some(node) = scene.nodes.get(id).filter(|n| !n.draws()) {
         return Some(node.always_active.unwrap_or(layers_with(scene, id).is_empty()));
     }
     let blocks = scene.layers.get(id)?.blocks.iter().filter_map(|b| scene.blocks.get(b));
-    let mut nodes = blocks.filter(|b| scene.nodes.get(&b.places).is_some_and(|n| n.drawing.is_none())).peekable();
+    let mut nodes = blocks.filter(|b| scene.nodes.get(&b.places).is_some_and(|n| !n.draws())).peekable();
     nodes.peek()?;
     Some(nodes.any(|b| scene.is_always_active(&b.places)))
+}
+
+/// Tags nodes, groups or layers, or takes the tags away. What is tagged stays on
+/// the timeline while its group is closed there. In a drawing, this goes for the
+/// same node in all drawings on the layer.
+pub fn set_tagged(scene: &Scene, ids: &[Id], on: bool) -> Result<Transaction> {
+    let mut b = Builder::new(scene);
+    let mut all: BTreeSet<Id> = BTreeSet::new();
+    for id in ids {
+        all.extend(super::ends(scene, id));
+        let Some(places) = scene.placed_with(id) else { continue };
+        let beside = scene.layer_of(places).into_iter().flat_map(|l| scene.placed_on(l));
+        if id == places {
+            all.extend(beside.cloned());
+        } else if let Some(node) = scene.nodes.get(id) {
+            all.extend(beside.flat_map(|p| scene.nodes_in(p)).filter(|n| scene.nodes.get(n).is_some_and(|n| n.part() == node.part())).cloned());
+        }
+    }
+    for id in all {
+        if scene.nodes.contains_key(&id) {
+            b.edit_node(&id, |n| n.tagged = on)?;
+        } else {
+            b.edit_group(&id, |g| g.tagged = on)?;
+        }
+    }
+    Ok(b.done(if on { "Tag" } else { "Remove tag" }))
 }

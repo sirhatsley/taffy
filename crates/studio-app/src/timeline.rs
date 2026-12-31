@@ -17,7 +17,7 @@ use eframe::egui::{
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
-use studio_compiler::{Icon, MediaKind, NodeType, Registry, Role, ValueType};
+use studio_compiler::{Icon, MediaKind, NodeType, Registry, Role};
 use studio_model::commands::{self as cmd, Holds, Place};
 use studio_model::{Block, Ease, Effect, Id, Key as Keyframe, Node, Preset, Scene, Transaction};
 
@@ -216,6 +216,14 @@ struct Row<'a> {
     nodes: Vec<Animated<'a>>,
 }
 
+/// The rows in a closed group that are tagged, from front to back. A group with a
+/// tag has its own, and one without only gives the ones inside of it.
+fn kept<'a>(scene: &'a Scene, group: &Id, left: usize) -> Vec<&'a Id> {
+    let rows = scene.groups.get(group).filter(|_| left > 0).into_iter().flat_map(|g| &g.rows);
+    let inside = |id: &'a Id| if scene.is_tagged(id) { vec![id] } else { kept(scene, id, left - 1) };
+    rows.flat_map(inside).collect()
+}
+
 /// The visible rows, from front to back.
 fn rows<'a>(scene: &'a Scene, closed: &HashSet<Id>) -> Vec<Row<'a>> {
     let mut out = vec![];
@@ -232,9 +240,8 @@ fn rows<'a>(scene: &'a Scene, closed: &HashSet<Id>) -> Vec<Row<'a>> {
         if let Some(group) = scene.groups.get(id) {
             let open = !closed.contains(id);
             out.push(Row { group: Some(open), ..Row::new(id, &*group.name, depth) });
-            if open {
-                stack.extend(group.rows.iter().rev().map(|id| (id, depth + 1)));
-            }
+            let inside = if open { group.rows.iter().collect() } else { kept(scene, id, scene.groups.len()) };
+            stack.extend(inside.into_iter().rev().map(|id| (id, depth + 1)));
         } else if let Some(layer) = scene.layers.get(id) {
             out.push(Row::new(id, &*layer.name, depth));
         }
@@ -359,18 +366,60 @@ pub fn placed(scene: &Scene, added: (Transaction, Id), place: Option<Place>) -> 
     Ok((Transaction { label, ..t }, id))
 }
 
-/// The types of nodes that drawings on a layer can have besides strokes and
-/// fills, and whether they do. Strokes and fills are in the list if the drawings
-/// don't have them, since they show a picture.
-pub fn parts<'a>(registry: &'a Registry, scene: &Scene, layer: &Id) -> Vec<(&'a dyn NodeType, bool)> {
-    let Some(record) = scene.layers.get(layer).filter(|_| cmd::layer_holds(scene, layer) != Some(Holds::Effects)) else { return vec![] };
-    let groups = || record.blocks.iter().filter_map(|b| scene.groups.get(&scene.blocks.get(b)?.places));
-    let has = |kind: &str| groups().flat_map(|g| &g.nodes).any(|n| scene.nodes.get(n).is_some_and(|n| n.kind == kind));
-    let more = |t: &&dyn NodeType| !BASIC.contains(&t.id()) || record.parts.iter().any(|p| p == t.id()) || !record.blocks.is_empty() && !has(t.id());
-    let kinds = registry.types().filter(|t| t.in_drawing() && more(t));
+/// Starts a drawing on a layer whose drawings have a node already, or adds one that
+/// decides which cels show. Returns the layer and the node.
+fn drawing_here(scene: &Scene, layer: &Id, frame: i32, node: &Node, times: bool) -> Result<(Transaction, Option<Id>, Id), cmd::Refused> {
+    let (first, block) = cmd::add_drawing(scene, layer, frame)?;
+    let after = scene.with(&first);
+    let group = after.blocks[&block].places.clone();
+    if times {
+        let mut found = None;
+        let all = first.then(scene, |s| cmd::add_timing(s, &group, node.clone()).map(|(t, id)| {
+            found = Some(id);
+            t
+        }))?;
+        return Ok((all, Some(layer.clone()), found.ok_or(cmd::Refused::NotHere)?));
+    }
+    let part = after.groups[&group].nodes.iter().find(|n| after.nodes.get(n).is_some_and(|n| n.kind == node.kind)).cloned();
+    Ok((first, Some(layer.clone()), part.ok_or(cmd::Refused::NotHere)?))
+}
+
+/// A node that the drawings on a layer have or could get.
+pub struct Part<'a> {
+    pub kind: &'a dyn NodeType,
+    /// See `Node::part`.
+    pub part: String,
+    pub name: String,
+    pub on: bool,
+}
+
+/// The name of a type, with the number in a part such as `core.fill#fill2`.
+fn numbered(label: &str, part: &str) -> String {
+    let (kind, own) = studio_model::split_part(part);
+    let node = Node { own: own.map(String::from), ..Node::new(kind) };
+    node.number().map_or(label.into(), |n| format!("{label} {n}"))
+}
+
+/// The nodes that all drawings on a layer can have, one of each type and any more
+/// of them that are there. A node that is on a layer by itself has none.
+pub fn parts<'a>(registry: &'a Registry, scene: &Scene, layer: &Id) -> Vec<Part<'a>> {
+    let Some(record) = scene.layers.get(layer).filter(|l| l.node.is_none() && cmd::layer_holds(scene, layer) != Some(Holds::Effects)) else { return vec![] };
+    let placed = scene.placed_on(layer);
+    if placed.iter().any(|p| scene.nodes.contains_key(*p)) {
+        return vec![];
+    }
+    let mut has: Vec<String> = placed.iter().flat_map(|p| scene.nodes_in(p)).filter_map(|n| scene.nodes.get(n)).filter(|n| n.drawing.is_some()).map(|n| n.part()).collect();
     // An empty layer goes by what its next drawing will have.
-    let next = if record.blocks.is_empty() { cmd::new_parts(scene, layer) } else { record.parts.clone() };
-    kinds.map(|t| (t, next.iter().any(|p| p == t.id()) || has(t.id()))).collect()
+    has.extend(if record.blocks.is_empty() { cmd::new_parts(scene, layer) } else { record.parts.clone() });
+    has.sort();
+    has.dedup();
+    let mut out = vec![];
+    for kind in registry.types().filter(|t| t.in_drawing()) {
+        out.push(Part { kind, part: kind.id().into(), name: kind.label().into(), on: has.iter().any(|p| p == kind.id()) });
+        let more = has.iter().map(|p| (p, studio_model::split_part(p))).filter(|(_, (k, own))| *k == kind.id() && own.is_some());
+        out.extend(more.map(|(p, _)| Part { kind, part: p.clone(), name: numbered(kind.label(), p), on: true }));
+    }
+    out
 }
 
 /// The length of the first block of a node from the graph, in frames.
@@ -390,7 +439,7 @@ fn placeable(look: Look, group: &Id) -> Vec<(Entry, Id)> {
     for id in &record.nodes {
         let Some(node) = scene.nodes.get(id) else { continue };
         let effect = look.registry.get(&node.kind, node.kind_version).is_some_and(|t| !matches!(t.role(), Role::Composite | Role::Value));
-        if effect && node.drawing.is_none() {
+        if effect && !node.draws() {
             let name = label(look.registry, node);
             let same = record.nodes.iter().filter(|n| scene.nodes.get(n).is_some_and(|n| n.kind == node.kind)).count();
             let name = input(id).filter(|_| same > 1).map_or(name.clone(), |from| format!("{name} on {from}"));
@@ -412,11 +461,17 @@ fn placeable(look: Look, group: &Id) -> Vec<(Entry, Id)> {
     out
 }
 
+/// A box to tag a layer, a group or a node with.
+fn tag_box(ui: &mut Ui, scene: &Scene, id: &Id, actions: &mut Vec<Action>) {
+    let mut on = scene.is_tagged(id);
+    if ui.checkbox(&mut on, "Tagged").on_hover_text("Stays here while its group is closed. In a drawing, the first tagged node is what gets selected").clicked() {
+        actions.push(Action::Change(cmd::set_tagged(scene, std::slice::from_ref(id), on).map_err(|e| e.to_string())));
+        ui.close();
+    }
+}
+
 /// What the list of things to add calls a layer with pictures.
 const BITMAP: &str = "Bitmap";
-
-/// What every drawing has.
-pub const BASIC: [&str; 2] = [cmd::STROKE, "core.fill"];
 
 impl Timeline {
     pub fn new() -> Timeline {
@@ -1171,15 +1226,8 @@ impl Timeline {
             return self.place_menu(ui, look, frame, actions);
         }
         let search = &mut adding.search;
-        let effects = look.registry.types().filter(|t| matches!(t.role(), Role::PerLayer | Role::Flatten) || t.role() == Role::Source && !t.in_drawing());
-        // What decides the drawings goes into the one that is selected.
-        let drawn = look.selected.filter(|id| look.scene.layers.contains_key(*id)).and_then(|id| look.scene.active_block(id, frame));
-        let drawn = drawn.map(|a| &a.block.places).filter(|p| look.scene.groups.contains_key(*p) && look.scene.drawing_of(p).is_some());
-        let timing = |t: &&dyn NodeType| drawn.is_some() && t.outputs().iter().any(|o| o.kind == ValueType::Timing);
-        let effects = effects.chain(look.registry.types().filter(timing));
-        // So do more parts of a drawing, on every drawing of the layer.
-        let missing = look.selected.map_or(vec![], |layer| parts(look.registry, look.scene, layer));
-        let effects = effects.chain(missing.iter().filter(|p| !p.1).map(|p| p.0));
+        // Everything that the graph can add, too. A bitmap is among the media.
+        let nodes = look.registry.types().filter(|t| t.id() != cmd::BITMAP);
         let mut choices: Vec<(Entry, New)> = vec![(Entry::new("Presets", "Drawing"), New::Drawing)];
         let presets = look.scene.presets.iter().filter(|(id, _)| **id != Preset::drawing_id());
         choices.extend(presets.map(|(id, p)| (Entry::new("Presets", &p.name), New::Preset(id.clone()))));
@@ -1187,7 +1235,7 @@ impl Timeline {
         choices.push((Entry::new("Layers", "Group"), New::Group));
         choices.push((Entry::new("Media", BITMAP), New::Bitmap));
         choices.push((Entry::new("Sound", "Sound file..."), New::Sound));
-        choices.extend(effects.map(|t| (Entry::of(t), New::Node(new_node(t, look.page, frame)))));
+        choices.extend(nodes.map(|t| (Entry::of(t), New::Node(new_node(t, look.page, frame)))));
         let names: Vec<Entry> = choices.iter().map(|c| c.0.clone()).collect();
         match search.show(ui, &names) {
             Answer::Waiting => {}
@@ -1209,10 +1257,40 @@ impl Timeline {
                 let Some(kind) = look.registry.get(&node.kind, node.kind_version) else { return };
                 let drawn = layer.and_then(|id| scene.active_block(id, frame)).map(|a| &a.block.places);
                 let drawn = drawn.filter(|p| scene.groups.contains_key(*p) && scene.drawing_of(p).is_some());
-                if kind.in_drawing() {
-                    match layer.filter(|l| cmd::layer_holds(scene, l) != Some(Holds::Effects)) {
-                        Some(layer) => actions.push(Action::Part { layer: layer.clone(), kind: node.kind, add: true }),
-                        None => actions.push(Action::Say(format!("\"{}\" is part of a drawing. Select a layer with drawings first", kind.label()))),
+                let times = crate::graph::times(look.registry, &node);
+                if kind.in_drawing() || times {
+                    let part = kind.in_drawing();
+                    // Without a drawing on this frame, the layer can still get one.
+                    let free = layer.filter(|l| drawn.is_none() && cmd::layer_holds(scene, l) != Some(Holds::Effects) && scene.active_block(l, frame).is_none());
+                    let lacks = |l: &&Id| parts(look.registry, scene, l).iter().any(|p| p.part == node.kind && !p.on);
+                    if let Some(layer) = layer.filter(|l| part && (drawn.is_some() || free.is_some() && lacks(l))) {
+                        return actions.push(Action::Part { layer: layer.clone(), kind: node.kind, add: true });
+                    }
+                    let shows = part.then(|| kind.role() != Role::Value);
+                    // A Brush that is on a layer by itself.
+                    let alone = layer.filter(|l| scene.placed_on(l).iter().any(|p| scene.nodes.get(*p).is_some_and(|n| n.kind == cmd::STROKE)));
+                    let timed = alone.and_then(|l| crate::graph::shown(scene, l, frame)).or(drawn).filter(|p| times && scene.timed_by(p).is_none());
+                    let new_brush = || {
+                        let (t, [id, node]) = cmd::add_drawn_node(scene, &parent, &layer_name(scene), frame, node.clone())?;
+                        Ok((placed(scene, (t, id.clone()), place.clone())?.0, Some(id), node))
+                    };
+                    let made = match (timed, free) {
+                        (Some(place), _) => cmd::add_timing(scene, place, node).map(|(t, node)| (t, layer.filter(|_| alone.is_none()).cloned(), node)),
+                        _ if alone.is_some() && part && node.kind != cmd::STROKE => {
+                            cmd::add_follower(scene, alone.expect("there is one"), node, shows == Some(true)).map(|(t, node)| (t, None, node))
+                        }
+                        (None, Some(layer)) if alone.is_none() => drawing_here(scene, layer, frame, &node, times),
+                        _ if node.kind == cmd::STROKE => new_brush(),
+                        _ => cmd::add_drawing_with(scene, &parent, &layer_name(scene), frame, node, shows)
+                            .and_then(|(t, [id, node])| Ok((placed(scene, (t, id.clone()), place)?.0, Some(id), node))),
+                    };
+                    match made {
+                        Ok((t, layer, node)) => {
+                            self.closed.remove(&parent);
+                            actions.push(Action::Change(Ok(t)));
+                            actions.push(Action::Inside { layer, node });
+                        }
+                        Err(e) => actions.push(Action::Change(Err(e.to_string()))),
                     }
                     return;
                 }
@@ -1221,19 +1299,17 @@ impl Timeline {
                     let kind = if node.kind == "core.video" { MediaKind::Video } else { MediaKind::Series };
                     return actions.push(Action::Import { what: Choice::Media { kind, folder: false }, layer: look.selected.cloned(), frame });
                 }
-                if crate::graph::times(look.registry, &node) {
-                    match drawn.map(|group| cmd::add_timing(scene, group, node)) {
-                        Some(Ok((t, node))) => {
+                // What gives values, or puts pictures together, works on every frame.
+                if matches!(kind.role(), Role::Value | Role::Composite) {
+                    match cmd::add_graph_node(scene, &parent, node, None) {
+                        Ok((t, node)) => {
                             actions.push(Action::Change(Ok(t)));
-                            actions.extend(layer.map(|layer| Action::Inside { layer: Some(layer.clone()), node }));
+                            actions.push(Action::Inside { layer: None, node });
+                            actions.push(Action::Say(format!("Added a {} node. It has no block, since it works on every frame. Connect it in the graph", kind.label())));
                         }
-                        Some(Err(e)) => actions.push(Action::Change(Err(e.to_string()))),
-                        None => actions.push(Action::Say(format!("\"{}\" goes into a drawing. Select one that is on this frame first", kind.label()))),
+                        Err(e) => actions.push(Action::Change(Err(e.to_string()))),
                     }
                     return;
-                }
-                if matches!(kind.role(), Role::Value | Role::Composite) {
-                    return actions.push(Action::Say(format!("\"{}\" has no place on the timeline. Add it in the graph", kind.label())));
                 }
                 // On the selected layer, unless that is for drawings.
                 match layer.filter(|id| cmd::layer_holds(scene, id) != Some(Holds::Drawings)) {
@@ -1548,15 +1624,16 @@ impl Timeline {
                     }
                 }
                 ui.separator();
+                tag_box(ui, look.scene, row.id, actions);
                 let mut onion = cmd::in_onion_skin(look.scene, row.id);
                 if ui.checkbox(&mut onion, "Include in onion skin").clicked() {
                     actions.push(Action::Change(cmd::set_onion_skin(look.scene, row.id, onion).map_err(|e| e.to_string())));
                     ui.close();
                 }
-                for (kind, mut on) in parts(look.registry, look.scene, row.id) {
-                    let hint = format!("Every drawing on this layer has a {} node", kind.label());
-                    if ui.checkbox(&mut on, format!("{} on this layer", kind.label())).on_hover_text(hint).clicked() {
-                        actions.push(Action::Part { layer: row.id.clone(), kind: kind.id().into(), add: on });
+                for Part { part, name, mut on, .. } in parts(look.registry, look.scene, row.id) {
+                    let hint = format!("Every drawing on this layer has a {name} node");
+                    if ui.checkbox(&mut on, format!("{name} on this layer")).on_hover_text(hint).clicked() {
+                        actions.push(Action::Part { layer: row.id.clone(), kind: part, add: on });
                         ui.close();
                     }
                 }
@@ -1847,6 +1924,10 @@ mod tests {
                     Action::Change(Err(e)) | Action::Say(e) => self.said = Some(e),
                     Action::Select(id) => (self.selected, self.inside) = (Some(id), None),
                     Action::Inside { layer, node } => (self.selected, self.inside) = (layer, Some(node)),
+                    Action::Part { layer, kind, add: true } => {
+                        let shows = self.registry.get(&kind, 1).unwrap().role() != Role::Value;
+                        self.editor.apply(cmd::add_part_to_layer(self.editor.scene(), &layer, &Node::new(&kind), shows).unwrap()).unwrap();
+                    }
                     Action::Part { .. } | Action::Import { .. } | Action::Refer(_) | Action::NewLayer { .. } => {}
                 }
             }
@@ -1899,6 +1980,106 @@ mod tests {
             };
             rows(scene, &HashSet::new()).iter().map(|r| format!("{}{}{}", ">".repeat(r.depth), r.name, blocks(r.id))).collect::<Vec<_>>().join(", ")
         }
+    }
+
+    #[test]
+    fn every_node_can_be_added() {
+        let kinds: Vec<(String, bool)> = Test::new().registry.types().map(|t| (t.id().to_string(), t.imports())).collect();
+        for (kind, imports) in kinds {
+            // With and without a layer that it could go on.
+            for selected in [true, false] {
+                let mut t = Test::new();
+                t.selected = if selected { t.editor.scene().groups[&Id::root()].rows.first().cloned() } else { None };
+                let count = |t: &Test| t.editor.scene().nodes.values().filter(|n| n.kind == kind).count();
+                let before = count(&t);
+                t.timeline.want(Item::Kind(kind.clone()));
+                t.frame(vec![], NONE);
+                // These start with choosing a file.
+                assert!(count(&t) > before || imports, "{kind} {selected} {:?}", t.said);
+                if let Some(node) = t.inside.clone() {
+                    assert_eq!(t.editor.scene().nodes[&node].kind, kind);
+                }
+                assert!(t.editor.problems().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn nodes_beside_a_brush_get_its_timing() {
+        let mut t = Test::new();
+        t.selected = None;
+        t.add("brush");
+        // A node on a layer, without a group.
+        let brush = t.inside.clone().unwrap();
+        let layer = t.editor.scene().layer_of(&brush).unwrap().clone();
+        assert_eq!(t.rows(), "layer 1 0-1, a 4-10, b 4-10, c 4-10");
+        for (name, kind) in [("fill", cmd::FILL), ("sketch", cmd::SKETCH), ("drawing peg", cmd::DRAWING_PEG)] {
+            t.selected = Some(layer.clone());
+            t.add(name);
+            let node = t.inside.clone().unwrap();
+            assert_eq!((&*t.editor.scene().nodes[&node].kind, t.said.take()), (kind, None));
+            assert_eq!(t.editor.scene().follows(&node, 0).map(|f| f.0), Some(&layer), "{kind}");
+        }
+        t.selected = Some(layer.clone());
+        t.add("lip-sync");
+        let timed = t.editor.scene().wires.values().any(|w| w.to == brush && Some(&w.from) == t.inside.as_ref());
+        assert!(timed, "{:?}", t.said);
+        assert_eq!(t.rows(), "layer 1 0-1, a 4-10, b 4-10, c 4-10");
+        t.selected = Some(layer);
+        t.add("brush");
+        assert_eq!(t.rows(), "layer 2 0-1, layer 1 0-1, a 4-10, b 4-10, c 4-10");
+        assert!(t.editor.problems().is_empty());
+    }
+
+    #[test]
+    fn what_is_tagged_stays_when_its_group_is_closed() {
+        let mut t = Test::new();
+        let root = Id::root();
+        let [a, b, c] = [0, 1, 2].map(|i| t.editor.scene().groups[&root].rows[i].clone());
+        let (change, inner) = cmd::group_items(t.editor.scene(), &[a.clone(), b.clone()], "inner").unwrap();
+        t.editor.apply(change).unwrap();
+        let (change, outer) = cmd::group_items(t.editor.scene(), &[inner.clone(), c], "outer").unwrap();
+        t.editor.apply(change).unwrap();
+        let (change, blur) = cmd::add_graph_node(t.editor.scene(), &inner, Node::new("core.blur"), None).unwrap();
+        t.editor.apply(change).unwrap();
+        let shown = |t: &mut Test| {
+            t.frame(vec![], NONE);
+            let scene = t.editor.scene().clone();
+            let look = Look { scene: &scene, registry: &t.registry, selected: None, node: None, bypassed: &HashSet::new(), page: [1920, 1080], sounds: &t.sounds, rate: [24, 1], refers: false };
+            t.timeline.rows(look).iter().map(|r| format!("{}{}", ">".repeat(r.depth), r.name)).collect::<Vec<_>>().join(", ")
+        };
+        let tag = |t: &mut Test, id: &Id, on: bool| t.editor.apply(cmd::set_tagged(t.editor.scene(), std::slice::from_ref(id), on).unwrap()).unwrap();
+        assert_eq!(shown(&mut t), "outer, >inner, >>a, >>b, >c");
+        t.timeline.closed.insert(outer.clone());
+        assert_eq!(shown(&mut t), "outer");
+        // Also from groups further in. A node without a block gets a row.
+        tag(&mut t, &b, true);
+        tag(&mut t, &blur, true);
+        assert_eq!(shown(&mut t), "outer, >b, >Fast blur");
+        // A group with a tag shows itself instead.
+        tag(&mut t, &inner, true);
+        assert_eq!(shown(&mut t), "outer, >inner, >>a, >>b, >>Fast blur");
+        t.timeline.closed.insert(inner.clone());
+        assert_eq!(shown(&mut t), "outer, >inner, >>b, >>Fast blur");
+        for id in [&inner, &b, &blur] {
+            tag(&mut t, id, false);
+        }
+        assert_eq!(shown(&mut t), "outer");
+
+        // The row of a drawing stands for its Brush. More tags get more rows, also
+        // while the layer is closed.
+        t.timeline.closed = HashSet::from([a.clone()]);
+        let node = |t: &Test, kind: &str| {
+            let scene = t.editor.scene();
+            scene.nodes_in(scene.placed_on(&a)[0]).into_iter().find(|n| scene.nodes[*n].kind == kind).unwrap().clone()
+        };
+        let [brush, fill] = [cmd::STROKE, cmd::FILL].map(|k| node(&t, k));
+        assert_eq!(t.editor.scene().main_node(t.editor.scene().placed_on(&a)[0]), Some(&brush));
+        tag(&mut t, &fill, true);
+        assert_eq!(shown(&mut t), "outer, >inner, >>a, >>>Fill, >>b, >c");
+        tag(&mut t, &brush, false);
+        assert_eq!(t.editor.scene().main_node(t.editor.scene().placed_on(&a)[0]), Some(&fill));
+        assert_eq!(shown(&mut t), "outer, >inner, >>a, >>b, >c");
     }
 
     #[test]

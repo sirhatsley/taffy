@@ -82,19 +82,21 @@ pub struct GpuShape {
     pub first: u32,
     /// Half the width of a pencil stroke.
     pub radius: f32,
+    /// How many curves it has.
+    pub count: u32,
 }
 
 impl GpuShape {
     /// The words for the shader.
     pub fn words(&self) -> [u32; 8] {
         let [r, g, b, a] = self.color.map(f32::to_bits);
-        [r, g, b, a, self.kind as u32, self.first, self.radius.to_bits(), 0]
+        [r, g, b, a, self.kind as u32, self.first, self.radius.to_bits(), self.count]
     }
 }
 
 /// Converted shapes for each cel, kept while the cel doesn't change.
 #[derive(Default)]
-pub(crate) struct Shapes(HashMap<Id, (Arc<Cel>, CelShapes)>);
+pub(crate) struct Shapes(HashMap<(Id, Option<String>), (Arc<Cel>, CelShapes)>);
 
 #[derive(Clone, Default)]
 pub(crate) struct CelShapes {
@@ -138,19 +140,21 @@ impl<'a> Use<'a> {
 }
 
 impl Shapes {
-    pub fn of(&mut self, id: &Id, cel: &Arc<Cel>) -> CelShapes {
-        if let Some((from, shapes)) = self.0.get(id)
+    /// What a node shows of a cel, given its [`Node::own`](studio_model::Node::own).
+    pub fn of(&mut self, id: &Id, cel: &Arc<Cel>, own: Option<&str>) -> CelShapes {
+        let key = (id.clone(), own.map(String::from));
+        if let Some((from, shapes)) = self.0.get(&key)
             && Arc::ptr_eq(from, cel)
         {
             return shapes.clone();
         }
-        let shapes = cel.art.as_ref().map(|art| CelShapes {
+        let shapes = cel.art.as_ref().map(|art| art.own(own)).map(|art| CelShapes {
             strokes: Arc::new(ShapeSet::strokes(art)),
             fills: Arc::new(ShapeSet::fills(art)),
             sketches: Arc::new(ShapeSet::sketches(art)),
         });
         let shapes = shapes.unwrap_or_default();
-        self.0.insert(id.clone(), (cel.clone(), shapes.clone()));
+        self.0.insert(key, (cel.clone(), shapes.clone()));
         shapes
     }
 }
@@ -168,10 +172,10 @@ fn mapped(result: MapResult, node: &str) -> Result<[f32; 2], (MapResult, &str)> 
     }
 }
 
-/// A stroke alone, as the shapes of a cel.
-fn only(stroke: &Stroke) -> CelShapes {
-    let alone = Arc::new(ShapeSet::new(Shape::stroke(stroke).into_iter().collect()));
-    if stroke.pencil.is_some() { CelShapes { sketches: alone, ..CelShapes::default() } } else { CelShapes { strokes: alone, ..CelShapes::default() } }
+/// A stroke alone, as the shapes of a cel. With `sketch`, it is part of the sketch.
+fn only(stroke: &Stroke, sketch: bool) -> CelShapes {
+    let set = Arc::new(ShapeSet::new(Shape::line(stroke).into_iter().collect()));
+    if sketch { CelShapes { sketches: set, ..CelShapes::default() } } else { CelShapes { strokes: set, ..CelShapes::default() } }
 }
 
 /// Compiles frames. Keep one for as long as a project is open, so shaders and
@@ -305,7 +309,7 @@ impl Compiler {
         let (id, _) = with.scene.nodes.get_key_value(effect.id)?;
         let layer = effect.layer.and_then(|l| with.scene.layers.get_key_value(l)).map(|l| l.0);
         let effect = Effect { id, layer, ..*effect };
-        let own = effect.cel.and_then(|c| with.scene.cels.get_key_value(c)).map(|(id, cel)| shapes.of(id, cel)).unwrap_or_default();
+        let own = effect.cel.and_then(|c| with.scene.cels.get_key_value(c)).map(|(id, cel)| shapes.of(id, cel, effect.node.own.as_deref())).unwrap_or_default();
         let view = View { unit: with.unit, scale: with.scale, pixel: with.pixel, pointer: with.pointer, tool_values: with.tool_values, tool: with.tool };
         let tools = Tools { registry: &self.registry, shapes: &mut shapes, known: &mut known, bypassed: &self.bypassed, tool: self.tool.as_ref(), editing: self.editing.as_ref(), colors, files: self.files() };
         let place = Place::of(with.scene, &Effect { node: &with.scene.nodes[id], cel: None, ..effect });
@@ -443,7 +447,10 @@ impl Compiler {
         cel: &Id,
         stroke: &Stroke,
     ) -> Frame {
-        self.compile_with(scene, colors, frame, Some(Live { cel: cel.clone(), shapes: only(stroke) }))
+        let node = self.tool.as_ref().and_then(|t| scene.nodes.get(&t.0)).filter(|n| n.draws());
+        let sketch = node.is_some_and(|n| n.kind == cmd::SKETCH);
+        let own = node.and_then(|n| n.own.clone());
+        self.compile_with(scene, colors, frame, Some(Live { cel: cel.clone(), own, shapes: only(stroke, sketch) }))
     }
 
     fn compile_with(
@@ -594,8 +601,9 @@ impl Builder<'_> {
                 kind: shape.kind,
                 first,
                 radius: shape.radius,
+                count: shape.curves.len() as u32,
             });
-            first += shape.curves.len() as u32;
+            first += shape.rows() as u32;
         }
         self.sets.insert(Arc::as_ptr(set), range);
         range

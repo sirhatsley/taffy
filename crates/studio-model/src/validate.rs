@@ -26,7 +26,10 @@ impl fmt::Display for Problem {
 /// Checks one cel's art. This is separate because a scene can hold millions of
 /// points, and only an edited cel needs checking again.
 pub(crate) fn validate_cel(id: &Id, cel: &Cel) -> Option<Problem> {
-    let art = cel.art.as_ref()?;
+    cel.art.as_ref()?.all().find_map(|art| validate_art(id, art))
+}
+
+fn validate_art(id: &Id, art: &Art) -> Option<Problem> {
     let point_ok = |p: &PathPoint| p.numbers().iter().all(|n| n.is_finite());
     let color_ok = |c: &Color| match c {
         Color::Fixed { rgba, .. } => rgba.iter().all(|n| n.is_finite()),

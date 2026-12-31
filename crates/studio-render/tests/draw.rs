@@ -120,7 +120,7 @@ fn tiles_and_passes_do_not_change_the_image() {
             add(&mut e, |s| cmd::add_drawing(s, &layer, 0));
             let rgba = [r.next(0.0, 2.0), r.next(0.0, 1.0), r.next(0.0, 1.0), r.next(0.3, 1.3)];
             let points = (0..3).map(|_| StrokePoint { path: r.path(), width: r.next(0.0, 30.0) }).collect();
-            let stroke = Stroke { id: Id::new("s"), color: color(rgba), points, pencil: None, extra: vec![] };
+            let stroke = Stroke { id: Id::new("s"), color: color(rgba), points, pencil: None, brush: vec![], extra: vec![] };
             act(&mut e, |s| cmd::draw_stroke(s, &layer, 0, stroke, false));
             if r.next(0.0, 1.0) < 0.5 {
                 let contours = vec![(0..3).map(|_| r.path()).collect()];
@@ -312,7 +312,7 @@ fn a_blur_keeps_the_amount_of_color_and_a_boil_changes_over_time() {
 
     let mut e = Editor::new(Scene::new("Test", 12));
     let drawing = square(&mut e, [40.0, 40.0], 40.0, [1.0; 4]);
-    let boil = modifier_with(&mut e, Some(&drawing), "core.boil", &[("amount", vec![6.0]), ("size", vec![20.0])]);
+    let boil = modifier_with(&mut e, Some(&drawing), "core.boil", &[("amount", vec![6.0]), ("size", vec![20.0]), ("hold", vec![2.0])]);
     for layer in [&drawing, &boil] {
         let block = e.scene().layers[layer].blocks[0].clone();
         act(&mut e, |s| cmd::resize_block(s, &block, 12));
@@ -367,7 +367,7 @@ fn a_pencil_stroke_has_one_width_and_its_opacity_changes_along_the_way() {
     };
     // It goes right, and then back over itself.
     let points = vec![point(10.0, 0.0, 100.0, 0.0), point(110.0, -100.0, -50.0, 1.0), point(60.0, 50.0, 0.0, 0.2)];
-    let stroke = Stroke { id: Id::new("s"), color: color([1.0, 0.0, 0.0, 1.0]), points, pencil: Some(10.0), extra: vec![] };
+    let stroke = Stroke { id: Id::new("s"), color: color([1.0, 0.0, 0.0, 1.0]), points, pencil: Some(10.0), brush: vec![], extra: vec![] };
     act(&mut e, |s| cmd::edit_art(s, &cel, "", |a| a.sketches.push(stroke)));
     let mut compiler = Compiler::new(Registry::builtin());
     compiler.set_editing(BTreeMap::new());

@@ -31,7 +31,17 @@ pub fn members<'a>(scene: &'a Scene, group: &Id) -> Vec<&'a Id> {
 
 /// Whether a group is part of the timeline, rather than placed by a block.
 pub fn holds_rows(scene: &Scene, id: &Id) -> bool {
-    *id == Id::root() || scene.groups.values().any(|g| g.rows.contains(id))
+    let mut at = id;
+    for _ in 0..=scene.groups.len() {
+        if *at == Id::root() {
+            return true;
+        }
+        match scene.groups.iter().find(|(_, g)| g.rows.contains(at)) {
+            Some((up, _)) => at = up,
+            None => return false,
+        }
+    }
+    false
 }
 
 pub fn is_composite(scene: &Scene, id: &Id) -> bool {
@@ -84,7 +94,9 @@ pub fn composite(scene: &Scene, group: &Id) -> Option<Id> {
 /// Changes a scene from an older format. In format 1, groups had no composite
 /// node: everything went to the group's output, and the parts of a drawing did
 /// so without wires. Before format 3, effects accepted several wires. Before
-/// format 6, wires ended at layers, and layers could share a drawing.
+/// format 6, wires ended at layers, and layers could share a drawing. Before format
+/// 8, the parts of a drawing got its strokes instead of its timing, and its pegs
+/// weren't connected to its composite.
 pub fn upgrade(scene: &Scene, version: u32) -> Transaction {
     let mut b = Builder::new(scene);
     let groups: Vec<Id> = if version < 2 { scene.groups.keys().cloned().collect() } else { vec![] };
@@ -125,6 +137,16 @@ pub fn upgrade(scene: &Scene, version: u32) -> Transaction {
     }
     if version < 6 {
         b.split_layers();
+    }
+    b.send_timing();
+    if version < 8 {
+        b.gather_pegs();
+        // The strokes stood for a drawing, without saying so.
+        for places in scene.layers.keys().flat_map(|l| scene.placed_on(l)).filter(|p| scene.groups.contains_key(*p)) {
+            if let Some(main) = b.scene.main_node(places).cloned() {
+                let _ = b.edit_node(&main, |n| n.tagged = true);
+            }
+        }
     }
     b.done("Upgrade")
 }
@@ -299,6 +321,7 @@ impl Builder {
             let left = &self.scene.layers[&on];
             return if left.blocks.is_empty() && left.sounds.is_empty() { self.remove(&on) } else { Ok(()) };
         }
+        let placed = self.scene.placed_with(id).cloned().filter(|p| p != id);
         if let Some(parent) = parent(&self.scene, id) {
             self.edit_group(&parent, |g| {
                 g.rows.retain(|r| r != id);
@@ -318,6 +341,11 @@ impl Builder {
         } else {
             get(&self.scene.nodes, id)?;
             self.push(Edit::Node(id.clone(), None));
+        }
+        // Without anything to draw with, the group shows no drawings.
+        if let Some(places) = placed.filter(|p| self.scene.drawing_of(p).is_none()) {
+            let blocks: Vec<(Id, Block)> = self.scene.blocks.iter().filter(|(_, b)| b.places == places && !b.cels.is_empty()).map(|(id, b)| (id.clone(), Block::clone(b))).collect();
+            blocks.into_iter().for_each(|(id, b)| self.push(Edit::Block(id, Some(Arc::new(Block { cels: vec![], ..b })))));
         }
         Ok(())
     }
@@ -368,6 +396,28 @@ impl Builder {
         Ok(new)
     }
 
+    /// Gives copied nodes that are in the same drawing as before art of their own,
+    /// which starts out the same. They get their timing from the same node.
+    pub(super) fn own_art(&mut self, names: &BTreeMap<Id, Id>) -> Result<()> {
+        let old = self.scene.clone();
+        for (from, to) in names.iter().filter(|(from, _)| old.nodes.get(from).is_some_and(|n| n.draws())) {
+            let node = &old.nodes[from];
+            let cels: Vec<Id> = old.drawings_for(from).into_iter().filter_map(|d| old.drawings.get(d)).flat_map(|d| d.cels.iter().cloned()).collect();
+            let new = self.free_own(from, &node.kind);
+            for cel in cels {
+                let has = |c: &Arc<Cel>| c.art.as_ref().map(|a| a.own(node.own.as_deref()).clone());
+                if let Some(art) = self.scene.cels.get(&cel).and_then(has).filter(|a| Art { more: BTreeMap::new(), ..a.clone() } != Art::default()) {
+                    self.change_art(&cel, |a| a.set_own(Some(&new), art))?;
+                }
+            }
+            self.edit_node(to, |n| (n.own, n.tagged) = (Some(new), false))?;
+            for wire in old.wires.values().filter(|w| w.to == *from && w.socket == crate::TIMING && !names.contains_key(&w.from)) {
+                self.wire_output(&wire.from, &wire.output, to, &wire.socket, false);
+            }
+        }
+        Ok(())
+    }
+
     /// Names a drawing after the layer that it is on.
     pub(super) fn name_after(&mut self, drawing: &Id, layer: &str) -> Result<()> {
         if !self.scene.groups.contains_key(drawing) {
@@ -415,11 +465,12 @@ pub fn reset_positions(scene: &Scene, level: &Id) -> Result<Transaction> {
 }
 
 /// Adds a node that is active on every frame. It isn't connected to anything.
+/// Without a position, the graph finds a free place for it.
 /// Returns the node.
-pub fn add_graph_node(scene: &Scene, group: &Id, mut node: Node, position: [f32; 2]) -> Result<(Transaction, Id)> {
+pub fn add_graph_node(scene: &Scene, group: &Id, mut node: Node, position: impl Into<Option<[f32; 2]>>) -> Result<(Transaction, Id)> {
     let mut b = Builder::new(scene);
     let id = Id::new("n");
-    node.position = Some(position);
+    node.position = position.into();
     node.always_active.get_or_insert(true);
     b.push(Edit::Node(id.clone(), Some(Arc::new(node))));
     b.edit_group(group, |g| g.nodes.push(id.clone()))?;
@@ -534,7 +585,10 @@ pub fn duplicate(scene: &Scene, ids: &[Id]) -> Result<(Transaction, Vec<Id>)> {
             out.push(names[id].clone());
             continue;
         }
-        let new = b.copy(id, &mut names, true)?;
+        let mut copied = BTreeMap::new();
+        let new = b.copy(id, &mut copied, true)?;
+        b.own_art(&copied)?;
+        names.extend(copied);
         b.edit_group(&home, |g| {
             // Just in front of the original.
             match g.rows.iter().position(|r| r == id) {
@@ -559,7 +613,7 @@ pub fn duplicate(scene: &Scene, ids: &[Id]) -> Result<(Transaction, Vec<Id>)> {
 /// they come together at the front one. Returns the new group.
 pub fn group_items(scene: &Scene, ids: &[Id], name: &str) -> Result<(Transaction, Id)> {
     let home = ids.first().and_then(|id| parent(scene, id)).ok_or(Refused::NotHere)?;
-    if !holds_rows(scene, &home) || ids.iter().any(|id| parent(scene, id).as_ref() != Some(&home)) {
+    if ids.iter().any(|id| parent(scene, id).as_ref() != Some(&home)) {
         return Err(Refused::NotHere);
     }
     // Layers go as a whole.
@@ -573,6 +627,14 @@ pub fn group_items(scene: &Scene, ids: &[Id], name: &str) -> Result<(Transaction
     group.rows = old.rows.iter().filter(|r| picked.contains(r)).cloned().collect();
     group.nodes = old.nodes.iter().filter(|n| chosen.contains(n)).cloned().collect();
     b.push(Edit::Group(id.clone(), Some(Arc::new(group))));
+    // In a drawing, the order of the nodes says what is in front.
+    let order = composite(scene, &home).filter(|_| !holds_rows(scene, &home)).map(|c| {
+        let mut all = crate::order::inputs(scene).remove(&c).unwrap_or_default();
+        let front = all.iter().position(|n| chosen.contains(*n)).unwrap_or(0);
+        all.insert(front, &id);
+        all.retain(|n| !chosen.contains(*n));
+        (c, all.into_iter().cloned().collect::<Vec<_>>())
+    });
     // Nodes have no row, so a group of only nodes goes where its input is.
     let mut feeding: BTreeSet<Id> = all.iter().cloned().collect();
     loop {
@@ -615,6 +677,12 @@ pub fn group_items(scene: &Scene, ids: &[Id], name: &str) -> Result<(Transaction
     }
     if let Some((to, socket)) = target {
         b.wire(&id, &to, &socket, through.iter().all(|w| w.automatic));
+    }
+    if let Some((composite, order)) = order.filter(|o| b.scene.nodes.contains_key(&o.0)) {
+        b.edit_node(&composite, |n| {
+            n.params.retain(|(key, _)| key != crate::order::ORDER);
+            n.params.push((crate::order::ORDER.into(), Value::Array(order.iter().map(Value::id).collect())));
+        })?;
     }
     Ok((b.done("Group"), id))
 }

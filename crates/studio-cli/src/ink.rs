@@ -254,7 +254,7 @@ fn stroke(points: &[P], width: &dyn Fn(f32) -> f32, color: &Color) -> Stroke {
         let path = PathPoint { position: points[i], handle_in: scale(handle(before), -1.0), handle_out: handle(after) };
         StrokePoint { path, width: width(i as f32 / last as f32) }
     };
-    Stroke { id: Id::new("s"), color: color.clone(), points: (0..=last).map(point).collect(), pencil: None, extra: vec![] }
+    Stroke { id: Id::new("s"), color: color.clone(), points: (0..=last).map(point).collect(), pencil: None, brush: vec![], extra: vec![] }
 }
 
 #[cfg(test)]

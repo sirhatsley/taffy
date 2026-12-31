@@ -1,4 +1,5 @@
 use studio_model::commands as cmd;
+use std::sync::Arc;
 use studio_model::*;
 
 fn run<T>(e: &mut Editor, f: impl FnOnce(&Scene) -> Result<(Transaction, T), cmd::Refused>) -> T {
@@ -24,10 +25,13 @@ fn a_sketch_is_added_to_every_drawing_on_a_layer() {
         let group = &s.groups[&s.blocks[block].places];
         let kinds: Vec<_> = group.nodes.iter().map(|n| s.nodes[n].kind.as_str()).collect();
         assert_eq!(kinds, ["core.stroke", "core.boilLines", "core.sketch", "core.fill", "core.drawingPeg", "core.composite"]);
-        let [stroke, sketch] = [0, 1].map(|i| &group.nodes[i]);
+        let [stroke, boil, sketch] = [0, 1, 2].map(|i| &group.nodes[i]);
         assert_eq!(s.nodes[stroke].drawing, s.nodes[sketch].drawing);
-        let from: Vec<_> = s.wires.values().filter(|w| w.to == *sketch).map(|w| (&w.from, &*w.output, &*w.socket)).collect();
-        assert_eq!(from, [(stroke, "strokes", "strokes")]);
+        // One that isn't known works with the strokes. The others only need the timing.
+        for (node, what) in [(boil, "strokes"), (sketch, "timing")] {
+            let from: Vec<_> = s.wires.values().filter(|w| w.to == *node).map(|w| (&w.from, &*w.output, &*w.socket)).collect();
+            assert_eq!(from, [(stroke, what, what)]);
+        }
         assert!(s.wires.values().any(|w| w.from == *sketch && w.to == group.nodes[5] && w.is_image()));
     }
     assert!(e.problems().is_empty());
@@ -66,7 +70,7 @@ fn rates_hold_pictures_from_where_they_start() {
     let cel = e.scene().cel_at(&layer, 0).unwrap().clone();
     let point = StrokePoint { path: PathPoint::default(), width: 0.5 };
     let color = Color::Fixed { space: "linear-srgb".into(), rgba: [0.0; 4] };
-    let stroke = Stroke { id: Id::new("s"), color, points: vec![point], pencil: Some(4.0), extra: vec![] };
+    let stroke = Stroke { id: Id::new("s"), color, points: vec![point], pencil: Some(4.0), brush: vec![], extra: vec![] };
     act(&mut e, |s| cmd::edit_art(s, &cel, "", |a| a.sketches.push(stroke)));
     let dir = std::env::temp_dir().join(format!("studio-parts-{}", Id::new("t")));
     store::save_scene(&dir, e.scene(), None).unwrap();
@@ -107,15 +111,15 @@ fn a_part_of_the_preset_can_be_left_out_on_a_layer() {
     run(&mut e, |s| cmd::add_drawing(s, &layer, 9));
     assert_eq!(e.scene().nodes.values().filter(|n| n.kind == "core.sketch").count(), 3);
     assert!(e.scene().layers[&layer].parts.is_empty() && e.scene().layers[&layer].without.is_empty());
-    // One without a picture isn't connected to the composite.
+    // Its pegs go to the composite, but no picture does.
     act(&mut e, |s| cmd::remove_part_from_layer(s, &layer, cmd::DRAWING_PEG));
     act(&mut e, |s| cmd::add_part_to_layer(s, &layer, &Node::new(cmd::DRAWING_PEG), false));
     let s = e.scene();
     let pegs: Vec<&Id> = s.nodes.iter().filter(|(_, n)| n.kind == cmd::DRAWING_PEG).map(|n| n.0).collect();
-    assert!(pegs.len() == 3 && pegs.iter().all(|p| s.wires.values().all(|w| w.from != **p) && s.wires.values().any(|w| w.to == **p && w.socket == cmd::STROKES)));
-    // Every part gets the strokes, which is where the timing is from.
+    assert!(pegs.len() == 3 && pegs.iter().all(|p| s.wires.values().filter(|w| w.from == **p).map(|w| (&*w.output, &*s.nodes[&w.to].kind)).eq([(cmd::PEGS, cmd::COMPOSITE)]) && s.wires.values().any(|w| w.to == **p && w.socket == TIMING)));
+    // Every part gets its timing from the Brush node.
     let parts = s.nodes.iter().filter(|(_, n)| n.drawing.is_some() && n.kind != cmd::STROKE);
-    assert!(parts.into_iter().all(|(id, _)| s.wires.values().any(|w| w.to == *id && w.socket == cmd::STROKES && s.nodes[&w.from].kind == cmd::STROKE)));
+    assert!(parts.into_iter().all(|(id, _)| s.wires.values().any(|w| w.to == *id && w.socket == TIMING && s.nodes[&w.from].kind == cmd::STROKE)));
 }
 
 #[test]
@@ -173,4 +177,246 @@ fn trimming_leaves_a_video_where_it_is() {
     // It only gets as long as there is room for.
     e.apply(cmd::fit_block(e.scene(), &block, 100).unwrap()).unwrap();
     assert_eq!(e.scene().blocks[&block].end(), 35);
+}
+
+#[test]
+fn pegs_are_wired_to_what_uses_them() {
+    let mut e = Editor::new(Scene::new("Shot", 48));
+    let root = Id::root();
+    let [arm, leg] = ["arm", "leg"].map(|n| run(&mut e, |s| cmd::add_drawing_layer(s, &root, n, 0)));
+    for (layer, names) in [(&arm, &["elbow", "hand"][..]), (&leg, &["foot"])] {
+        let cel = e.scene().cel_at(layer, 0).unwrap().clone();
+        let peg = |n: &&str| Peg { name: n.to_string(), at: [0.0; 2], extra: vec![] };
+        act(&mut e, |s| cmd::edit_art(s, &cel, "", |a| a.pegs = names.iter().map(peg).collect()));
+    }
+    let get = run(&mut e, |s| cmd::add_graph_node(s, &root, Node::new("core.getPeg"), None));
+    let sources = |s: &Scene| {
+        let layer = |w: &Wire| s.layers[s.layer_of(&cmd::parent(s, &w.from).unwrap()).unwrap()].name.clone();
+        let mut all: Vec<_> = s.wires.values().filter(|w| w.output == cmd::PEGS && w.to == get && w.socket == "peg").map(|w| layer(w)).collect();
+        all.sort();
+        all.join(" ")
+    };
+    let used = |s: &Scene| s.nodes[&get].params.iter().find_map(|(_, v)| cmd::read_peg_reference(v)).map(|r| r.1);
+    assert_eq!(sources(e.scene()), "");
+    // Choosing a peg connects it, also on drawings that are made later.
+    act(&mut e, |s| cmd::set_param(s, &get, "peg", cmd::peg_reference(&arm, "hand")));
+    assert_eq!(sources(e.scene()), "arm");
+    run(&mut e, |s| cmd::add_drawing(s, &arm, 5));
+    assert_eq!(sources(e.scene()), "arm arm");
+    act(&mut e, |s| cmd::set_param(s, &get, "peg", cmd::peg_reference(&leg, "foot")));
+    assert_eq!(sources(e.scene()), "leg");
+    // Connecting chooses one. A drawing stands for its pegs.
+    let drawing = e.scene().placed_on(&arm)[0].clone();
+    act(&mut e, |s| cmd::connect_value(s, &drawing, cmd::PEGS, &get, "peg"));
+    assert_eq!((sources(e.scene()), used(e.scene()).as_deref()), ("arm arm".into(), Some("elbow")));
+    // A copy is connected as well, and deleting the drawings ends that.
+    let copy = run(&mut e, |s| cmd::duplicate(s, std::slice::from_ref(&get))).remove(0);
+    assert_eq!(e.scene().wires.values().filter(|w| w.to == copy).count(), 2);
+    let blocks = e.scene().layers[&arm].blocks.clone();
+    act(&mut e, |s| cmd::remove_blocks(s, &blocks[..1]));
+    assert_eq!(sources(e.scene()), "arm");
+    e.undo();
+    // They come from the composite. If a drawing's pegs don't go there, nothing
+    // outside of it gets them, until they do again.
+    let peg = e.scene().nodes.iter().find(|(id, n)| n.kind == cmd::DRAWING_PEG && cmd::parent(e.scene(), id).as_ref() == Some(&drawing)).unwrap().0.clone();
+    let (wire, to) = e.scene().wires.iter().find(|(_, w)| w.from == peg).map(|(id, w)| (id.clone(), w.to.clone())).unwrap();
+    assert!(e.scene().wires.values().any(|w| w.from == to && w.to == get));
+    act(&mut e, |s| cmd::disconnect(s, &wire));
+    assert_eq!((sources(e.scene()), used(e.scene()).as_deref()), ("arm".into(), Some("elbow")));
+    act(&mut e, |s| cmd::connect_value(s, &peg, cmd::PEGS, &to, cmd::PEGS));
+    assert_eq!(sources(e.scene()), "arm arm");
+    // Only that of the drawing itself takes them.
+    let main = cmd::composite(e.scene(), &root).unwrap();
+    assert_eq!(cmd::connect_value(e.scene(), &peg, cmd::PEGS, &main, cmd::PEGS).unwrap_err(), cmd::Refused::NotHere);
+    // Without one of the wires, it uses none of them.
+    let wire = e.scene().wires.iter().find(|(_, w)| w.to == get).unwrap().0.clone();
+    act(&mut e, |s| cmd::disconnect(s, &wire));
+    assert_eq!((sources(e.scene()), used(e.scene())), (String::new(), None));
+    assert!(e.problems().is_empty());
+}
+
+#[test]
+fn drawings_from_before_the_brush_had_a_timing_are_changed_when_they_are_opened() {
+    let mut e = Editor::new(Scene::new("Shot", 48));
+    let layer = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "a", 0));
+    act(&mut e, |s| cmd::add_part_to_layer(s, &layer, &Node::new("core.drawOn"), true));
+    let get = run(&mut e, |s| cmd::add_graph_node(s, &Id::root(), Node::new("core.getPeg"), [0.0; 2]));
+    act(&mut e, |s| cmd::set_param(s, &get, "peg", cmd::peg_reference(&layer, "hand")));
+    let mut old = e.scene().clone();
+    let wires = Arc::make_mut(&mut old.wires);
+    // The composite only got pictures, and what used a peg had no wire.
+    wires.retain(|_, w| w.output != cmd::PEGS);
+    for wire in wires.values_mut().map(Arc::make_mut).filter(|w| w.output == TIMING) {
+        (wire.output, wire.socket) = (cmd::STROKES.into(), cmd::STROKES.into());
+    }
+    let dir = std::env::temp_dir().join(format!("studio-timing-{}", Id::new("t")));
+    store::save_scene(&dir, &old, None).unwrap();
+    let path = dir.join("scenes").join(old.info.id.to_string()).join("scene.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replacen(r#""version": 8"#, r#""version": 7"#, 1)).unwrap();
+    let new = store::load_scene(&dir, &old.info.id).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(new.problems.is_empty(), "{:?}", new.problems);
+    let list = |s: &Scene| {
+        let mut all: Vec<_> = s.wires.values().map(|w| (w.from.clone(), w.output.clone(), w.to.clone(), w.socket.clone())).collect();
+        all.sort();
+        all
+    };
+    assert_eq!(list(&new.value), list(e.scene()));
+    assert_eq!(new.value.wires.values().filter(|w| w.output == cmd::STROKES).count(), 1, "Draw On still gets them");
+
+    let mut preset = Preset::drawing();
+    let pegs = preset.wires.iter().find(|(_, w)| w.output == cmd::PEGS).unwrap().0.clone();
+    preset.wires.remove(&pegs);
+    preset.wires.values_mut().filter(|w| w.output == TIMING).for_each(|w| (w.output, w.socket) = (cmd::STROKES.into(), cmd::STROKES.into()));
+    let ends = |p: &Preset| p.wires.values().map(|w| (w.from.clone(), w.output.clone(), w.to.clone(), w.socket.clone())).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(ends(&Preset::read(preset.write()).unwrap()), ends(&Preset::drawing()));
+}
+
+#[test]
+fn a_brush_only_passes_the_timing_on() {
+    let mut e = Editor::new(Scene::new("Shot", 48));
+    let mouths = Node { params: vec![(TIMING.into(), json::parse(r#"[[0,"A"],[3,"B"]]"#).unwrap())], ..Node::new("core.lipSync") };
+    let (layer, node) = run(&mut e, |s| cmd::add_drawing_with(s, &Id::root(), "mouth", 0, mouths, None).map(|(t, [layer, node])| (t, (layer, node))));
+    let group = e.scene().placed_on(&layer)[0].clone();
+    assert_eq!(e.scene().timed_by(&group).map(|t| t.0), Some(&node));
+    let (layer, fill) = run(&mut e, |s| cmd::add_drawing_with(s, &Id::root(), "b", 0, Node::new(cmd::FILL), Some(true)).map(|(t, [layer, node])| (t, (layer, node))));
+    assert_eq!((e.scene().nodes[&fill].kind.as_str(), e.scene().timed_by(e.scene().placed_on(&layer)[0])), (cmd::FILL, None));
+}
+
+#[test]
+fn a_drawing_can_have_several_nodes_of_a_type_with_art_of_their_own() {
+    let mut e = Editor::new(Scene::new("Shot", 48));
+    let layer = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "a", 0));
+    let group = e.scene().placed_on(&layer)[0].clone();
+    let cel = e.scene().cel_at(&layer, 0).unwrap().clone();
+    let art = |s: &Scene, id: &Id| s.cels[&cel].art.as_ref().unwrap().own(s.nodes[id].own.as_deref()).clone();
+    let [one, two] = [Art { picture: Some("1".into()), ..Art::default() }, Art { picture: Some("2".into()), ..Art::default() }];
+    let brush = run(&mut e, |s| cmd::add_part(s, &group, Node::new(cmd::STROKE), true));
+    let first = e.scene().nodes_in(&group).into_iter().find(|n| e.scene().nodes[*n].part() == cmd::STROKE).unwrap().clone();
+    assert_eq!((e.scene().nodes[&brush].part(), e.scene().nodes[&brush].drawing == e.scene().nodes[&first].drawing), ("core.stroke#stroke2".into(), true));
+    for (id, new) in [(&first, &one), (&brush, &two)] {
+        act(&mut e, |s| cmd::draw(s, &cel, s.nodes[id].own.as_deref(), "Draw", new.clone()));
+    }
+    assert!(art(e.scene(), &first).picture == one.picture && art(e.scene(), &brush) == two);
+    let written = e.scene().cels[&cel].art.as_ref().unwrap().write();
+    assert_eq!(Art::read(written).unwrap(), *e.scene().cels[&cel].art.as_ref().unwrap());
+
+    // A copy starts out the same, and is then on its own.
+    let copy = run(&mut e, |s| cmd::duplicate(s, std::slice::from_ref(&brush))).remove(0);
+    assert!(art(e.scene(), &copy) == two && e.scene().nodes[&copy].own != e.scene().nodes[&brush].own);
+    // What was drawn with one that is gone doesn't show up in another.
+    act(&mut e, |s| cmd::remove_items(s, std::slice::from_ref(&brush), false));
+    let next = run(&mut e, |s| cmd::add_part(s, &group, Node::new(cmd::STROKE), true));
+    assert_eq!(art(e.scene(), &next), Art::default());
+
+    // For a whole layer, later drawings have it, too.
+    let own = cmd::own_for(e.scene(), &layer, cmd::FILL);
+    act(&mut e, |s| cmd::add_part_to_layer(s, &layer, &Node { own: own.clone(), ..Node::new(cmd::FILL) }, true));
+    run(&mut e, |s| cmd::add_drawing(s, &layer, 9));
+    let part = Node { own, ..Node::new(cmd::FILL) }.part();
+    assert_eq!(e.scene().nodes.values().filter(|n| n.part() == part).count(), 2);
+    assert!(e.problems().is_empty());
+}
+
+#[test]
+fn a_drawing_can_hold_groups_and_presets_or_nothing() {
+    let mut e = Editor::new(Scene::new("Shot", 48));
+    let layer = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "a", 0));
+    let group = e.scene().placed_on(&layer)[0].clone();
+    let front = |s: &Scene| {
+        let mix = cmd::composite(s, &group).unwrap();
+        let name = |id: &Id| s.nodes.get(id).map_or_else(|| s.groups[id].name.clone(), |n| n.kind.clone());
+        studio_model::order::inputs(s).remove(&mix).unwrap().into_iter().map(name).collect::<Vec<_>>()
+    };
+    assert_eq!(front(e.scene()), ["core.stroke", "core.sketch", "core.fill"]);
+    let nodes = e.scene().groups[&group].nodes[1..3].to_vec();
+    let inner = run(&mut e, |s| cmd::group_items(s, &nodes, "rough"));
+    // It takes their place, and is still part of the drawing.
+    assert_eq!(front(e.scene()), ["core.stroke", "rough"]);
+    assert!(!cmd::holds_rows(e.scene(), &inner) && e.scene().holds(&group, &nodes[0]));
+    assert!(e.scene().effect_inside(&layer, &nodes[0], 0).unwrap().cel.is_some());
+    let brush = run(&mut e, |s| cmd::add_part(s, &inner, Node::new(cmd::STROKE), true));
+    assert_eq!(cmd::parent(e.scene(), &brush), Some(inner.clone()));
+
+    // A drawing in a drawing is a group with art of its own.
+    let more = run(&mut e, |s| cmd::add_preset(s, &group, &Preset::drawing_id(), "more", 0));
+    let s = e.scene();
+    assert_eq!((s.drawings.len(), s.nodes_in(&more).len(), cmd::parent(s, &more)), (1, 5, Some(group.clone())));
+    let parts: Vec<String> = s.nodes_in(&group).into_iter().map(|n| s.nodes[n].part()).filter(|p| p != cmd::COMPOSITE).collect();
+    assert_eq!(parts.iter().collect::<std::collections::BTreeSet<_>>().len(), parts.len());
+
+    // One without anything to draw with is only a group, until it gets something.
+    let all: Vec<Id> = cmd::members(e.scene(), &group).into_iter().cloned().collect();
+    act(&mut e, |s| cmd::remove_items(s, &all, false));
+    assert!(e.problems().is_empty() && e.scene().cel_at(&layer, 0).is_none());
+    run(&mut e, |s| cmd::add_part(s, &group, Node::new(cmd::STROKE), true));
+    assert!(e.problems().is_empty() && e.scene().cel_at(&layer, 0).is_some());
+}
+
+#[test]
+fn a_fill_beside_a_brush_follows_its_timing() {
+    let mut e = Editor::new(Scene::new("Shot", 48));
+    let (layer, brush) = run(&mut e, |s| cmd::add_drawn_node(s, &Id::root(), "ink", 2, Node::new(cmd::STROKE)).map(|(t, [l, n])| (t, (l, n))));
+    let own = |own: &str, kind: &str| Node { own: Some(own.into()), ..Node::new(kind) };
+    let fill = run(&mut e, |s| cmd::add_graph_node(s, &Id::root(), own("f", cmd::FILL), None));
+    let cel = |s: &Scene, frame| s.effect_at(&fill, frame).and_then(|e| e.cel.cloned());
+    assert_eq!(cel(e.scene(), 2), None);
+    act(&mut e, |s| cmd::connect_value(s, &brush, TIMING, &fill, TIMING));
+    assert_eq!((cel(e.scene(), 2), cel(e.scene(), 3)), (e.scene().cel_at(&layer, 2).cloned(), None));
+    assert!(cel(e.scene(), 2).is_some() && e.scene().effect_at(&fill, 2).unwrap().layer == Some(&layer));
+    // A drawing that comes later on the layer is another node, which it follows as well.
+    run(&mut e, |s| cmd::add_drawing(s, &layer, 6));
+    assert_eq!(e.scene().placed_on(&layer).len(), 2);
+    assert!(cel(e.scene(), 6).is_some() && cel(e.scene(), 6) == e.scene().cel_at(&layer, 6).cloned());
+    // So do pegs.
+    let peg = run(&mut e, |s| cmd::add_graph_node(s, &Id::root(), own("p", cmd::DRAWING_PEG), None));
+    act(&mut e, |s| cmd::connect_value(s, &brush, TIMING, &peg, TIMING));
+    let at = cel(e.scene(), 2).unwrap();
+    let hand = Art { pegs: vec![Peg { name: "hand".into(), at: [1.0; 2], extra: vec![] }], ..Art::default() };
+    act(&mut e, |s| cmd::draw(s, &at, Some("p"), "Peg", hand));
+    let get = run(&mut e, |s| cmd::add_graph_node(s, &Id::root(), Node::new("core.getPeg"), None));
+    act(&mut e, |s| cmd::connect_value(s, &peg, cmd::PEGS, &get, "peg"));
+    assert_eq!(e.scene().nodes[&get].params.iter().find_map(|(_, v)| cmd::read_peg_reference(v)), Some((layer, "hand".into())));
+    assert!(e.scene().wires.values().any(|w| w.from == peg && w.to == get) && e.problems().is_empty());
+}
+
+#[test]
+fn a_tag_decides_which_node_stands_for_a_drawing() {
+    let mut e = Editor::new(Scene::new("Shot", 48));
+    let layer = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "a", 0));
+    run(&mut e, |s| cmd::add_drawing(s, &layer, 5));
+    let mains = |e: &Editor| -> Vec<String> { e.scene().placed_on(&layer).into_iter().map(|p| e.scene().nodes[e.scene().main_node(p).unwrap()].kind.clone()).collect() };
+    assert_eq!(mains(&e), [cmd::STROKE; 2]);
+    let find = |e: &Editor, kind: &str| e.scene().nodes.iter().find(|(_, n)| n.kind == kind).unwrap().0.clone();
+    let [brush, fill] = [cmd::STROKE, cmd::FILL].map(|k| find(&e, k));
+    // It goes for all drawings on the layer, and the ones that come later.
+    act(&mut e, |s| cmd::set_tagged(s, std::slice::from_ref(&fill), true));
+    assert_eq!(mains(&e), [cmd::STROKE; 2], "the first one counts");
+    act(&mut e, |s| cmd::set_tagged(s, std::slice::from_ref(&brush), false));
+    assert_eq!(mains(&e), [cmd::FILL; 2]);
+    run(&mut e, |s| cmd::add_drawing(s, &layer, 9));
+    assert_eq!(mains(&e), [cmd::FILL; 3]);
+    act(&mut e, |s| cmd::set_tagged(s, std::slice::from_ref(&fill), false));
+    assert_eq!(mains(&e), [cmd::STROKE; 3], "without any tag");
+    // Another Brush doesn't take over from the first one, though it is in front.
+    act(&mut e, |s| cmd::set_tagged(s, std::slice::from_ref(&brush), true));
+    let group = e.scene().placed_on(&layer)[0].clone();
+    let second = run(&mut e, |s| cmd::add_part(s, &group, Node::new(cmd::STROKE), true));
+    act(&mut e, |s| cmd::set_tagged(s, std::slice::from_ref(&second), true));
+    assert!(e.scene().nodes[e.scene().main_node(&group).unwrap()].own.is_none());
+    // The layer itself has one of its own.
+    assert!(!e.scene().is_tagged(&layer));
+    act(&mut e, |s| cmd::set_tagged(s, std::slice::from_ref(&layer), true));
+    run(&mut e, |s| cmd::add_drawing(s, &layer, 12));
+    assert!(e.scene().placed_on(&layer).iter().all(|p| e.scene().groups[*p].tagged));
+    assert!(e.problems().is_empty());
+}
+
+#[test]
+fn a_new_scene_has_an_output_and_a_composite() {
+    let scene = Scene::new("Shot", 48);
+    let kinds: Vec<_> = scene.nodes.values().map(|n| n.kind.as_str()).collect();
+    assert_eq!((kinds, scene.layers.len(), scene.blocks.len(), scene.drawings.len()), (vec![cmd::COMPOSITE], 0, 0, 0));
+    assert_eq!(scene.wires.values().filter(|w| w.to == Id::root()).count(), 1);
 }

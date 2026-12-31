@@ -48,6 +48,8 @@ pub enum Refused {
     /// The same for a drawing.
     BadName,
     NoPreset,
+    /// A preset with layers, inside of a drawing.
+    HasLayers,
     Loop,
     /// Another node picks the drawing for this frame, and the one with this name
     /// doesn't exist yet.
@@ -79,6 +81,7 @@ impl fmt::Display for Refused {
             Refused::BadPegName => write!(f, "A peg needs a name that no other peg on its drawing has"),
             Refused::BadName => write!(f, "A drawing needs a name that no other one beside it has"),
             Refused::Loop => write!(f, "That would make a loop"),
+            Refused::HasLayers => write!(f, "This preset has layers, which need a place on the timeline. Add it outside of the drawing"),
             Refused::NoPreset => write!(f, "This can't be used as a preset"),
             Refused::TooShort => write!(f, "A block must be at least one frame long"),
         }
@@ -105,7 +108,8 @@ impl Builder {
         self.scene.apply(edit.clone());
         self.edits.push(edit);
     }
-    fn done(self, label: &str) -> Transaction {
+    fn done(mut self, label: &str) -> Transaction {
+        self.send_pegs();
         Transaction::new(label, self.edits)
     }
 
@@ -137,11 +141,18 @@ impl Builder {
     /// Adds a drawing block one frame long. Returns the block.
     fn add_drawing(&mut self, layer_id: &Id, frame: i32) -> Result<Id> {
         let mut layer = get(&self.scene.layers, layer_id)?;
+        if let Some(kind) = &layer.node {
+            // Set up like the one before it.
+            let like = self.scene.placed_on(layer_id).into_iter().rev().filter_map(|n| self.scene.nodes.get(n)).find(|n| n.kind == *kind);
+            let node = like.map_or(Node::new(kind), |n| Node { position: None, ..Node::clone(n) });
+            return Ok(self.add_single(layer_id, node, frame)?.0);
+        }
         let name = next_name(&layer.name, self.scene.groups.values().map(|g| g.name.as_str()));
 
         let preset = drawing_preset(&self.scene, layer.preset.as_ref());
         let group_id = self.use_preset(&preset, &name, frame)?;
         self.own_parts(&group_id, &layer)?;
+        self.tag_like(&group_id, layer_id)?;
 
         let block_id = Id::new("b");
         self.push(Edit::Block(block_id.clone(), Some(Arc::new(Block::new(group_id.clone(), frame, 1)))));
@@ -150,6 +161,20 @@ impl Builder {
         self.wire_new(&group_id, layer_id, frame)?;
         self.add_cel(&block_id, 0)?;
         Ok(block_id)
+    }
+
+    /// Tags a new drawing and its nodes like the ones on the layer.
+    fn tag_like(&mut self, group: &Id, layer: &Id) -> Result<()> {
+        let scene = self.scene.clone();
+        let Some(like) = scene.placed_on(layer).into_iter().last().filter(|p| scene.groups.contains_key(*p)) else { return Ok(()) };
+        let tagged: Vec<String> = scene.nodes_in(like).into_iter().filter_map(|n| scene.nodes.get(n)).filter(|n| n.tagged).map(|n| n.part()).collect();
+        for id in scene.nodes_in(group) {
+            let on = tagged.contains(&scene.nodes[id].part());
+            if on != scene.nodes[id].tagged {
+                self.edit_node(id, |n| n.tagged = on)?;
+            }
+        }
+        if scene.groups[like].tagged { self.edit_group(group, |g| g.tagged = true) } else { Ok(()) }
     }
 
     /// Starts an empty cel at a frame within a block. Returns the cel.
@@ -164,7 +189,8 @@ impl Builder {
         };
         let drawing_id = self.scene.drawing_of(&block.places).ok_or(Refused::NotADrawing)?.clone();
         let mut drawing = get(&self.scene.drawings, &drawing_id)?;
-        let base = self.scene.groups.get(&block.places).map_or("cel", |g| &g.name);
+        let layer = self.scene.layer_of(&block.places).map_or("cel", |l| &self.scene.layers[l].name);
+        let base = self.scene.groups.get(&block.places).map_or(layer, |g| &g.name);
         let used = drawing.cels.iter().filter_map(|c| self.scene.cels.get(c)).map(|c| c.name.as_str());
         let cel = Cel::new(&next_name(base, used));
         let cel_id = Id::new("c");
@@ -231,7 +257,7 @@ impl Builder {
     /// Gives something its automatic wire back if it has no output. That goes to
     /// its group's composite. An effect without an input has nothing to show.
     fn restore_automatic(&mut self, from: &Id) {
-        let effect = self.scene.nodes.get(from).is_some_and(|n| n.drawing.is_none());
+        let effect = self.scene.nodes.get(from).is_some_and(|n| !n.draws());
         let idle = effect && self.scene.layer_of(from).is_none() && !self.scene.wires.values().any(|w| w.is_image() && w.to == *from);
         if idle || self.scene.wires.values().any(|w| w.is_picture() && w.from == *from) {
             return;
@@ -289,7 +315,7 @@ pub fn add_preset_layer(scene: &Scene, parent: &Id, name: &str, frame: i32, pres
     Ok((b.done("Add layer"), id))
 }
 
-/// "Add new drawing": a one-frame block holding a stroke node and a fill node.
+/// "Add new drawing": a one-frame block holding a Brush node, a Fill node and other parts.
 pub fn add_drawing(scene: &Scene, layer: &Id, frame: i32) -> Result<(Transaction, Id)> {
     let mut b = Builder::new(scene);
     let block = b.add_drawing(layer, frame)?;
@@ -401,6 +427,11 @@ pub fn edit_art(scene: &Scene, cel: &Id, label: &str, change: impl FnOnce(&mut A
     Ok(b.done(label))
 }
 
+/// Replaces the art of a node in a cel, given its [`Node::own`].
+pub fn draw(scene: &Scene, cel: &Id, own: Option<&str>, label: &str, art: Art) -> Result<Transaction> {
+    edit_art(scene, cel, label, |a| a.set_own(own, art))
+}
+
 /// Adds a fill. Filling always edits the cel already on the frame.
 pub fn add_fill(scene: &Scene, layer: &Id, frame: i32, fill: Fill) -> Result<Transaction> {
     let active = scene.active_block(layer, frame).ok_or(Refused::NoBlock)?;
@@ -427,7 +458,8 @@ pub fn remove_block(scene: &Scene, block_id: &Id) -> Result<Transaction> {
 }
 
 /// Hands a value from one thing to an input or a setting of another. The picture
-/// that `from` makes goes where it went before.
+/// that `from` makes goes where it went before. With pegs, `from` can be a drawing
+/// as well, and `to` uses the first of them until another one is chosen.
 pub fn connect_value(scene: &Scene, from: &Id, output: &str, to: &Id, socket: &str) -> Result<Transaction> {
     let (sources, targets) = (ends(scene, from), ends(scene, to));
     if sources.iter().any(|from| targets.iter().any(|to| feeds(scene, to, from))) {
@@ -435,6 +467,17 @@ pub fn connect_value(scene: &Scene, from: &Id, output: &str, to: &Id, socket: &s
     }
     let mut b = Builder::new(scene);
     let before = b.unwire(|w| targets.contains(&w.to) && w.socket == socket);
+    let own_layer = |id: &Id| scene.follows(id, 0).map(|f| f.0).or_else(|| scene.drawings_for(id).into_iter().find_map(|d| scene.layers.keys().find(|l| scene.placed_on(l).into_iter().any(|p| scene.drawing_of(p) == Some(d)))));
+    if output == PEGS && targets.iter().any(|to| is_composite(scene, to)) {
+        // Only the drawing's own, which it hands on with the picture.
+        if sources.iter().any(|from| targets.iter().any(|to| scene.groups.contains_key(from) || parent(scene, from) != parent(scene, to))) {
+            return Err(Refused::NotHere);
+        }
+    } else if output == PEGS {
+        let layer = scene.placed_with(from).and_then(|p| scene.layer_of(p)).or_else(|| own_layer(from)).ok_or(Refused::NotHere)?;
+        targets.iter().try_for_each(|to| b.use_pegs_of(layer, to, socket))?;
+        return Ok(b.done("Connect"));
+    }
     for from in &sources {
         // What only cuts or lights something else shouldn't also show by itself.
         if socket == MATTE {
@@ -500,6 +543,10 @@ pub fn disconnect(scene: &Scene, wire_id: &Id) -> Result<Transaction> {
     let mut b = Builder::new(scene);
     let wire = get(&scene.wires, wire_id)?;
     b.push(Edit::Wire(wire_id.clone(), None));
+    if wire.output == PEGS && !is_composite(scene, &wire.to) {
+        // Without this, it would only be connected again.
+        b.edit_node(&wire.to, |n| n.params.retain(|(key, _)| *key != wire.socket))?;
+    }
     if !wire.automatic && wire.is_picture() {
         b.restore_automatic(&wire.from);
     }

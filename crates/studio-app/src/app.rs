@@ -20,6 +20,7 @@ use crate::speech::Listening;
 use crate::timeline::{self, Action, Timeline};
 use crate::viewport::{Gpu, PenEvent, Source, Viewport};
 use crate::presets;
+use crate::start::Start;
 use crate::theme;
 use crate::thumbs::Thumbs;
 use crate::window;
@@ -72,6 +73,7 @@ pub struct App {
     saved_prefs: Prefs,
     /// Loaded when the start screen first shows.
     logo: Option<egui::TextureHandle>,
+    start: Start,
     /// The side button of the pen.
     side: pen::Shared,
     dock: Dock,
@@ -885,7 +887,7 @@ impl App {
         });
         theme::install(&cc.egui_ctx);
         side.borrow_mut().wakes(&cc.egui_ctx);
-        let mut app = App { gpu, open: None, message: None, waiting: None, closing: false, prefs: Prefs::load(), saved_prefs: Prefs::load(), logo: None, side, dock: Dock::default() };
+        let mut app = App { gpu, open: None, message: None, waiting: None, closing: false, prefs: Prefs::load(), saved_prefs: Prefs::load(), logo: None, start: Start::default(), side, dock: Dock::default() };
         if let Some(dir) = dir {
             app.load(&cc.egui_ctx, &dir, 0);
         }
@@ -1119,13 +1121,19 @@ impl App {
     /// What shows without a project.
     fn welcome(&mut self, ui: &mut Ui) {
         const WIDTH: f32 = 380.0;
+        const EDGE: f32 = 12.0;
         let recent: Vec<PathBuf> = self.prefs.recent.iter().filter(|p| p.join("project.json").is_file()).cloned().collect();
-        let height = 212.0 + if recent.is_empty() { 0.0 } else { 36.0 + 46.0 * recent.len() as f32 };
-        let place = Rect::from_center_size(ui.max_rect().center(), vec2(WIDTH, height));
+        // In a low window, first the logo is smaller, then the list scrolls.
+        let room = ui.max_rect().shrink(EDGE);
+        let list = if recent.is_empty() { 0.0 } else { 38.0 + 45.0 * recent.len() as f32 };
+        let logo_height = (room.height() - 90.0 - list).clamp(80.0, 140.0);
+        let height = (logo_height + 90.0 + list).min(room.height());
+        let place = Rect::from_center_size(room.center(), vec2(WIDTH, height));
+        self.start.background(ui);
         let mut to = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(place), |ui| {
             let logo = self.logo.get_or_insert_with(|| brand::logo(ui.ctx()));
-            let size = logo.resolution_vec2() * (260.0 / logo.resolution_vec2().x);
+            let size = logo.resolution_vec2() * (logo_height / logo.resolution_vec2().y);
             ui.add(egui::Image::new(&*logo).fit_to_exact_size(size).alt_text(brand::NAME));
             ui.add_space(8.0);
             ui.weak(brand::TAGLINE);
@@ -1141,20 +1149,25 @@ impl App {
             if recent.is_empty() {
                 return;
             }
-            ui.add_space(22.0);
+            ui.add_space(22.0 + EDGE);
+            // Something moves behind this, so the names need a back.
+            let back = Rect::from_min_max(ui.cursor().min, place.max).expand(EDGE);
+            ui.painter().rect_filled(back, 12.0, theme::PANEL);
             theme::title(ui, "Recent");
-            for dir in recent {
-                let (rect, entry) = ui.allocate_exact_size(vec2(WIDTH, 40.0), Sense::click());
-                let name = dir.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
-                entry.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
-                theme::paint_button(ui, rect, &entry, false);
-                let painter = ui.painter_at(rect);
-                painter.text(rect.min + vec2(10.0, 6.0), egui::Align2::LEFT_TOP, name, theme::bold(12.5), theme::STRONG);
-                painter.text(rect.min + vec2(10.0, 22.0), egui::Align2::LEFT_TOP, dir.display(), egui::FontId::proportional(10.5), theme::WEAK);
-                if entry.clicked() {
-                    to = Some(Leave::Load(dir, 0));
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                for dir in recent {
+                    let (rect, entry) = ui.allocate_exact_size(vec2(WIDTH, 40.0), Sense::click());
+                    let name = dir.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+                    entry.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+                    theme::paint_button(ui, rect, &entry, false);
+                    let painter = ui.painter_at(rect);
+                    painter.text(rect.min + vec2(10.0, 6.0), egui::Align2::LEFT_TOP, name, theme::bold(12.5), theme::STRONG);
+                    painter.text(rect.min + vec2(10.0, 22.0), egui::Align2::LEFT_TOP, dir.display(), egui::FontId::proportional(10.5), theme::WEAK);
+                    if entry.clicked() {
+                        to = Some(Leave::Load(dir, 0));
+                    }
                 }
-            }
+            });
         });
         if let Some(to) = to {
             self.leave_now(&ui.ctx().clone(), to);

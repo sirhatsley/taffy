@@ -206,7 +206,7 @@ Built on 2026-12-29.
 ## 7. Drawings and deformation
 
 - **Cels:** a drawing holds many pictures, called cels. Each timeline block lists which cel shows on which frame. See `TIMELINE.md`.
-- **Stroke and fill:** a typical drawing is a group of two nodes that both hold vector shapes. Both follow the block's cel list, so stroke and fill cels always have the same names. See "Filling" below.
+- **Stroke and fill:** a typical drawing is a group with nodes that hold vector shapes. It is a group like any other, and the nodes also work without one. Both follow the block's cel list, so stroke and fill cels always have the same names. See "Filling" below.
 - **One layer per drawing:** the stroke and fill are combined by a *flattened* composite, so a drawing has one z. This is a default of the group, not a limit of the contract.
 - **Folds:** where a deformer folds one drawing over itself, the front part of the fold covers the back. If its input has several layers, the higher z wins instead. Flatten the composite before the deformer to make the fold decide. Drawings are flattened by default for this reason: otherwise the back part's outline would show through the front part's fill.
 - **Rest poses:** each deformer block on the timeline has one rest pose. After a redraw, the animator starts a new block with a new deformer node.

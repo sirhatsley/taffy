@@ -772,3 +772,58 @@ fn a_stroke_that_is_being_drawn_shows_in_the_node_that_it_is_for() {
     let pencil = Stroke { pencil: Some(9.0), ..stroke(2.0) };
     shows("core.sketch", &pencil);
 }
+
+/// A drawing with one stroke in some node's own art.
+fn draw_in(e: &mut Editor, cel: &Id, node: &Id, x: f32) {
+    let own = e.scene().nodes[node].own.clone();
+    let art = Art { strokes: vec![stroke(x)], ..Art::default() };
+    e.apply(cmd::draw(e.scene(), cel, own.as_deref(), "Draw", art).unwrap()).unwrap();
+}
+
+#[test]
+fn every_brush_shows_its_own_strokes_wherever_it_is() {
+    let (mut e, mut c) = (editor(), compiler());
+    let shapes = |c: &mut Compiler, e: &Editor| {
+        let frame = c.compile(e.scene(), &BTreeMap::new(), 0);
+        assert_eq!(frame.problems, vec![], "{:?}", frame.problems);
+        frame.shapes.len()
+    };
+    let layer = drawing(&mut e, &Id::root(), 1.0);
+    let (cel, group) = (e.scene().cel_at(&layer, 0).unwrap().clone(), e.scene().placed_on(&layer)[0].clone());
+    let one = shapes(&mut c, &e);
+    let (t, brush) = cmd::add_part(e.scene(), &group, Node::new("core.stroke"), true).unwrap();
+    e.apply(t).unwrap();
+    assert_eq!(shapes(&mut c, &e), one, "the new one has nothing yet");
+    draw_in(&mut e, &cel, &brush, 5.0);
+    assert_eq!(shapes(&mut c, &e), one + 1);
+    // Also in a group inside of the drawing.
+    let (t, inner) = cmd::group_items(e.scene(), std::slice::from_ref(&brush), "g").unwrap();
+    e.apply(t).unwrap();
+    assert_eq!((shapes(&mut c, &e), cmd::parent(e.scene(), &brush)), (one + 1, Some(inner)));
+    // And one beside the drawing, with a sketch that gets its timing from it.
+    let (t, [_, alone]) = cmd::add_drawn_node(e.scene(), &Id::root(), "ink", 0, Node::new("core.stroke")).unwrap();
+    e.apply(t).unwrap();
+    let cel = e.scene().cel_at(e.scene().layer_of(&alone).unwrap(), 0).unwrap().clone();
+    draw_in(&mut e, &cel, &alone, 9.0);
+    assert_eq!(shapes(&mut c, &e), one + 2);
+    let (t, second) = cmd::add_graph_node(e.scene(), &Id::root(), Node { own: Some("x".into()), ..Node::new("core.stroke") }, None).unwrap();
+    e.apply(t).unwrap();
+    e.apply(cmd::show(e.scene(), &second).unwrap()).unwrap();
+    e.apply(cmd::connect_value(e.scene(), &alone, "timing", &second, "timing").unwrap()).unwrap();
+    draw_in(&mut e, &cel, &second, 12.0);
+    assert_eq!(shapes(&mut c, &e), one + 3);
+    let frame = c.compile(e.scene(), &BTreeMap::new(), 1);
+    assert_eq!(frame.shapes.len(), one + 1, "only the first one is longer than a frame");
+    // Draw On shows the strokes instead of the Brush.
+    let draw_on = Node { own: Some("y".into()), params: vec![("end".into(), studio_model::json::Value::float(50.0))], ..Node::new("core.drawOn") };
+    let (t, draw_on) = cmd::add_graph_node(e.scene(), &Id::root(), draw_on, None).unwrap();
+    e.apply(t).unwrap();
+    e.apply(cmd::show(e.scene(), &draw_on).unwrap()).unwrap();
+    assert_eq!(shapes(&mut c, &e), one + 3);
+    e.apply(cmd::connect_value(e.scene(), &alone, "strokes", &draw_on, "strokes").unwrap()).unwrap();
+    assert_eq!((shapes(&mut c, &e), e.scene().follows(&draw_on, 0).map(|f| f.0)), (one + 3, e.scene().layer_of(&alone)));
+    // What is being drawn shows in the node that it is for.
+    c.set_tool(Some((second.clone(), "brush".into())));
+    let live = c.compile_live(e.scene(), &BTreeMap::new(), 0, &cel, &stroke(3.0));
+    assert_eq!(live.shapes.len(), one + 4);
+}

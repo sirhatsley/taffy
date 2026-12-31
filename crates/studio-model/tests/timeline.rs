@@ -125,7 +125,7 @@ fn a_unique_block_has_its_own_drawings() {
     assert_eq!(s.groups[&new.places].name, "legs-2");
     // Its parts are wired like the originals.
     let composite = cmd::composite(s, &new.places).unwrap();
-    assert_eq!(s.wires.values().filter(|w| w.to == composite).count(), 3);
+    assert_eq!(s.wires.values().filter(|w| w.to == composite && w.is_image()).count(), 3);
 }
 
 #[test]

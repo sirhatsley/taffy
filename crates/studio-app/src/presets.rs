@@ -205,7 +205,7 @@ impl Open {
                     said = done.err().or(said);
                 }
                 graph::Action::Say(text) => said = Some(text),
-                graph::Action::Layer(_) | graph::Action::Node(_) | graph::Action::Inside { .. } | graph::Action::Bypass | graph::Action::SavePreset(_) => {}
+                graph::Action::Layer(_) | graph::Action::Node(_) | graph::Action::Bypass | graph::Action::SavePreset(_) => {}
             }
         }
         if let Some(text) = said {

@@ -346,11 +346,9 @@ fn grouping_in_the_graph_groups_rows_on_the_timeline() {
     assert_eq!(wires(&e), ["(Shot) > Shot", "(body) > body", "a > (body)", "b > fx!", "body > (Shot)", "c > (Shot)", "fx > (body)"]);
     assert_eq!(e.scene().nodes[&node].position, Some([5.0, 6.0]));
 
-    // Things in different groups can't be grouped, and a drawing's parts can't.
+    // Things in different groups can't be grouped.
     let refused = |s: &Scene, ids: &[Id]| cmd::group_items(s, ids, "x").unwrap_err();
     assert_eq!(refused(e.scene(), &[a.clone(), c.clone()]), Refused::NotHere);
-    let drawing = e.scene().blocks[&e.scene().layers[&a].blocks[0]].places.clone();
-    assert_eq!(refused(e.scene(), &e.scene().groups[&drawing].nodes), Refused::NotHere);
     let grouped = wires(&e);
 
     let (t, inside) = cmd::ungroup(e.scene(), &group).unwrap();

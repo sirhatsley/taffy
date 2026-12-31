@@ -35,7 +35,7 @@ fn a_changed_drawing_can_be_kept_as_a_preset() {
     for block in 0..2 {
         assert_eq!(kinds(s, &new, block), ["core.stroke", "core.sketch", "core.fill", "core.drawingPeg", "core.composite", "core.boil"]);
         let group = &s.groups[&s.blocks[&s.layers[&new].blocks[block]].places];
-        let into = |to: &Id| s.wires.values().filter(|w| w.to == *to).map(|w| s.nodes[&w.from].kind.as_str()).collect::<Vec<_>>();
+        let into = |to: &Id| s.wires.values().filter(|w| w.to == *to && w.is_image()).map(|w| s.nodes[&w.from].kind.as_str()).collect::<Vec<_>>();
         assert_eq!((into(&group.nodes[5]), into(&group.nodes[4]).len()), (vec!["core.stroke"], 3));
     }
     assert_eq!(s.drawings.len(), 3);

@@ -14,7 +14,7 @@ use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontId, Key, Modifiers, Painter, PointerButton, Pos2, Rect, Sense, Shape, Stroke,
     StrokeKind, Ui, Vec2, pos2, vec2,
 };
-pub use level::{inside, label};
+pub use level::{inside, label, shown};
 use level::{HEADER, INPUT, Kind, Level, Options, Port, ROW, WIDTH};
 use std::collections::HashSet;
 use studio_compiler::{Input, NodeType, Registry, Role, Setting, Swatches, ValueType};
@@ -68,6 +68,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("X or Delete", "Delete"),
     ("Ctrl+X", "Delete, and connect what was on each side"),
     ("M", "Bypass, or stop bypassing"),
+    ("T", "Tag, to keep it on the timeline while its group is closed there. Or take the tag away"),
     ("Ctrl+G", "Group"),
     ("Ctrl+Alt+G", "Ungroup"),
     ("Tab", "Look inside a group or drawing, or go back out"),
@@ -89,8 +90,6 @@ pub enum Action {
     Layer(Id),
     /// The node that was selected last is now this one, or none.
     Node(Option<Id>),
-    /// Go to a node in a drawing on a layer, which was just added.
-    Inside { layer: Id, node: Id },
     /// Keep a group or a drawing as a preset.
     SavePreset(Id),
     /// The set of bypassed things changed.
@@ -173,6 +172,7 @@ enum Command {
     Delete,
     DeleteReconnect,
     Bypass,
+    Tag,
     Group,
     Ungroup,
     Open,
@@ -196,7 +196,7 @@ pub struct Graph {
     pub hide_inactive: bool,
     /// The size of the page, for new nodes.
     pub page: [u32; 2],
-    /// Whether this is only a preset, so that any part can be deleted.
+    /// Whether this is only a preset.
     pub preset: bool,
     /// The rows that were opened, from the outside in.
     path: Vec<Id>,
@@ -229,8 +229,6 @@ pub struct Graph {
     drag: Option<Id>,
     /// A key that makes adding something and placing it one step.
     step: Option<Id>,
-    /// A node in a drawing that was just added from outside of it, and its layer.
-    inside: Option<(Id, Id)>,
     /// Something from another panel, for the next time this is drawn.
     wanted: Option<Item>,
 }
@@ -272,7 +270,6 @@ impl Graph {
             tab: None,
             drag: None,
             step: None,
-            inside: None,
             wanted: None,
         }
     }
@@ -287,12 +284,13 @@ impl Graph {
 
     /// Whether the graph shows the inside of a drawing on a layer.
     pub fn is_inside(&self, scene: &Scene, layer: &Id) -> bool {
-        self.path.last().is_some_and(|id| scene.layer_of(id) == Some(layer))
+        self.path.iter().any(|id| scene.layer_of(id) == Some(layer))
     }
 
     /// Call when a row was clicked on the timeline, even if it was selected
     /// already. A node that was selected here then no longer is.
     pub fn picked(&mut self, scene: &Scene, row: &Id) {
+        self.told = None;
         if self.is_inside(scene, row) {
             (self.selected, self.active) = (HashSet::new(), None);
         } else {
@@ -392,14 +390,17 @@ impl Graph {
         }
         self.shown = Some(now.clone());
         let Some(old) = old.filter(|old| scene.layer_of(old) == self.layer.as_ref()) else { return };
-        if self.path.last() == Some(&old) && scene.groups.contains_key(now) {
+        if let Some(i) = self.path.iter().position(|p| *p == old).filter(|_| scene.groups.contains_key(now)) {
             // The same part of the other drawing.
-            let kind = |id: &Id| scene.nodes.get(id).map(|n| n.kind.clone());
-            let part = self.active.as_ref().and_then(kind);
-            let part = scene.groups[now].nodes.iter().find(|n| part.is_some() && kind(n) == part).cloned();
-            self.path.pop();
+            let part = |id: &Id| scene.nodes.get(id).map(|n| n.part());
+            let active = self.active.as_ref().and_then(part);
+            let same = scene.nodes_in(now).into_iter().find(|n| active.is_some() && part(n) == active).cloned();
+            self.path.truncate(i);
             self.path.push(now.clone());
-            self.look_at(part);
+            if let Some(same) = &same {
+                self.go_to(scene, same);
+            }
+            self.look_at(same);
         } else if self.active.as_ref() == Some(&old) && self.selected.len() == 1 && matches!(self.mode, Mode::Nothing) {
             self.select(now.clone(), false);
         }
@@ -579,8 +580,6 @@ impl Graph {
             self.told = node.clone();
             actions.push(Action::Node(node));
         }
-        // After what is selected here, since this counts for more.
-        actions.extend(self.inside.take().map(|(layer, node)| Action::Inside { layer, node }));
         actions
     }
 
@@ -686,6 +685,7 @@ impl Graph {
             (Modifiers::NONE, Key::G, Move),
             (Modifiers::NONE, Key::F, Connect),
             (Modifiers::NONE, Key::M, Bypass),
+            (Modifiers::NONE, Key::T, Tag),
             (Modifiers::NONE, Key::O, Organize),
             (Modifiers::NONE, Key::H, Collapse),
             (Modifiers::NONE, Key::F2, Rename),
@@ -747,6 +747,7 @@ impl Graph {
             Command::Delete,
             Command::DeleteReconnect,
             Command::Bypass,
+            Command::Tag,
             Command::Group,
             Command::Rename,
             Command::Linked,
@@ -794,6 +795,10 @@ impl Graph {
                 }
                 actions.push(Action::Bypass);
             }
+            Command::Tag => {
+                let on = !chosen.iter().all(|id| scene.is_tagged(id));
+                actions.push(Action::Change(cmd::set_tagged(scene, &chosen, on).map_err(|e| e.to_string())));
+            }
             Command::Rename => {
                 let id = self.active.clone().filter(|id| chosen.contains(id)).unwrap_or(chosen[0].clone());
                 let group = scene.groups.get(&id).map(|g| g.name.clone());
@@ -830,13 +835,6 @@ impl Graph {
             }
             Command::Connect => actions.push(Action::Change(self.connect_selected(scene, level, &chosen))),
             Command::Delete | Command::DeleteReconnect => {
-                // Without these a drawing layer couldn't be drawn on.
-                let parts = |id: &Id| scene.nodes.get(id).and_then(|n| Some((n.kind.clone(), n.drawing.clone()?)));
-                let left: Vec<_> = level.items.iter().filter(|i| !chosen.contains(i.id)).filter_map(|i| parts(i.id)).collect();
-                let parts = |id: &Id| parts(id).filter(|p| crate::timeline::BASIC.contains(&&*p.0));
-                if !self.preset && !level.has_rows && chosen.iter().filter_map(parts).any(|p| !left.contains(&p)) {
-                    return say("A drawing needs both its strokes and its fills. Press M to hide one of them");
-                }
                 let change = cmd::remove_items(scene, &chosen, command == Command::DeleteReconnect);
                 actions.push(Action::Change(change.map_err(|e| e.to_string())));
             }
@@ -849,9 +847,6 @@ impl Graph {
                 actions.push(Action::Change(change));
             }
             Command::Group => {
-                if !level.has_rows {
-                    return say("The parts of a drawing can't be grouped");
-                }
                 let middle = middle(level, &chosen);
                 let used = |name: &String| scene.groups.values().any(|g| g.name == *name);
                 let name = (1..).map(|n| format!("group {n}")).find(|n| !used(n)).unwrap_or_default();
@@ -1502,9 +1497,13 @@ impl Graph {
         if self.renaming.as_ref().is_none_or(|r| r.0 != *item.id) {
             let title = if bypassed { format!("{} (bypassed)", item.title) } else { item.title.clone() };
             let mut job = egui::text::LayoutJob::simple_singleline(title, theme::bold((12.5 * zoom * 2.0).round().max(2.0) / 2.0), dim(BRIGHT));
-            job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 2.0 * pad).max(1.0));
+            let mark = if item.tagged { 18.0 * zoom } else { 0.0 };
+            job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 2.0 * pad - mark).max(1.0));
             let galley = painter.layout_job(job);
             painter.galley(pos2(left, header.center().y - galley.size().y / 2.0), galley, BRIGHT);
+        }
+        if item.tagged {
+            theme::paint_tag(painter, pos2(rect.right() - pad - 4.0 * zoom, header.center().y), 0.75 * zoom, dim(CHOSEN));
         }
         if !item.collapsed && zoom > 0.45 && (item.takes_input || item.makes_image) {
             let y = self.to_screen(level.start(i)).y;
@@ -1767,6 +1766,7 @@ impl Graph {
         let has = |kind: Kind| level.items.iter().any(|i| i.kind == kind && chosen.contains(i.id));
         let any = !chosen.is_empty();
         let opens = level.items.iter().any(|i| i.inside.is_some() && chosen.contains(i.id));
+        let tagged = level.items.iter().filter(|i| chosen.contains(i.id)).all(|i| i.tagged);
         let bypassed = any && chosen.iter().all(|id| self.bypassed.contains(id));
         let named = level.items.iter().any(|i| i.kind != Kind::Output && chosen.contains(i.id)) && level.has_rows;
         let mut entry = |ui: &mut Ui, enabled: bool, name: &str, keys: &str, command| {
@@ -1783,9 +1783,10 @@ impl Graph {
         entry(ui, any, "Connect", "F", Command::Connect);
         entry(ui, any, "Duplicate", "Shift+D", Command::Duplicate);
         entry(ui, any, if bypassed { "Stop bypassing" } else { "Bypass" }, "M", Command::Bypass);
+        entry(ui, any, if any && tagged { "Remove tag" } else { "Tag" }, "T", Command::Tag);
         entry(ui, any, "Collapse", "H", Command::Collapse);
         ui.separator();
-        entry(ui, any && level.has_rows, "Group", "Ctrl+G", Command::Group);
+        entry(ui, any, "Group", "Ctrl+G", Command::Group);
         entry(ui, has(Kind::Group), "Ungroup", "Ctrl+Alt+G", Command::Ungroup);
         entry(ui, !self.preset && (opens || !level.has_rows), "Save as preset...", "", Command::SavePreset);
         ui.separator();
@@ -1802,26 +1803,17 @@ impl Graph {
         // What the new item has to have, if it is for a wire.
         let wanted = adding.wire.as_ref().map(|w| (w.1, w.2));
         let mut choices: Vec<(Entry, New)> = vec![];
-        if level.has_rows && wanted.is_none_or(|w| w == (true, PICTURE)) {
+        if wanted.is_none_or(|w| w == (true, PICTURE)) {
             choices.push((Entry::new("Presets", "Drawing"), New::Drawing));
             for (id, preset) in scene.presets.iter().filter(|(id, _)| **id != Preset::drawing_id()) {
                 choices.push((Entry::new("Presets", &preset.name), New::Preset(id.clone())));
             }
             choices.push((Entry::new("Media", "Bitmap"), New::Preset(Preset::bitmap_id())));
         }
-        // Brushes, fills and the like belong to a drawing. Each has one of a type,
-        // and outside, they come with a drawing. A bitmap is in the list already.
-        let parts: Vec<&Node> = level.items.iter().filter_map(|i| scene.nodes.get(i.id)).filter(|n| n.drawing.is_some()).map(|n| &**n).collect();
-        for kind in registry.types() {
-            let mut node = new_node(kind, self.page, frame);
-            if kind.in_drawing() {
-                if wanted.is_some() && parts.iter().any(|p| p.kind == kind.id()) || parts.is_empty() && (!level.has_rows || wanted.is_some() || kind.id() == cmd::BITMAP) {
-                    continue;
-                }
-                node.drawing = parts.first().and_then(|p| p.drawing.clone());
-            }
+        // A bitmap is in the list already.
+        for kind in registry.types().filter(|t| t.id() != cmd::BITMAP) {
             if wanted.is_none_or(|(back, end)| matching(kind, !back, end.kind).is_some()) {
-                choices.push((Entry::of(kind), New::Node(node)));
+                choices.push((Entry::of(kind), New::Node(new_node(kind, self.page, frame))));
             }
         }
         let names: Vec<Entry> = choices.iter().map(|c| c.0.clone()).collect();
@@ -1831,71 +1823,22 @@ impl Graph {
                 let adding = self.adding.take().expect("the menu is open");
                 let new = choices.swap_remove(i).1;
                 let pointer = ui.input(|i| i.pointer.latest_pos()).filter(|p| self.rect.contains(*p)).unwrap_or(adding.search.screen);
-                if let New::Node(node) = &new
-                    && let Some(text) = self.go_to_part(scene, registry, level, node)
-                {
-                    return actions.push(Action::Say(text));
-                }
                 actions.push(Action::Change(self.add(scene, registry, level, adding, new, pointer, frame)));
             }
             Answer::Closed { click } => (self.adding, self.ignore) = (None, click),
         }
     }
 
-    /// Selects the part of a drawing that a new one would be a second of. Returns
-    /// what to say about it.
-    fn go_to_part(&mut self, scene: &Scene, registry: &Registry, level: &Level, new: &Node) -> Option<String> {
-        let same = |i: &&level::Item| scene.nodes.get(i.id).is_some_and(|n| n.drawing.is_some() && n.kind == new.kind);
-        let id = level.items.iter().find(same)?.id.clone();
-        self.select(id, false);
-        Some(format!("This drawing already has a {} node, which is selected now", label(registry, new)))
-    }
-
-    /// Adds a node that belongs into a drawing from outside: to the drawing that is
-    /// selected, or else with a new one, which is put at a place.
-    fn add_inside(&mut self, scene: &Scene, registry: &Registry, level: &Level, node: &Node, at: [f32; 2], frame: i32) -> Result<(Transaction, Option<Id>), String> {
-        let shows = registry.get(&node.kind, node.kind_version).filter(|t| t.in_drawing()).map(|t| t.role() != Role::Value);
-        let has = |group: &Id| match shows {
-            Some(_) => scene.groups.get(group).is_some_and(|g| g.nodes.iter().any(|n| scene.nodes.get(n).is_some_and(|n| n.kind == node.kind))),
-            None => scene.timed_by(group).is_some(),
-        };
-        let selected = self.chosen(level).into_iter().find(|id| scene.groups.contains_key(id) && scene.drawing_of(id).is_some() && scene.layer_of(id).is_some() && !has(id));
-        if let Some(group) = selected {
-            let (t, id) = match shows {
-                Some(shows) => cmd::add_part(scene, &group, node.clone(), shows),
-                None => cmd::add_timing(scene, &group, node.clone()),
-            }
-            .map_err(|e| e.to_string())?;
-            self.inside = scene.layer_of(&group).map(|layer| (layer.clone(), id));
-            return Ok((t, None));
-        }
-        let (change, (layer, node, group)) = Self::change(scene, level, |s| {
-            let (t, [layer, node]) = cmd::add_drawing_with(s, level.group, &layer_name(s), frame, node.clone(), shows)?;
-            let group = s.with(&t).placed_on(&layer).first().map(|g| (*g).clone()).ok_or(cmd::Refused::NotHere)?;
-            Ok((t.then(s, |s| cmd::set_positions(s, &[(group.clone(), at)], None))?, (layer, node, group)))
-        })?;
-        self.inside = Some((layer, node));
-        Ok((Transaction { label: "Add".into(), ..change }, Some(group)))
-    }
-
     /// Adds something from another panel, where it was dropped or in the middle.
     fn add_item(&mut self, scene: &Scene, registry: &Registry, level: &Level, item: &Item, at: Option<Pos2>, frame: i32) -> Result<Transaction, String> {
         let new = match item {
-            Item::Preset(_) if !level.has_rows => return Err("This can't go inside a drawing. Leave it with Ctrl+Tab first".into()),
             Item::Preset(id) if *id == Preset::drawing_id() => New::Drawing,
             Item::Preset(id) => New::Preset(id.clone()),
             // Outside a drawing, it gets one of its own.
             Item::Kind(kind) if kind == cmd::BITMAP && level.has_rows => New::Preset(Preset::bitmap_id()),
             Item::Kind(kind) => {
                 let kind = registry.types().find(|t| t.id() == kind).ok_or("This node isn't installed")?;
-                let mut node = new_node(kind, self.page, frame);
-                if kind.in_drawing() {
-                    if let Some(text) = self.go_to_part(scene, registry, level, &node) {
-                        return Err(text);
-                    }
-                    node.drawing = level.items.iter().find_map(|i| scene.nodes.get(i.id)?.drawing.clone());
-                }
-                New::Node(node)
+                New::Node(new_node(kind, self.page, frame))
             }
         };
         let place = at.unwrap_or(self.rect.center());
@@ -1925,17 +1868,6 @@ impl Graph {
             Some((_, back, _)) => on_top(adding.at, vec2(if *back { -WIDTH } else { 0.0 }, -HEADER * 1.5)),
             None => on_top(self.to_graph(pointer), vec2(-WIDTH / 2.0, -HEADER / 2.0)),
         };
-        if let New::Node(node) = &new
-            && level.has_rows
-            && adding.wire.is_none()
-            && (times(registry, node) || registry.get(&node.kind, node.kind_version).is_some_and(|t| t.in_drawing()))
-        {
-            let (change, made) = self.add_inside(scene, registry, level, node, at, frame)?;
-            let Some(group) = made else { return Ok(change) };
-            self.select(group, false);
-            // One that decides the drawings is shown right away, inside of it.
-            return Ok(if times(registry, node) { change } else { self.place_next(pointer, change) });
-        }
         let (change, id) = Self::change(scene, level, |s| {
             // The end of the new item that the wire goes to.
             let end = |back: bool, kind| match &new {
@@ -1949,19 +1881,33 @@ impl Graph {
                 (t, first.unwrap_or(id))
             };
             let placed = |(t, id): (Transaction, Id)| Ok::<_, cmd::Refused>((t.then(s, |s| cmd::set_positions(s, &[(id.clone(), at)], None))?, id));
+            let kind = |node: &Node| registry.get(&node.kind, node.kind_version);
+            let drawn = |node: &Node| kind(node).is_some_and(|t| t.in_drawing());
             let (t, id) = match &new {
-                New::Node(node) if node.drawing.is_some() && adding.wire.is_none() => placed(cmd::add_part(s, level.group, node.clone(), registry.get(&node.kind, node.kind_version).is_none_or(|t| t.role() != Role::Value))?)?,
+                // In a drawing, it draws on the same cels as the others.
+                New::Node(node) if !level.has_rows && drawn(node) => {
+                    let shows = kind(node).is_some_and(|t| t.role() != Role::Value);
+                    placed(cmd::add_part(s, level.group, node.clone(), shows)?)?
+                }
+                // It is what has drawings, so it gets a layer.
+                New::Node(node) if node.kind == cmd::STROKE => {
+                    let (t, [_, id]) = cmd::add_drawn_node(s, level.group, &layer_name(s), frame, node.clone())?;
+                    placed((t, id))?
+                }
                 // In a drawing, there is only one thing that it can be for.
                 New::Node(node) if times(registry, node) && adding.wire.is_none() && !level.has_rows && s.drawing_of(level.group).is_some() => {
                     placed(cmd::add_timing(s, level.group, node.clone())?)?
                 }
                 New::Node(node) => {
-                    let (t, id) = cmd::add_graph_node(s, level.group, node.clone(), at)?;
+                    // The others draw on the frames of the Brush they are connected to.
+                    let own = drawn(node).then(|| Id::new("a").to_string());
+                    let (t, id) = cmd::add_graph_node(s, level.group, Node { own, ..node.clone() }, at)?;
                     // Something that needs no input shows right away.
                     let makes = registry.get(&node.kind, node.kind_version).is_some_and(|t| t.role() == Role::Source);
-                    let shows = makes && node.drawing.is_none() && level.has_rows && adding.wire.is_none();
+                    let shows = makes && level.has_rows && adding.wire.is_none();
                     (if shows { t.then(s, |s| cmd::show(s, &id))? } else { t }, id)
                 }
+                New::Drawing if !level.has_rows => placed(cmd::add_preset(s, level.group, &Preset::drawing_id(), "drawing", frame)?)?,
                 New::Drawing => placed(on_layer(cmd::add_drawing_layer(s, level.group, &layer_name(s), frame)?))?,
                 New::Preset(preset) => placed(on_layer(cmd::add_preset(s, level.group, preset, &preset_name(s, preset), frame)?))?,
             };
@@ -2030,6 +1976,10 @@ fn matching(kind: &dyn NodeType, input: bool, wire: ValueType) -> Option<End> {
     let picture = if input { !matches!(role, Role::Source | Role::Value) } else { role != Role::Value };
     if wire == ValueType::Image && picture {
         return Some(PICTURE);
+    }
+    // A composite gets the pegs of its own drawing by itself.
+    if role == Role::Composite {
+        return None;
     }
     let end = |name, kind| End { name: Some(name), kind };
     if input {
@@ -2222,7 +2172,6 @@ mod tests {
                     Action::Change(Err(e)) | Action::Say(e) => self.said = Some(e),
                     Action::Layer(id) => self.layer = Some(id),
                     Action::Node(id) => self.node = id,
-                    Action::Inside { layer, node } => (self.layer, self.node) = (Some(layer), Some(node)),
                     Action::Bypass | Action::SavePreset(_) => {}
                 }
             }
@@ -2379,7 +2328,7 @@ mod tests {
         assert_eq!((t.wires(), t.selected()), ("Output=arms+c".into(), "arms".into()));
         t.key(NONE, Key::Tab);
         assert_eq!(t.wires(), "Output=a+b");
-        // Into a drawing, whose parts can't be deleted.
+        // Into a drawing. What is in it can be grouped and deleted like anything.
         let a = t.at("a", 't');
         t.click(a, NONE);
         assert_eq!(t.layer.as_ref().map(|id| t.editor.scene().layers[id].name.clone()), Some("a".into()));
@@ -2387,7 +2336,16 @@ mod tests {
         assert_eq!(t.wires(), "Output=Brush+Sketch+Fill");
         t.key(NONE, Key::A);
         t.key(NONE, Key::X);
-        assert!(t.said.take().unwrap().contains("needs both"));
+        assert_eq!((t.wires(), t.said.take()), (String::new(), None));
+        t.editor.undo();
+        t.frame(vec![], NONE);
+        let fill = t.at("Fill", 't');
+        t.click(fill, NONE);
+        t.key(Modifiers::COMMAND, Key::G);
+        t.key(NONE, Key::Enter);
+        assert_eq!((t.wires(), t.said.take()), ("Output=Brush+Sketch+group 1".into(), None));
+        t.editor.undo();
+        t.frame(vec![], NONE);
         t.key(Modifiers::COMMAND, Key::Tab);
         assert_eq!(t.wires(), "Output=a+b");
         t.key(Modifiers::COMMAND, Key::Tab);
@@ -2601,11 +2559,10 @@ mod tests {
         assert_eq!(t.wires(), "Output=layer 1+a+b+c+Clouds");
         t.graph.want(Item::Kind("core.fill".into()));
         t.frame(vec![], NONE);
-        // A part of drawings brings one with it, unless one without it is selected.
-        assert_eq!((t.wires(), t.said.take()), ("Output=layer 2+layer 1+a+b+c+Clouds".into(), None));
-        let scene = t.editor.scene();
-        assert_eq!(scene.nodes[t.node.as_ref().unwrap()].kind, "core.fill");
-        assert_eq!(scene.layers[t.layer.as_ref().unwrap()].name, "layer 2");
+        t.frame(vec![], NONE);
+        // A Fill is a node like any other.
+        assert_eq!((t.wires(), t.said.take()), ("Output=layer 1+a+b+c+Clouds+Fill".into(), None));
+        assert_eq!(t.editor.scene().nodes[t.node.as_ref().unwrap()].kind, "core.fill");
     }
 
     #[test]
@@ -2623,25 +2580,51 @@ mod tests {
     }
 
     #[test]
-    fn the_parts_of_a_drawing_are_in_the_list() {
+    fn brushes_and_the_like_go_anywhere_as_often_as_wanted() {
         let mut t = Test::new();
-        // On an empty place, it comes with a drawing.
+        // A Brush gets a layer, but no group around it.
         t.add(pos2(120.0, 520.0), "brush");
-        assert_eq!(t.wires(), "Output=layer 1+a+b+c");
-        assert_eq!(t.editor.scene().nodes[t.node.as_ref().unwrap()].kind, cmd::STROKE);
-        // Inside, there is one already.
+        assert_eq!(t.wires(), "Output=Brush+a+b+c");
+        let brush = t.node.clone().unwrap();
+        assert!(t.editor.scene().layer_of(&brush).is_some() && t.editor.scene().nodes[&brush].drawing.is_some());
+        // A Fill can be there without one, and shows its drawings once connected.
+        t.add(pos2(120.0, 540.0), "fill");
+        let fill = t.node.clone().unwrap();
+        assert!(t.editor.scene().follows(&fill, 0).is_none());
+        t.editor.apply(cmd::connect_value(t.editor.scene(), &brush, studio_model::TIMING, &fill, studio_model::TIMING).unwrap()).unwrap();
+        assert_eq!(t.editor.scene().follows(&fill, 0).map(|f| f.0), t.editor.scene().layer_of(&brush));
+        // Inside a drawing, there can be more of each, with strokes of their own.
         let inside = t.at("a", 't');
         t.click(inside, NONE);
         t.key(NONE, Key::Tab);
-        for (text, kind) in [("sketch", cmd::SKETCH), ("fill", cmd::FILL), ("brush", cmd::STROKE)] {
-            let before = t.editor.scene().nodes.len();
-            t.frame(vec![Event::PointerMoved(pos2(120.0, 520.0))], NONE);
-            t.key(Modifiers::SHIFT, Key::A);
-            t.frame(vec![Event::Text(text.into())], NONE);
-            t.key(NONE, Key::Enter);
-            assert!(t.said.take().unwrap().contains("already has a"));
-            assert_eq!((t.editor.scene().nodes.len(), &*t.editor.scene().nodes[t.node.as_ref().unwrap()].kind), (before, kind));
+        for (text, title) in [("sketch", "Sketch 2"), ("fill", "Fill 2"), ("brush", "Brush 2"), ("brush", "Brush 3")] {
+            t.add(pos2(120.0, 520.0), text);
+            assert_eq!((t.selected(), t.said.take()), (title.into(), None));
         }
+        // So can presets.
+        t.graph.want(Item::Preset(Preset::drawing_id()));
+        t.frame(vec![], NONE);
+        assert_eq!((t.selected(), t.said.take()), ("drawing".into(), None));
+        assert!(t.editor.problems().is_empty());
+    }
+
+    #[test]
+    fn things_are_tagged_with_a_key() {
+        let mut t = Test::new();
+        let a = t.at("a", 't');
+        t.click(a, NONE);
+        let tagged = |t: &mut Test| t.look(|_, l| l.items.iter().filter(|i| i.tagged).map(|i| i.title.clone()).collect::<Vec<_>>().join(", "));
+        assert_eq!(tagged(&mut t), "");
+        t.key(NONE, Key::T);
+        assert_eq!(tagged(&mut t), "a-1");
+        // The drawing starts with its Brush. Another node can take over.
+        t.key(NONE, Key::Tab);
+        assert_eq!(tagged(&mut t), "Brush");
+        t.key(NONE, Key::A);
+        t.key(NONE, Key::T);
+        assert_eq!(tagged(&mut t).matches(',').count(), 4);
+        t.key(NONE, Key::T);
+        assert_eq!(tagged(&mut t), "");
     }
 
     #[test]
@@ -2673,8 +2656,38 @@ mod tests {
             let link = level.links.iter().find(|l| l.value.is_some()).unwrap();
             assert!(!link.crossing && level.carries(link) == ValueType::Pegs);
         });
-        // Pulling it off leaves nothing to follow.
-        t.drag(to, pos2(880.0, 560.0), LEFT, NONE);
+        // Inside, they go to the composite, which has them for what is outside.
+        let inside = t.at("a", 't');
+        t.click(inside, NONE);
+        t.key(NONE, Key::Tab);
+        t.key(NONE, Key::Home);
+        let wires = |t: &mut Test| {
+            t.look(|_, level| {
+                let pegs = level.links.iter().filter(|l| level.carries(l) == ValueType::Pegs);
+                let mut all: Vec<_> = pegs.map(|l| format!("{} > {}", level.items[l.from].title, level.items[l.to].title)).collect();
+                all.sort();
+                all.join(", ")
+            })
+        };
+        assert_eq!(wires(&mut t), "Composite > Get Peg, Drawing Peg > Composite");
+        // Without that, nothing gets them, until they are connected again.
+        let end = |t: &mut Test, title: &str, out: bool| {
+            t.look(|graph, level| {
+                let i = level.items.iter().position(|i| i.title == title).unwrap();
+                let ports = if out { &level.items[i].outputs } else { &level.items[i].inputs };
+                graph.to_screen(level.port(i, ports.iter().find(|p| p.name == cmd::PEGS).unwrap(), out))
+            })
+        };
+        let composite = end(&mut t, "Composite", false);
+        t.drag(composite, pos2(composite.x, 590.0), LEFT, NONE);
+        assert_eq!((wires(&mut t), uses(&t).is_some()), (String::new(), true));
+        let (peg, composite) = (end(&mut t, "Drawing Peg", true), end(&mut t, "Composite", false));
+        t.drag(peg, composite, LEFT, NONE);
+        assert_eq!(t.said.take(), None);
+        assert_eq!(wires(&mut t), "Composite > Get Peg, Drawing Peg > Composite");
+        // Taking it away from what uses it leaves nothing to follow.
+        let wire = t.editor.scene().wires.iter().find(|(_, w)| w.output == cmd::PEGS && w.socket == "peg").unwrap().0.clone();
+        t.editor.apply(cmd::disconnect(t.editor.scene(), &wire).unwrap()).unwrap();
         assert_eq!(uses(&t), None);
     }
 
@@ -2758,7 +2771,7 @@ mod tests {
         };
         let value = |t: &Test| -> Vec<String> {
             // Drawings have some of their own.
-            let wires = t.editor.scene().wires.values().filter(|w| !w.is_image() && w.socket != studio_model::TIMING);
+            let wires = t.editor.scene().wires.values().filter(|w| !w.is_image() && w.socket != studio_model::TIMING && w.output != cmd::PEGS);
             wires.map(|w| format!("{} to {}", w.output, w.socket)).collect()
         };
         let before = t.wires();

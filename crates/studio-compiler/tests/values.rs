@@ -401,6 +401,17 @@ fn a_drawing_peg_works_through_what_changes_its_drawing() {
 }
 
 #[test]
+fn pegs_leave_a_drawing_through_its_composite_or_not_at_all() {
+    let mut t = Test::new();
+    let layer = t.drawings("a", &[(0, &[("hand", [10.0, 0.0])])]);
+    let get = t.node("core.getPeg", &[("peg", cmd::peg_reference(&layer, "hand"))]);
+    assert_eq!(t.number(&get, "x", 0), 10.0);
+    let into = t.e.scene().wires.iter().find(|(_, w)| w.output == cmd::PEGS && w.socket == cmd::PEGS).unwrap().0.clone();
+    t.act(|s| cmd::disconnect(s, &into));
+    assert!(!matches!(t.output(&get, "x", 0), Some(Data::Number(n)) if n == 10.0));
+}
+
+#[test]
 fn a_path_is_drawn_closed_edited_and_travelled() {
     let mut t = Test::new();
     let ball = t.drawings("ball", &[]);

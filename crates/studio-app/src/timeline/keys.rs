@@ -39,71 +39,89 @@ pub(super) fn node_keys(node: &Node, block: Option<&Block>, on: bool) -> Vec<(i3
     (0..=rounds.min(1000)).flat_map(|r| all.iter().map(move |l| at(r, *l))).filter(|(frame, ..)| on || *frame < block.end()).collect()
 }
 
-/// The animated nodes in the drawings on a layer. Every drawing has nodes of its
-/// own, and the ones of the same type share a row.
-fn in_layer<'a>(look: Look<'a>, layer: &'a Id) -> Vec<(String, Vec<Animated<'a>>)> {
+/// A row for nodes in drawings.
+struct Inner<'a> {
+    name: String,
+    nodes: Vec<Animated<'a>>,
+    /// Whether it stays when the layer is closed.
+    stays: bool,
+}
+
+/// The nodes in the drawings on a layer that have a row: the animated ones, if
+/// `keys`, and the tagged ones. The layer's own row stands for the first tagged
+/// node already. Every drawing has nodes of its own, and the same part of each
+/// shares a row.
+fn in_layer<'a>(look: Look<'a>, layer: &'a Id, keys: bool) -> Vec<Inner<'a>> {
     let scene = look.scene;
     let mut blocks: Vec<&Block> = scene.layers.get(layer).into_iter().flat_map(|l| &l.blocks).filter_map(|b| scene.blocks.get(b)).map(|b| &**b).collect();
     blocks.sort_by_key(|b| b.start);
-    let mut out: Vec<((&str, usize), String, Vec<Animated>)> = vec![];
-    for block in blocks {
-        let Some(group) = scene.groups.get(&block.places) else { continue };
-        let mut seen: Vec<&str> = vec![];
-        for id in &group.nodes {
+    let mut out: Vec<((String, usize), Inner)> = vec![];
+    for block in blocks.into_iter().filter(|b| scene.groups.contains_key(&b.places)) {
+        let main = scene.main_node(&block.places);
+        let mut seen: Vec<String> = vec![];
+        for id in scene.nodes_in(&block.places) {
             let Some(node) = scene.nodes.get(id) else { continue };
             // The second node of a type in one drawing gets a second row.
-            let key = (&*node.kind, seen.iter().filter(|k| **k == node.kind).count());
-            seen.push(&node.kind);
-            if node.keys.is_empty() {
+            let key = (node.part(), seen.iter().filter(|k| **k == node.part()).count());
+            seen.push(node.part());
+            let stays = node.tagged && main != Some(id);
+            if !stays && (node.keys.is_empty() || !keys) {
                 continue;
             }
             match out.iter_mut().find(|r| r.0 == key) {
-                Some(row) => row.2.push((Some(block), id)),
-                None => out.push((key, label(look.registry, node), vec![(Some(block), id)])),
+                Some((_, row)) => {
+                    row.nodes.push((Some(block), id));
+                    row.stays |= stays;
+                }
+                None => out.push((key, Inner { name: label(look.registry, node), nodes: vec![(Some(block), id)], stays })),
             }
         }
     }
-    out.into_iter().map(|(_, name, nodes)| (name, nodes)).collect()
+    out.into_iter().map(|r| r.1).collect()
+}
+
+/// The nodes that are only in the graph of a group and have a row: the animated
+/// ones, if `keys`, and the tagged ones. A closed group only has the tagged ones,
+/// with those of the groups inside that don't show.
+fn in_graph<'a>(scene: &'a Scene, group: &Id, open: bool, keys: bool, left: usize) -> Vec<&'a Id> {
+    let Some(record) = scene.groups.get(group).filter(|_| left > 0) else { return vec![] };
+    let shows = |n: &Node| n.tagged || open && keys && !n.keys.is_empty();
+    let mut out: Vec<&Id> = record.nodes.iter().filter(|id| scene.nodes.get(*id).is_some_and(|n| shows(n))).collect();
+    if !open {
+        out.extend(record.rows.iter().filter(|r| !scene.is_tagged(r)).flat_map(|r| in_graph(scene, r, false, keys, left - 1)));
+    }
+    out
 }
 
 impl Timeline {
     /// All rows that show, with the ones for keyframes. Those come under their
     /// layer, and for the graph, after the rows of the group.
     pub(super) fn rows<'a>(&self, look: Look<'a>) -> Vec<Row<'a>> {
-        let base = super::rows(look.scene, &self.closed);
-        if !self.shows.keys {
-            return base;
-        }
-        let scene = look.scene;
+        let (scene, keys) = (look.scene, self.shows.keys);
         let mut out: Vec<Row> = vec![];
-        // The groups that are open here, and how deep their rows are.
-        let mut open: Vec<(&Id, usize)> = scene.groups.get_key_value(&Id::root()).map(|(id, _)| (id, 0)).into_iter().collect();
-        let leave = |out: &mut Vec<Row<'a>>, (group, depth): (&'a Id, usize)| {
-            for id in scene.groups.get(group).into_iter().flat_map(|g| &g.nodes) {
-                if let Some(node) = scene.nodes.get(id).filter(|n| !n.keys.is_empty()) {
-                    out.push(Row { nodes: vec![(None, id)], ..Row::new(group, label(look.registry, node), depth) });
-                }
+        // The groups whose rows these are, how deep those are, and whether they are
+        // open.
+        let mut within: Vec<(&Id, usize, bool)> = scene.groups.get_key_value(&Id::root()).map(|(id, _)| (id, 0, true)).into_iter().collect();
+        let leave = |out: &mut Vec<Row<'a>>, (group, depth, open): (&'a Id, usize, bool)| {
+            for id in in_graph(scene, group, open, keys, scene.groups.len() + 1) {
+                out.push(Row { nodes: vec![(None, id)], ..Row::new(group, label(look.registry, &scene.nodes[id]), depth) });
             }
         };
-        for mut row in base {
-            while let Some(group) = open.pop_if(|(_, depth)| row.depth < *depth) {
+        for mut row in super::rows(scene, &self.closed) {
+            while let Some(group) = within.pop_if(|(_, depth, _)| row.depth < *depth) {
                 leave(&mut out, group);
             }
-            if row.group == Some(true) {
-                open.push((row.id, row.depth + 1));
-            }
             let (id, depth) = (row.id, row.depth + 1);
-            let inner = in_layer(look, id);
+            within.extend(row.group.map(|open| (id, depth, open)));
+            let inner = in_layer(look, id, keys);
             let shut = self.closed.contains(id);
-            if !inner.is_empty() {
+            if inner.iter().any(|r| !r.stays) {
                 row.opens = Some(!shut);
             }
             out.push(row);
-            if !shut {
-                out.extend(inner.into_iter().map(|(name, nodes)| Row { nodes, ..Row::new(id, name, depth) }));
-            }
+            out.extend(inner.into_iter().filter(|r| r.stays || !shut).map(|r| Row { nodes: r.nodes, ..Row::new(id, r.name, depth) }));
         }
-        while let Some(group) = open.pop() {
+        while let Some(group) = within.pop() {
             leave(&mut out, group);
         }
         out
@@ -162,7 +180,11 @@ impl Timeline {
         job.wrap = egui::text::TextWrapping::truncate_at_width((rect.right() - left - 40.0).max(1.0));
         let text = painter.layout_job(job);
         painter.galley(pos2(left + 33.0, rect.center().y - text.size().y / 2.0), text, color);
-        sense.on_hover_text("Keyframes of this node. Click to select it");
+        sense.context_menu(|ui| {
+            ui.set_min_width(180.0);
+            tag_box(ui, look.scene, node, actions);
+        });
+        sense.on_hover_text("A node, with its keyframes. Click to select it");
     }
 }
 
@@ -192,7 +214,7 @@ pub(super) struct Copied {
 /// The block and layer that show a node or the drawing around it, around a frame
 /// of the scene. Without them it is only in the graph.
 fn shown_by<'a>(scene: &'a Scene, node: &Id, near: impl Fn(&Block) -> bool) -> Option<(&'a Id, &'a Block)> {
-    let shows = |b: &Block| b.places == *node || scene.groups.get(&b.places).is_some_and(|g| g.nodes.contains(node));
+    let shows = |b: &Block| b.places == *node || scene.holds(&b.places, node);
     let all = scene.layers.iter().flat_map(|(id, l)| l.blocks.iter().filter_map(move |b| Some((id, &**scene.blocks.get(b)?))));
     let mut all: Vec<_> = all.filter(|(_, b)| shows(b)).collect();
     all.sort_by_key(|(_, b)| (!near(b), b.start));

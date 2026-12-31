@@ -75,10 +75,6 @@ const GAP: Setting = Setting::slider("gap", "Gap", 20.0, 0.0, 100.0)
     .hint("The largest gap that filling closes by itself. Green lines show the gaps it will close");
 
 impl Fill {
-    /// The strokes to fill between, which are on the same drawing.
-    fn outline<'a>(&self, eval: &Eval<'a>) -> &'a [Line2d] {
-        eval.art().map_or(&[], |a| &a.strokes)
-    }
 }
 
 impl NodeType for Fill {
@@ -141,7 +137,7 @@ impl NodeType for Fill {
                 Changes::say("There is no fill here on this drawing")
             };
         }
-        let outline = self.outline(eval);
+        let outline = eval.brush_strokes();
         let generate = fill::needs_lines(&art, outline);
         if generate {
             art.generate_lines_from(outline);
@@ -165,7 +161,7 @@ impl NodeType for Fill {
 
     fn fields(&self, eval: &Eval) -> Vec<Field> {
         let (Some(_), Some(art)) = (eval.tool, eval.art()) else { return vec![] };
-        let outline = self.outline(eval);
+        let outline = eval.brush_strokes();
         let stale = art.lines.iter().any(Line2d::is_generated) && !art.lines_follow(outline);
         let hint = if stale {
             "The strokes have changed since the lines were generated. Click to generate them again. Lines drawn by hand are kept"
@@ -190,7 +186,7 @@ impl NodeType for Fill {
     fn field(&self, eval: &Eval, id: &str, _input: &FieldInput) -> Changes {
         let Some(mut art) = eval.art().cloned() else { return Changes::none() };
         if id == "generate" {
-            art.generate_lines_from(self.outline(eval));
+            art.generate_lines_from(eval.brush_strokes());
             Changes::draw("Generate lines", art)
         } else {
             art.lines.retain(Line2d::is_generated);

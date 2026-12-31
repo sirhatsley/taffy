@@ -124,7 +124,7 @@ What the user sees over the picture is part of the node type, so plugins have th
 - **Starting values** can depend on the size of the page, such as a pivot in the middle, and on the frame.
 - **Headings:** `group()` is the heading in the lists of nodes to add. Any name works, so a plugin can make its own. `about()` says what the node does in a sentence, for the Node Library.
 
-- **Parts of a drawing:** a node with `in_drawing()` can be added to drawings, beside Brush and Fill. It has the same cels, so the same timing.
+- **Parts of a drawing:** a node with `in_drawing()` has drawings, as Brush and Fill do. In the group of a drawing it has the same cels as the others, so the same timing. Anywhere else it uses the ones of the Brush that it gets its timing from. `Eval::art` finds the right art, also for a node that has its own.
 - **Strokes in another way:** a node with `shows_strokes()` takes over the strokes that are connected to it, as Draw On does. The node they come from then shows only a stroke that is still being drawn.
 - **Only for editing:** a node with `editor_only()` is left out unless the program calls `Compiler::set_editing`. Exports don't, so they can't include it by mistake.
 - **View options:** `view_options()` lists switches for the View menu, such as "Sketches". `Eval::shows` reads one. They belong to the user, not to the scene, and exports use the defaults.
@@ -133,7 +133,7 @@ The brush, eraser, sketch, peg, fill and line tools are part of the Brush, Sketc
 
 ### Values and pegs
 
-`inputs()` and `outputs()` list sockets for values, and `output(eval, name)` works one out. In `Eval`, `number`, `point`, `color` and `peg` return what is connected, or the node's own value. `number_on` and `peg_on` do so on any frame of the scene. Values are only worked out when something asks, and are kept until the scene changes. `pegs.rs`, `path.rs` and `values.rs` have examples. A node in a drawing can also give only values, as Drawing Peg does. Its output has the type `Pegs`, which only a setting for a peg takes. The compiler finds the place of the one that is chosen itself, so such a node has nothing to work out.
+`inputs()` and `outputs()` list sockets for values, and `output(eval, name)` works one out. In `Eval`, `number`, `point`, `color` and `peg` return what is connected, or the node's own value. `number_on` and `peg_on` do so on any frame of the scene. Values are only worked out when something asks, and are kept until the scene changes. `pegs.rs`, `path.rs` and `values.rs` have examples. A node in a drawing can also give only values, as Drawing Peg does. Its output has the type `Pegs`, which only a setting for a peg and a composite take. The compiler finds the place of the one that is chosen itself, so such a node has nothing to work out.
 
 ### Color pickers
 

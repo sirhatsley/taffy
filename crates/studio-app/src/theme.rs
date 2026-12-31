@@ -212,6 +212,13 @@ pub fn chip(ui: &mut Ui, text: &str, color: Color32) -> Response {
     response
 }
 
+/// The mark of something that is tagged.
+pub fn paint_tag(painter: &egui::Painter, at: egui::Pos2, size: f32, color: Color32) {
+    let shape = [[-8.0, 0.0], [-3.0, -6.0], [8.0, -6.0], [8.0, 6.0], [-3.0, 6.0]].map(|[x, y]| at + vec2(x, y) * size);
+    painter.add(egui::Shape::convex_polygon(shape.to_vec(), color, Stroke::NONE));
+    painter.circle_filled(at + vec2(-2.5, 0.0) * size, 1.8 * size, BACK);
+}
+
 pub mod icons {
     use studio_compiler::Icon;
 

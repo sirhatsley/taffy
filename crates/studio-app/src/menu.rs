@@ -104,7 +104,7 @@ pub fn nodes(scene: &Scene, registry: &Registry, selected: Selected, frame: i32)
     // Inside a drawing, or a group.
     let drawing = selected.row.filter(|r| scene.layers.contains_key(*r)).and_then(|layer| {
         let group = crate::graph::inside(scene, layer, frame)?;
-        let free = selected.node.is_none_or(|n| scene.groups[group].nodes.contains(n));
+        let free = selected.node.is_none_or(|n| scene.holds(group, n));
         free.then_some((layer, group))
     });
     let item = selected.node.or(selected.row);
@@ -119,9 +119,9 @@ pub fn nodes(scene: &Scene, registry: &Registry, selected: Selected, frame: i32)
         level(&up);
     }
     if let Some((layer, group)) = drawing {
-        let inner = scene.groups[group].nodes.iter().filter(|n| !cmd::is_composite(scene, n)).filter_map(|id| {
+        let inner = scene.nodes_in(group).into_iter().filter(|n| !cmd::is_composite(scene, n)).filter_map(|id| {
             let node = scene.nodes.get(id)?;
-            let pick = if node.drawing.is_some() { Pick::Part(layer.clone(), node.kind.clone()) } else { Pick::Node(id.clone(), Some(layer.clone())) };
+            let pick = if node.drawing.is_some() { Pick::Part(layer.clone(), node.part()) } else { Pick::Node(id.clone(), Some(layer.clone())) };
             (!only_values(registry, node)).then(|| (Entry { group: title(group), name: label(registry, node) }, pick))
         });
         let inner: Nodes = inner.collect();
@@ -230,13 +230,13 @@ impl Menu {
             out = Some(Command::FollowPath);
         }
         ui.separator();
-        if button(ui, draws, "New drawing", "N") {
+        if button(ui, draws || selected.row.is_none_or(|r| scene.groups.contains_key(r)), "New drawing", "N") {
             out = Some(Command::NewDrawing);
         }
-        for (kind, _) in selected.row.into_iter().flat_map(|row| crate::timeline::parts(registry, scene, row)).filter(|p| !p.1) {
-            let hint = format!("Adds a {} node to every drawing on this layer", kind.label());
-            if ui.button(format!("Add {} to this layer", kind.label())).on_hover_text(hint).clicked() {
-                out = Some(Command::AddPart(kind.id().into()));
+        for part in selected.row.into_iter().flat_map(|row| crate::timeline::parts(registry, scene, row)).filter(|p| !p.on) {
+            let hint = format!("Adds a {} node to every drawing on this layer", part.name);
+            if ui.button(format!("Add {} to this layer", part.name)).on_hover_text(hint).clicked() {
+                out = Some(Command::AddPart(part.part));
             }
         }
         if button(ui, selected.row.is_some(), "Save as preset...", "") {

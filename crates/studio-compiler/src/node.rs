@@ -786,9 +786,9 @@ pub trait NodeType: Send + Sync {
     fn about(&self) -> &str {
         crate::about::about(self.id())
     }
-    /// Whether it shows part of a drawing, as Stroke and Fill do. The user can add
-    /// it to drawings, where it shows on the same frames as the strokes, and
-    /// `Eval::art` has what is on the drawing.
+    /// Whether it shows something from drawings, as Brush and Fill do. In a drawing,
+    /// it shows on the same frames as the strokes, and elsewhere on those of the
+    /// Brush it gets its timing from. `Eval::art` has what is on the drawing.
     fn in_drawing(&self) -> bool {
         false
     }
@@ -1013,6 +1013,9 @@ pub struct Eval<'a> {
     /// The length of the content, if it repeats.
     pub(crate) looped: Option<i32>,
     pub(crate) cel: Option<&'a Arc<Cel>>,
+    /// Which art of the cel is the node's own, and which that of its Brush node.
+    pub(crate) own: Option<&'a str>,
+    pub(crate) brush: Option<&'a str>,
     pub(crate) tool_values: &'a Object,
     pub(crate) colors: Option<Swatches<'a>>,
     /// Inputs that have something to ask for.
@@ -1156,7 +1159,12 @@ impl<'a> Eval<'a> {
     /// What is on the drawing that this node shows. `None` if it has none, or
     /// its file is missing.
     pub fn art(&self) -> Option<&'a Art> {
-        self.cel?.art.as_ref()
+        Some(self.cel?.art.as_ref()?.own(self.own))
+    }
+    /// The strokes of the Brush node that this one gets its timing from, or else of
+    /// the first one in the drawing.
+    pub fn brush_strokes(&self) -> &'a [Stroke] {
+        self.cel.and_then(|c| c.art.as_ref()).map_or(&[], |a| &a.own(self.brush).strokes)
     }
     /// The same, to tell whether it is still the same one.
     pub fn cel(&self) -> Option<&'a Arc<Cel>> {
@@ -1229,6 +1237,8 @@ impl Registry {
             keys: &node.keys,
             looped,
             cel: None,
+            own: None,
+            brush: None,
             tool_values: &NONE,
             colors: None,
             wired: &[],

@@ -216,7 +216,7 @@ Pegs belong to the **Drawing Peg** node, which every new drawing has. It gets it
 | Follow a peg on a spring | Spring constraint | The same, but late, too far, and then settling. **Tension** is how hard it pulls, **Inertia** how much speed it keeps |
 | Stretch between two pegs | Two-point constraint | Keeps both ends on their peg. **Volume** makes it thinner as it gets longer |
 
-**In the graph**, the Drawing Peg node has an output called **Pegs**. It is also on the outside of the drawing, as soon as there is a peg. Connect it to anything that uses a peg, and choose which one there. It works the other way round, too: choosing a peg in a list connects it, on every drawing of that layer. Taking the wire away leaves nothing to follow.
+**In the graph**, the Drawing Peg node has an output called **Pegs**, which goes into the composite of the drawing. So the pegs leave the drawing together with its picture. The composite has them as an output, too, and as soon as there is a peg, so does the outside of the drawing. Connect it to anything that uses a peg, and choose which one there. It works the other way round, too: choosing a peg in a list connects it, on every drawing of that layer. Taking the wire away leaves nothing to follow. Without the wire into the composite, nothing outside of the drawing gets its pegs.
 
 "Rest frame" is the frame on which everything stays where it was drawn. The constraints are modeled on the ones in Toon Boom Harmony. **Get Peg** gives a peg's place to any other node, as a point or as numbers.
 
@@ -278,7 +278,7 @@ Turn on the **Frame rate** row with the Show button above the layer names, or by
 
 ## Scenes
 
-The menu with the scene's name, beside View, lists the scenes of the project. It also adds, duplicates, renames, reorders and deletes them. Each scene keeps its undo steps and unsaved changes while another one shows, and saving writes them all. Deleting takes a scene out of the project, but leaves its files in `scenes`.
+The menu with the scene's name, beside View, lists the scenes of the project. A new scene has only an output and a composite. Press N for the first drawing, or add anything else. It also adds, duplicates, renames, reorders and deletes them. Each scene keeps its undo steps and unsaved changes while another one shows, and saving writes them all. Deleting takes a scene out of the project, but leaves its files in `scenes`.
 
 ## Sound
 
@@ -492,9 +492,21 @@ The output itself has one input, so connecting something else replaces what was 
 
 Every node is in the lists of both the graph and the timeline, and can be dragged to both from the Node Library. Where it goes depends on what it is for:
 
-- **Brush, Fill, Sketch and other parts of a drawing** go into the selected drawing, or on the timeline into all drawings of the selected layer. If those have one already, or nothing is selected, they come with a new drawing. Inside a drawing, the list selects the one that is there, since a drawing has one of each.
-- **Lip-Sync** and others that decide which drawing shows go into the selected drawing, too, or else come with a new one.
+- **Brush** gets a layer, because it has drawings that need frames.
+- **Fill, Sketch, Drawing Peg and Draw On** can be anywhere in the graph. They show the drawings of the Brush whose Timing they are connected to, and say so while they aren't. Added on the timeline beside a Brush, they are connected already.
+- **Inside a drawing** there can be any number of each. The first one shares its strokes, sketches, fills and pegs with the others, and a later one, such as "Brush 2", has its own. A preset can go into a drawing, too, and nodes there can be grouped and deleted like anywhere else.
+- **On the timeline, with a layer of drawings selected,** they go into every drawing on that layer. With nothing selected, they come with a new drawing.
+- **Lip-Sync** decides which drawing shows. It goes into the selected drawing, or is connected to the selected Brush.
 - **Values, pegs and composites** have no block, because they work on every frame. Adding one on the timeline puts it in the graph and selects it there.
+
+### Tags
+
+Press T in the graph, or use the menu of a row on the timeline, to tag a node, a drawing or a group. Tagged things have a small mark on their header.
+
+- When a group is closed on the timeline, what is tagged in it still has a row. That includes nodes without a block, and things in untagged groups further in. A tagged group inside shows its own row instead.
+- A drawing works the same way. The row of its layer stands for the first tagged node, which gets selected with it. (A "Brush 2" comes after a "Brush".) That is the Brush, or in a bitmap the picture, unless you change the tags. Any more tagged nodes have rows below, also while the layer is closed.
+- Selecting a group selects the first tagged node that is only in its graph.
+- A tag on a node in a drawing goes for the same node in all drawings on the layer, and for new ones.
 
 **Keys go to the panel under the pointer**, so B, F, G and H keep their meaning over the picture. The "?" button lists all of these:
 
@@ -510,6 +522,7 @@ Every node is in the lists of both the graph and the timeline, and can be dragge
 | Ctrl+G, Ctrl+Alt+G | Group, ungroup |
 | Tab, Ctrl+Tab | Go into or out of a group; always go out |
 | M | Bypass (`DESIGN.md`, section 5.4) |
+| T | Tag, or take the tag away |
 | O | Organize. Blender has no key for this |
 | B, A, Alt+A, L | Box select, select all, select none, select what is connected |
 | H, F2 | Collapse, rename |
@@ -519,7 +532,7 @@ Every node is in the lists of both the graph and the timeline, and can be dragge
 **Choices made**
 
 - A level is arranged automatically until something in it is moved by hand. From then on everything stays put, and new things get a free place. Organize goes back to automatic.
-- Grouping here groups the rows on the timeline. Rows that weren't next to each other come together at the front one, which can change what is in front of what.
+- Grouping here groups the rows on the timeline. Inside a drawing, there are no rows, so it only changes the graph. Rows that weren't next to each other come together at the front one, which can change what is in front of what.
 - A node whose wire is removed leaves the picture but stays on the timeline.
 - Nodes that share a layer each show, with their own wires. The layer's name is below their own, and the ones that aren't active are fainter. A new one starts with the wires of the one before it.
 - Effects can be renamed. With an empty name, or their type as the name, they go by their type.

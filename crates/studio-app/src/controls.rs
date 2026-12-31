@@ -181,6 +181,18 @@ impl Target {
 const LABEL_DELAY: f64 = 0.8;
 const UNCONNECTED: &str = "This effect isn't connected to the picture yet. Connect it in the graph first";
 
+const NOTHING: &str = "There is nothing to draw on here. Press N for a new drawing, or select a layer with drawings";
+const NO_TIMING: &str = "This node has no drawings yet. Connect the Timing of a Brush node to it in the graph";
+
+/// The layer with the Brush node that a node in the graph gets its timing from.
+fn follows(scene: &Scene, target: &Target, frame: i32) -> Option<Id> {
+    let node = scene.nodes.get(&target.id).filter(|n| n.own.is_some() && n.drawing.is_none())?;
+    let now = scene.follows(&target.id, frame).map(|f| f.0);
+    let drawings = scene.drawings_for(&target.id);
+    let any = || scene.layers.keys().find(|l| scene.placed_on(l).into_iter().any(|p| scene.drawing_of(p).is_some_and(|d| drawings.contains(&d))));
+    node.draws().then(|| now.or_else(any).cloned()).flatten()
+}
+
 /// How long after a press another one makes it a double press, in seconds, and
 /// how far away it can be, in points.
 const DOUBLE: (f64, f32) = (0.35, 8.0);
@@ -193,8 +205,8 @@ pub struct Context<'a> {
     pub models: &'a BTreeMap<Id, ColorModel>,
     pub frame: i32,
     pub target: Option<&'a Target>,
-    /// The layer and the type of the node, if that is the strokes or fills of a
-    /// drawing. There can be one on frames where the layer is empty.
+    /// The layer and the part, if the node is part of a drawing. There can be one on
+    /// frames where the layer is empty. See `Node::part`.
     pub part: Option<(&'a Id, &'a str)>,
     /// Whether drawing on a held or empty frame starts a new drawing.
     pub auto_create: bool,
@@ -327,10 +339,11 @@ pub fn growth(compiler: &Compiler, route: &Route, p: [f32; 2]) -> Result<f32, St
     Ok(if scale.is_finite() && scale > 0.0 { scale } else { 1.0 })
 }
 
-/// The strokes or fills of the drawing that a layer shows on a frame.
-pub fn part_of(scene: &Scene, layer: &Id, kind: &str, frame: i32) -> Option<Target> {
-    let group = scene.groups.get(&scene.active_block(layer, frame)?.block.places)?;
-    let id = group.nodes.iter().find(|n| scene.nodes.get(n).is_some_and(|n| n.drawing.is_some() && n.kind == kind))?;
+/// A node of the drawing that a layer shows on a frame. See `Node::part`.
+pub fn part_of(scene: &Scene, layer: &Id, part: &str, frame: i32) -> Option<Target> {
+    let places = &scene.active_block(layer, frame)?.block.places;
+    let nodes = if scene.nodes.contains_key(places) { vec![places] } else { scene.nodes_in(places) };
+    let id = nodes.into_iter().find(|n| scene.nodes.get(n).is_some_and(|n| n.drawing.is_some() && n.part() == part))?;
     Some(Target { id: id.clone(), layer: Some(layer.clone()) })
 }
 
@@ -753,8 +766,15 @@ impl Controls {
                 new = Some(change);
             }
             target = part_of(&scene, layer, kind, cx.frame);
+        } else if let Some(layer) = target.as_ref().and_then(|t| follows(&scene, t, cx.frame)) {
+            // It has the drawings of a layer, too, without being on it.
+            let change = cmd::cel_for_stroke(&scene, &layer, cx.frame, cx.auto_create && draws).map_err(|e| e.to_string())?.0;
+            if !change.edits.is_empty() {
+                scene = scene.with(&change);
+                new = Some(change);
+            }
         }
-        Ok((scene, new, target.ok_or("Select a layer with drawings first")?))
+        Ok((scene, new, target.ok_or(NOTHING)?))
     }
 
     /// Changes the selected node in some other way than with a tool.
@@ -813,7 +833,7 @@ impl Controls {
         let Some(effect) = held.target.effect(&scene, held.frame) else { return };
         let preview = cx.compiler.gesture_preview(&cx.usage(&scene, held.scale), &effect, &mut **gesture);
         if let (Some(art), Some(cel)) = (preview.art, effect.cel)
-            && let Ok(change) = cmd::edit_art(&scene, cel, "", |a| *a = art)
+            && let Ok(change) = cmd::draw(&scene, cel, effect.node.own.as_deref(), "", art)
         {
             held.scene = scene.with(&change);
             out.preview = true;
@@ -870,12 +890,18 @@ impl Controls {
                 out.say = Some(match cx.target {
                     // Missing a handle shouldn't leave a stroke on some layer.
                     Some(_) => "An effect is selected. Click a layer on the timeline, or right-click here, to draw on something".into(),
-                    None => "Select a layer with drawings first".into(),
+                    None => NOTHING.into(),
                 });
             }
             return;
         };
-        if cx.part.is_none() && !self.connected {
+        let loose = |t: &&Target| t.layer.is_none() && cx.scene.nodes.get(&t.id).is_some_and(|n| n.own.is_some() && n.drawing.is_none());
+        let loose = cx.target.filter(loose);
+        if loose.is_some_and(|t| follows(cx.scene, t, cx.frame).is_none()) {
+            out.say = Some(NO_TIMING.into());
+            return;
+        }
+        if cx.part.is_none() && loose.is_none() && !self.connected {
             out.say = Some(UNCONNECTED.into());
             return;
         }
@@ -974,7 +1000,7 @@ impl Controls {
         }
         if let Some(art) = changes.art {
             let change = effect.cel.ok_or(cmd::Refused::NotADrawing);
-            todo.push(change.and_then(|cel| cmd::edit_art(&base, cel, changes.label.unwrap_or("Change drawing"), |a| *a = art)));
+            todo.push(change.and_then(|cel| cmd::draw(&base, cel, effect.node.own.as_deref(), changes.label.unwrap_or("Change drawing"), art)));
         }
         if let Some((from, to)) = changes.rename_peg {
             let layer = effect.layer.ok_or(cmd::Refused::NotADrawing);

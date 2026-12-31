@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use studio_model::json::{Object, Value};
 use studio_model::order::{inputs, layers, timeline_order};
-use studio_model::{Block, Effect, IMAGE, Id, MATTE, Node, Problem, Scene, Wire, commands as cmd};
+use studio_model::{Block, Effect, IMAGE, Id, MATTE, Node, Problem, Scene, TIMING, Wire, commands as cmd};
 
 /// How one layer is drawn. Two layers with the same structure share a program.
 #[derive(Clone, Debug)]
@@ -62,6 +62,8 @@ pub(crate) struct Item {
 #[derive(Clone)]
 pub(crate) struct Live {
     pub cel: Id,
+    /// Which node of the drawing it is for. See [`Node::own`].
+    pub own: Option<String>,
     pub shapes: CelShapes,
 }
 
@@ -159,6 +161,8 @@ pub(crate) struct Walker<'a> {
     inputs: BTreeMap<&'a Id, Vec<&'a Id>>,
     /// The layer of everything that has a block.
     layers: BTreeMap<&'a Id, &'a Id>,
+    /// What a block places that something is in, also in a group inside of that.
+    within: BTreeMap<&'a Id, &'a Id>,
     /// The other wires that end at each thing.
     values: BTreeMap<&'a Id, Vec<&'a Wire>>,
     colors: Swatches<'a>,
@@ -206,12 +210,25 @@ impl<'a> Walker<'a> {
         for wire in scene.wires.values().filter(|w| !w.is_image()) {
             values.entry(&wire.to).or_default().push(wire);
         }
+        let layers = layers(scene);
+        let mut within = BTreeMap::new();
+        for places in layers.keys().filter(|id| scene.groups.contains_key(**id)) {
+            let mut stack = vec![*places];
+            while let Some(group) = stack.pop().and_then(|id| scene.groups.get(id)) {
+                for id in group.nodes.iter().chain(&group.rows).filter(|id| !layers.contains_key(*id)) {
+                    if within.insert(id, *places).is_none() && scene.groups.contains_key(id) {
+                        stack.push(id);
+                    }
+                }
+            }
+        }
         let mut walker = Walker {
             scene,
             registry,
             shapes,
             inputs: inputs(scene),
-            layers: layers(scene),
+            layers,
+            within,
             values,
             colors,
             known: known.of(scene),
@@ -283,7 +300,7 @@ impl<'a> Walker<'a> {
                 match place {
                     Some(place) if !bypassed => self.node(id, place, input, depth),
                     // An effect that isn't active, or is bypassed, has no effect.
-                    _ if scene.nodes.get(id).is_some_and(|n| n.drawing.is_none()) => input,
+                    _ if scene.nodes.get(id).is_some_and(|n| !n.draws()) => input,
                     _ => vec![],
                 }
             };
@@ -291,13 +308,18 @@ impl<'a> Walker<'a> {
             items.iter_mut().for_each(|i| i.z = i.z.saturating_add(z));
             return items;
         }
-        let place = Place::plain(frame);
-        if scene.groups.contains_key(id) {
-            return if bypassed { vec![] } else { self.group(id, place, frame, depth) };
+        let inside = inside.filter(|(group, _)| self.within.get(id) == Some(group));
+        if let Some(group) = scene.groups.get(id) {
+            if bypassed {
+                return vec![];
+            }
+            let mut items = self.wired(id, frame, depth, inside);
+            items.iter_mut().for_each(|i| i.z = i.z.saturating_add(group.z));
+            return items;
         }
-        let inside = inside.filter(|(group, _)| scene.groups[*group].nodes.contains(id));
         let input = self.wired(id, frame, depth, inside);
-        self.node(id, inside.map_or(place, |i| i.1), input, depth)
+        let place = inside.map_or_else(|| self.free_place(id, frame), |i| i.1);
+        self.node(id, place, input, depth)
     }
 
     /// Where something with a block is on a frame, if it is active there.
@@ -305,6 +327,15 @@ impl<'a> Walker<'a> {
         let (_, layer) = self.layers.get_key_value(id)?;
         let active = self.scene.active_block(layer, frame).filter(|a| a.block.places == *id)?;
         Some(Place { block: Some(active.block), layer: Some(layer), local: active.local, frame })
+    }
+
+    /// Where a node without a block is. One that shows drawings is where the Brush
+    /// node is that it gets its timing from.
+    fn free_place(&self, id: &Id, frame: i32) -> Place<'a> {
+        match self.scene.follows(id, frame) {
+            Some((layer, active)) => Place { block: Some(active.block), layer: Some(layer), local: active.local, frame },
+            None => Place::plain(frame),
+        }
     }
 
     /// Whether a node leaves its input as it is on a frame.
@@ -363,7 +394,7 @@ impl<'a> Walker<'a> {
     fn matte(&mut self, id: &'a Id, place: Place<'a>, depth: u32) -> Expr {
         let from: Vec<&'a Id> = self.value_wires(id).filter(|w| w.socket == MATTE && w.output == IMAGE).map(|w| &w.from).collect();
         let scene = self.scene;
-        let group = place.block.and_then(|b| scene.groups.get_key_value(&b.places)).filter(|(_, g)| from.iter().all(|f| g.nodes.contains(*f)));
+        let group = place.block.and_then(|b| scene.groups.get_key_value(&b.places)).filter(|(id, _)| from.iter().all(|f| self.within.get(*f) == Some(id)));
         // It counts in full, even where only some layers are drawn.
         let only = self.only.take();
         let items = self.gather(from, place.frame, depth, group.map(|(id, _)| (id, place)));
@@ -373,7 +404,7 @@ impl<'a> Walker<'a> {
 
     fn node(&mut self, id: &'a Id, place: Place<'a>, input: Vec<Item>, depth: u32) -> Vec<Item> {
         // Something that is left out shouldn't ask for its files.
-        let drawn = place.layer.filter(|_| self.scene.nodes.get(id).is_some_and(|n| n.drawing.is_some()));
+        let drawn = place.layer.filter(|_| self.scene.nodes.get(id).is_some_and(|n| n.draws()));
         let role = self.scene.nodes.get(id).and_then(|n| self.registry.get(&n.kind, n.kind_version)).map(|k| k.role());
         if role == Some(Role::Source) && self.only.is_some_and(|only| drawn.is_none_or(|l| !only.contains(l))) {
             return vec![];
@@ -385,7 +416,7 @@ impl<'a> Walker<'a> {
             Role::Value => vec![],
             Role::Source => {
                 let mut values = values;
-                if self.scene.nodes[id].drawing.is_some() && self.shown_elsewhere(id) {
+                if self.scene.nodes[id].draws() && self.shown_elsewhere(id) {
                     // It stays with nothing in it, so that drawing needs no other shader.
                     values.iter_mut().filter(|v| matches!(v, GpuValue::Shapes(_))).for_each(|v| *v = GpuValue::Shapes(Arc::default()));
                 }
@@ -435,7 +466,7 @@ impl<'a> Walker<'a> {
             return None;
         }
         let cel = self.cel(node, place);
-        let shapes = cel.map(|(id, cel)| self.shapes.of(id, cel)).unwrap_or_default();
+        let shapes = cel.map(|(id, cel)| self.shapes.of(id, cel, node.own.as_deref())).unwrap_or_default();
         let registered = &self.registry.types[kind];
         let values = self.eval(id, place, View::default(), &shapes, |node, eval| node.evaluate(eval))?;
         if !values.iter().map(GpuValue::kind).eq(registered.node.params().iter().map(|p| p.1)) {
@@ -448,7 +479,7 @@ impl<'a> Walker<'a> {
             }
         }
         let live = match (&self.live, cel) {
-            (Some(live), Some((id, _))) if live.cel == *id => Some(live.shapes.clone()),
+            (Some(live), Some((id, _))) if live.cel == *id && live.own == node.own => Some(live.shapes.clone()),
             _ => None,
         };
         let shown = |v: &GpuValue| matches!(v, GpuValue::Shapes(set) if !set.shapes().is_empty());
@@ -458,7 +489,7 @@ impl<'a> Walker<'a> {
 
     /// The cel that a stroke or fill node shows.
     fn cel(&self, node: &Node, place: Place<'a>) -> Option<(&'a Id, &'a Arc<studio_model::Cel>)> {
-        let (_, block) = node.drawing.as_ref().zip(place.block)?;
+        let (_, block) = node.draws().then_some(()).zip(place.block)?;
         self.scene.cels.get_key_value(self.scene.cel_of(block, place.local, place.frame)?)
     }
 
@@ -472,6 +503,10 @@ impl<'a> Walker<'a> {
         // Only tools need these.
         let pegs = tool.zip(place.layer).map_or(vec![], |(_, layer)| cmd::pegs_on(self.scene, layer));
         let (cel, colors, editing, scene) = (self.cel(node, place).map(|c| c.1), self.colors, self.editing, self.scene);
+        // A fill goes by the strokes of the node that it gets its timing from.
+        let brush = self.value_wires(id).filter(|w| w.socket == TIMING && w.output == TIMING).filter_map(|w| scene.nodes.get(&w.from).filter(|n| n.draws()));
+        let brush = brush.min_by_key(|n| !(n.drawing.is_some() && place.block.is_some_and(|b| scene.drawing_of(&b.places) == n.drawing.as_ref())));
+        let brush = brush.and_then(|n| n.own.as_deref());
         let files = self.files;
         let walker = RefCell::new(self);
         let ask = |name: &str, frame: i32| walker.borrow_mut().input(id, place, name, frame);
@@ -491,6 +526,8 @@ impl<'a> Walker<'a> {
             keys: &node.keys,
             looped: place.block.and_then(Block::repeats),
             cel,
+            own: node.own.as_deref(),
+            brush,
             tool_values: view.tool_values,
             colors: Some(colors),
             wired: &wired,
@@ -561,14 +598,13 @@ impl<'a> Walker<'a> {
 
     /// The value of a node's output.
     fn value(&mut self, from: &'a Id, output: &str, place: Place<'a>) -> Option<Data> {
-        let scene = self.scene;
-        let beside = place.block.and_then(|b| scene.groups.get(&b.places)).is_some_and(|g| g.nodes.contains(from));
+        let beside = place.block.is_some_and(|b| self.within.get(from) == Some(&&b.places));
         let place = if self.layers.contains_key(from) {
             self.placed(from, place.frame)?
         } else if beside {
             place
         } else {
-            Place::plain(place.frame)
+            self.free_place(from, place.frame)
         };
         self.eval(from, place, View::default(), CelShapes::none(), |node, eval| node.output(eval, output))?
     }
@@ -593,11 +629,16 @@ impl<'a> Walker<'a> {
             }
             None => active.block.cels.iter().rev().filter(|(start, _)| *start <= active.local).map(|c| &c.1).collect(),
         };
-        let mut pegs = cels.into_iter().filter_map(|cel| scene.cels.get(cel)?.art.as_ref()?.pegs.iter().find(|p| p.name == *name));
-        let Some(at) = pegs.next().map(|p| p.at) else {
+        let found = |own: Option<&'a str>, art: &'a studio_model::Art| Some((own, art.pegs.iter().find(|p| p.name == *name)?.at));
+        let in_art = |art: &'a studio_model::Art| found(None, art).or_else(|| art.more.iter().find_map(|(own, art)| found(Some(own), art)));
+        let mut pegs = cels.into_iter().filter_map(|cel| in_art(scene.cels.get(cel)?.art.as_ref()?));
+        let Some((own, at)) = pegs.next() else {
             return if cmd::pegs_on(scene, layer).iter().any(|p| p == name) { Ok(None) } else { Err(missing()) };
         };
         let group = &active.block.places;
+        if !cmd::gives_pegs(scene, group, own, user) {
+            return Err(format!("the drawing with \"{name}\" doesn't give its pegs. Connect its Drawing Peg node to its composite"));
+        }
         let Some(node) = self.drawn_in(group) else { return Ok(None) };
         let here = Place { block: Some(active.block), layer: Some(layer), local: active.local, frame };
 
@@ -609,7 +650,7 @@ impl<'a> Walker<'a> {
         }
         let mut steps = vec![];
         let stop = Stop { until, avoid };
-        self.climb(node, Some(Inside { group, place: here }), frame, 0, &stop, &mut steps)
+        self.climb(node, scene.groups.contains_key(group).then_some(Inside { group, place: here }), frame, 0, &stop, &mut steps)
             .map_err(|_| if until.is_some() { format!("\"{name}\" isn't in what is connected here") } else { format!("the drawing with \"{name}\" isn't in the picture") })?;
         let registry = self.registry;
         let map = |p: [f32; 2]| {
@@ -633,10 +674,16 @@ impl<'a> Walker<'a> {
         self.scene.nodes.get(id).and_then(|n| self.registry.get(&n.kind, n.kind_version)).is_some_and(|k| k.role() == Role::Value)
     }
 
-    /// The first part of a drawing that shows in the picture, given its group.
+    /// The first part of a drawing that shows in the picture, given what its block
+    /// places.
     fn drawn_in(&self, group: &Id) -> Option<&'a Id> {
         let scene = self.scene;
-        let drawn = || scene.groups.get(group).into_iter().flat_map(|g| &g.nodes).filter(|n| scene.nodes.get(n).is_some_and(|n| n.drawing.is_some()));
+        // A block can also place a node by itself.
+        if let Some((id, _)) = scene.nodes.get_key_value(group).filter(|(_, n)| n.drawing.is_some()) {
+            return Some(id);
+        }
+        let all = scene.nodes_in(group);
+        let drawn = || all.iter().copied().filter(|n| scene.nodes.get(n).is_some_and(|n| n.drawing.is_some()));
         let shows = |id: &&Id| scene.wires.values().any(|w| w.is_picture() && w.from == **id);
         drawn().find(shows).or_else(|| drawn().next())
     }
@@ -658,6 +705,12 @@ impl<'a> Walker<'a> {
             return Err("this layer is bypassed".into());
         }
         let mut steps = vec![];
+        // Pegs that aren't in a drawing are where the strokes are.
+        if let Some(places) = scene.follows(id, frame).map(|f| &f.1.block.places).filter(|_| self.makes_values(id))
+            && let Some((layer, _)) = scene.layers.get_key_value(scene.layer_of(places).unwrap_or(places))
+        {
+            return self.route(layer, None, frame);
+        }
         if inside.is_none() && self.makes_values(id) {
             // Its values count where they are used. Nothing uses the picture
             // itself, so without that, it is about the finished one.
@@ -673,18 +726,18 @@ impl<'a> Walker<'a> {
         let placed = self.placed(id, frame).and_then(|place| {
             let node = match inside {
                 Some(node) => {
-                    let node = scene.groups.get(id)?.nodes.iter().find(|id| node == *id)?;
+                    let node = scene.nodes.get_key_value(node).map(|(id, _)| id).filter(|n| *n == id || self.within.get(*n) == Some(&id))?;
                     // One without a picture, such as the pegs, works on the drawing.
                     if self.makes_values(node) { self.drawn_in(id).unwrap_or(node) } else { node }
                 }
                 None => self.drawn_in(id)?,
             };
-            Some((node, Inside { group: id, place }))
+            Some((node, scene.groups.contains_key(id).then_some(Inside { group: id, place })))
         });
         if inside.is_some() && placed.is_none() {
             return Err("this node isn't used on this frame".into());
         }
-        let (from, inside) = placed.map_or((id, None), |(node, inside)| (node, Some(inside)));
+        let (from, inside) = placed.unwrap_or((id, None));
         self.climb(from, inside, frame, 0, &Stop::default(), &mut steps)?;
         Ok(steps)
     }

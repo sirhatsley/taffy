@@ -152,10 +152,8 @@ impl Open {
     }
 
     pub fn new_scene(&mut self) {
-        match crate::app::first_scene(&self.free_scene_name("Scene")) {
-            Ok(scene) => self.add_scene(scene),
-            Err(e) => self.say(e),
-        }
+        let scene = Scene::new(&self.free_scene_name("Scene"), crate::app::LENGTH);
+        self.add_scene(scene);
     }
 
     pub fn copy_scene(&mut self) {

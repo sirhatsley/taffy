@@ -182,7 +182,7 @@ impl Default for Functions {
 /// The block that shows a node, or the drawing that it is in, and its layer. The
 /// one on this frame comes first.
 fn shown_by<'a>(scene: &'a Scene, node: &Id, frame: i32) -> Option<(&'a Id, &'a Block)> {
-    let shows = |b: &Block| b.places == *node || scene.groups.get(&b.places).is_some_and(|g| g.nodes.contains(node));
+    let shows = |b: &Block| b.places == *node || scene.holds(&b.places, node);
     let all = scene.layers.iter().flat_map(|(id, l)| l.blocks.iter().filter_map(move |b| Some((id, &**scene.blocks.get(b)?))));
     all.filter(|(_, b)| shows(b)).min_by_key(|(_, b)| (b.local_frame(frame).is_none(), b.start))
 }

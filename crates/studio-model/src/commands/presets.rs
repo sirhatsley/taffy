@@ -1,6 +1,7 @@
 //! Making things from node group presets, and pegs.
 
-use super::{Builder, DRAWING_PEG, PEGS, Refused, Result, get};
+use super::graph::is_composite;
+use super::{Builder, DRAWING_PEG, PEGS, Refused, Result, composite, get};
 use crate::edit::{Edit, Transaction};
 use crate::json::Value;
 use crate::record::*;
@@ -21,12 +22,39 @@ pub fn drawing_preset(scene: &Scene, id: Option<&Id>) -> Arc<Preset> {
 /// Adds what a preset holds: a layer with a drawing, or a group. Returns the row.
 pub fn add_preset(scene: &Scene, parent: &Id, id: &Id, name: &str, frame: i32) -> Result<(Transaction, Id)> {
     let preset = scene.presets.get(id).cloned().or_else(|| Preset::builtin(id).map(Arc::new)).ok_or_else(|| Refused::NotFound(id.clone()))?;
+    if !super::holds_rows(scene, parent) {
+        return add_preset_inside(scene, parent, &preset, name);
+    }
     if preset.is_drawing() {
         let own = Some(id).filter(|id| **id != Preset::drawing_id());
         return super::add_preset_layer(scene, parent, name, frame, own);
     }
     let mut b = Builder::new(scene);
     let group = b.use_preset(&preset, name, frame)?;
+    b.add_row(parent, &group)?;
+    Ok((b.done("Add preset"), group))
+}
+
+/// Adds a preset to a drawing, or to a group in one, as a group. What it draws with
+/// uses the cels of that drawing, with art of its own.
+fn add_preset_inside(scene: &Scene, parent: &Id, preset: &Preset, name: &str) -> Result<(Transaction, Id)> {
+    if !preset.layers.is_empty() {
+        return Err(Refused::HasLayers);
+    }
+    let places = scene.placed_with(parent).ok_or(Refused::NotHere)?;
+    let drawing = scene.drawing_of(places).ok_or(Refused::NotADrawing)?;
+    let mut b = Builder::new(scene);
+    let group = b.use_preset(preset, name, 0)?;
+    let nodes: Vec<Id> = b.scene.nodes_in(&group).into_iter().cloned().collect();
+    let mut unused = BTreeSet::new();
+    let beside = scene.nodes_in(places).into_iter().find(|n| scene.nodes[*n].drawing.is_some()).ok_or(Refused::NotADrawing)?;
+    for id in nodes {
+        let Some(old) = b.scene.nodes.get(&id).and_then(|n| n.drawing.clone()) else { continue };
+        unused.insert(old);
+        let own = b.free_own(beside, "preset");
+        b.edit_node(&id, |n| (n.drawing, n.own, n.tagged) = (Some(drawing.clone()), Some(own), false))?;
+    }
+    unused.into_iter().for_each(|d| b.push(Edit::Drawing(d, None)));
     b.add_row(parent, &group)?;
     Ok((b.done("Add preset"), group))
 }
@@ -52,13 +80,73 @@ pub fn read_peg_reference(value: &Value) -> Option<(Id, String)> {
     Some((find("layer")?.as_id().ok()?, find("peg")?.as_str().ok()?.to_string()))
 }
 
+/// The Drawing Peg nodes with the pegs of something that a block places: those in
+/// it, or the ones that get their timing from it.
+fn peg_nodes<'a>(scene: &'a Scene, places: &Id) -> Vec<&'a Id> {
+    let is_peg = |id: &&Id| scene.nodes.get(*id).is_some_and(|n| n.kind == DRAWING_PEG);
+    if scene.groups.contains_key(places) {
+        return scene.nodes_in(places).into_iter().filter(is_peg).collect();
+    }
+    let Some(drawing) = scene.drawing_of(places) else { return vec![] };
+    scene.nodes.iter().filter(|(_, n)| n.drawing.is_none() && n.kind == DRAWING_PEG).map(|(id, _)| id).filter(|id| scene.drawings_for(id).contains(&drawing)).collect()
+}
+
+/// What hands the pegs of a drawing to a node, given what its block places.
+/// Outside of a drawing, that is the composite that they are connected to, so they
+/// leave it together with the picture. Without a composite, and inside of the
+/// drawing, it is the Drawing Peg node.
+fn pegs_from<'a>(scene: &'a Scene, places: &Id, to: &Id) -> Vec<&'a Id> {
+    let pegs = peg_nodes(scene, places);
+    if scene.holds(places, to) || composite(scene, places).is_none() {
+        return pegs;
+    }
+    let mut out: Vec<&Id> = pegs.into_iter().filter_map(|peg| gathered(scene, places, peg)).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The composite of a drawing that the pegs of a node are connected to.
+fn gathered<'a>(scene: &'a Scene, places: &Id, peg: &Id) -> Option<&'a Id> {
+    scene.wires.values().find(|w| w.output == PEGS && w.from == *peg && is_composite(scene, &w.to) && scene.holds(places, &w.to)).map(|w| &w.to)
+}
+
+/// Whether a node can get a peg of a drawing, given what the drawing's block
+/// places and the art that has the peg. It can't if the peg's node isn't connected
+/// to the drawing's composite.
+pub fn gives_pegs(scene: &Scene, places: &Id, own: Option<&str>, to: &Id) -> bool {
+    let nodes = peg_nodes(scene, places);
+    let node = nodes.iter().find(|n| scene.nodes[**n].own.as_deref() == own);
+    node.is_none_or(|peg| scene.holds(places, to) || composite(scene, places).is_none() || gathered(scene, places, peg).is_some())
+}
+
+/// Whether something outside of a drawing can get any of its pegs.
+pub fn has_pegs(scene: &Scene, places: &Id) -> bool {
+    let nodes = peg_nodes(scene, places);
+    let layer = scene.layer_of(places);
+    layer.is_some_and(|l| !pegs_on(scene, l).is_empty()) && (nodes.is_empty() || !pegs_from(scene, places, places).is_empty())
+}
+
 impl Builder {
+    /// Connects the pegs of every drawing to its composite.
+    pub(super) fn gather_pegs(&mut self) {
+        let scene = self.scene.clone();
+        for (group, record) in scene.groups.iter() {
+            let Some(composite) = composite(&scene, group) else { continue };
+            for peg in record.nodes.iter().filter(|n| scene.nodes.get(n).is_some_and(|n| n.kind == DRAWING_PEG)) {
+                if gathered(&scene, group, peg).is_none() {
+                    self.wire_output(peg, PEGS, &composite, PEGS, false);
+                }
+            }
+        }
+    }
+
     /// Connects the pegs of a layer to every setting that uses one of them, and
     /// nothing else. So the wires always say what the settings do, whichever of
     /// the two was changed, and also after copying or deleting something.
     pub(super) fn send_pegs(&mut self) {
         let scene = &self.scene;
-        let have: BTreeMap<(&Id, &Id, &str), &Id> = scene.wires.iter().filter(|(_, w)| w.output == PEGS).map(|(id, w)| ((&w.from, &w.to, &*w.socket), id)).collect();
+        let have: BTreeMap<(&Id, &Id, &str), &Id> = scene.wires.iter().filter(|(_, w)| w.output == PEGS && !is_composite(scene, &w.to)).map(|(id, w)| ((&w.from, &w.to, &*w.socket), id)).collect();
         let uses = scene.nodes.iter().flat_map(|(id, n)| n.params.iter().filter_map(move |(key, v)| Some((id, &**key, read_peg_reference(v)?.0))));
         let mut uses = uses.peekable();
         if have.is_empty() && uses.peek().is_none() {
@@ -71,9 +159,7 @@ impl Builder {
             if scene.wires.values().any(|w| w.to == *to && w.socket == socket && w.output != PEGS) {
                 continue;
             }
-            let drawings = scene.placed_on(&layer).into_iter().filter_map(|g| scene.groups.get(g));
-            let pegs = drawings.flat_map(|g| &g.nodes).filter(|n| scene.nodes.get(n).is_some_and(|n| n.kind == DRAWING_PEG));
-            wanted.extend(pegs.map(|from| (from, to, socket)));
+            wanted.extend(scene.placed_on(&layer).into_iter().flat_map(|g| pegs_from(scene, g, to)).map(|from| (from, to, socket)));
         }
         let old: Vec<Id> = have.iter().filter(|(ends, _)| !wanted.contains(*ends)).map(|(_, id)| (*id).clone()).collect();
         let new: Vec<(Id, Id, String)> = wanted.into_iter().filter(|ends| !have.contains_key(ends)).map(|(from, to, socket)| (from.clone(), to.clone(), socket.to_string())).collect();
@@ -132,7 +218,7 @@ fn cels_on(scene: &Scene, layer: &Id) -> Vec<Id> {
 /// The names of the pegs on a layer's drawings.
 pub fn pegs_on(scene: &Scene, layer: &Id) -> Vec<String> {
     let cels = cels_on(scene, layer).into_iter().filter_map(|c| scene.cels.get(&c)?.art.as_ref());
-    let mut names: Vec<String> = cels.flat_map(|a| a.pegs.iter().map(|p| p.name.clone())).collect();
+    let mut names: Vec<String> = cels.flat_map(|a| a.all()).flat_map(|a| a.pegs.iter().map(|p| p.name.clone())).collect();
     names.sort();
     names.dedup();
     names
@@ -146,9 +232,12 @@ pub fn rename_peg(scene: &Scene, layer: &Id, from: &str, to: &str) -> Result<Tra
     }
     let mut b = Builder::new(scene);
     for cel in cels_on(scene, layer) {
-        let has = |art: &Art| art.pegs.iter().any(|p| p.name == from);
+        let has = |art: &Art| art.all().any(|a| a.pegs.iter().any(|p| p.name == from));
         if scene.cels.get(&cel).and_then(|c| c.art.as_ref()).is_some_and(has) {
-            b.change_art(&cel, |art| art.pegs.iter_mut().filter(|p| p.name == from).for_each(|p| p.name = to.into()))?;
+            b.change_art(&cel, |art| {
+                let more = art.more.values_mut().flat_map(|a| &mut a.pegs);
+                art.pegs.iter_mut().chain(more).filter(|p| p.name == from).for_each(|p| p.name = to.into());
+            })?;
         }
     }
     let old = peg_reference(layer, from);

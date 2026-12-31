@@ -39,9 +39,10 @@ impl Preset {
 
     /// The drawing that the program comes with: strokes in front of a sketch and
     /// fills, flattened so that a drawing acts as one layer, and its pegs. The
-    /// other parts get their timing from the Brush node.
+    /// other parts get their timing from the Brush node, and the pegs go to the
+    /// composite as well.
     pub fn drawing() -> Preset {
-        use crate::commands::{COMPOSITE, DRAWING_PEG, SKETCH, STROKE};
+        use crate::commands::{COMPOSITE, DRAWING_PEG, PEGS, SKETCH, STROKE};
         let id = |name: &str| Id::parse(&format!("p-{name}")).expect("a valid ID");
         let [stroke, sketch, fill, peg, mix, root] = ["stroke", "sketch", "fill", "peg", "composite", "group"].map(id);
         let part = |kind| Node { drawing: Some(id("art")), ..Node::new(kind) };
@@ -57,14 +58,15 @@ impl Preset {
         };
         let pictures = [(&stroke, &mix), (&sketch, &mix), (&fill, &mix), (&mix, &root)].map(|(from, to)| wire(from, to, IMAGE, true));
         let timing = [&sketch, &fill, &peg].map(|to| wire(&stroke, to, TIMING, false));
-        let wires = pictures.into_iter().chain(timing).enumerate().map(|(i, w)| (id(&format!("w{}", i + 1)), w)).collect();
+        let pegs = wire(&peg, &mix, PEGS, false);
+        let wires = pictures.into_iter().chain(timing).chain([pegs]).enumerate().map(|(i, w)| (id(&format!("w{}", i + 1)), w)).collect();
         let mut group = Group::new("Drawing");
         group.nodes = [&stroke, &sketch, &fill, &peg, &mix].map(Id::clone).to_vec();
         Preset {
             name: "Drawing".into(),
             folder: String::new(),
             wires,
-            nodes: [(stroke, part(STROKE)), (sketch, part(SKETCH)), (fill, part("core.fill")), (peg, part(DRAWING_PEG)), (mix, composite)].into(),
+            nodes: [(stroke, Node { tagged: true, ..part(STROKE) }), (sketch, part(SKETCH)), (fill, part("core.fill")), (peg, part(DRAWING_PEG)), (mix, composite)].into(),
             groups: [(root.clone(), group)].into(),
             root,
             layers: BTreeMap::new(),
@@ -83,7 +85,7 @@ impl Preset {
         let id = |name: &str| Id::parse(&format!("p-{name}")).expect("a valid ID");
         let (bitmap, mut out) = (id("bitmap"), Preset::drawing());
         out.name = "Bitmap".into();
-        let part = Node { drawing: Some(id("art")), ..Node::new(crate::commands::BITMAP) };
+        let part = Node { drawing: Some(id("art")), tagged: true, ..Node::new(crate::commands::BITMAP) };
         out.nodes.retain(|_, node| node.drawing.is_none());
         out.wires.get_mut(&id("w1")).expect("it goes to the composite").from = bitmap.clone();
         out.nodes.insert(bitmap.clone(), part);
@@ -102,8 +104,7 @@ impl Preset {
 
     /// Whether this is what one drawing is made of, so that it goes on a layer.
     pub fn is_drawing(&self) -> bool {
-        let group = self.groups.get(&self.root);
-        group.is_some_and(|g| g.rows.is_empty() && g.nodes.iter().any(|n| self.nodes.get(n).is_some_and(|n| n.drawing.is_some())))
+        self.layers.is_empty() && self.nodes.values().any(|n| n.drawing.is_some())
     }
 
     /// Makes a preset of a group, or of the drawing that a layer shows on a
@@ -160,6 +161,19 @@ impl Preset {
 
 impl Preset {
     /// Whether everything that is mentioned is there. Using a preset relies on it.
+    /// Connects the pegs of a drawing from before format 8 to its composite.
+    fn gather_pegs(&mut self) {
+        use crate::commands::{COMPOSITE, DRAWING_PEG, PEGS};
+        for group in self.groups.values() {
+            let find = |kind: &str| group.nodes.iter().find(|n| self.nodes.get(n).is_some_and(|n| n.kind == kind));
+            let Some((peg, composite)) = find(DRAWING_PEG).zip(find(COMPOSITE)) else { continue };
+            if !self.wires.values().any(|w| w.output == PEGS && w.from == *peg && w.socket == PEGS) {
+                let wire = Wire { from: peg.clone(), to: composite.clone(), output: PEGS.into(), socket: PEGS.into(), automatic: false, extra: vec![] };
+                self.wires.insert(Id::new("w"), wire);
+            }
+        }
+    }
+
     fn check(&self) -> Result<()> {
         let exists = |id: &Id| self.nodes.contains_key(id) || self.groups.contains_key(id) || self.layers.contains_key(id);
         let held = self.groups.values().flat_map(|g| g.rows.iter().chain(&g.nodes));
@@ -200,6 +214,7 @@ impl Record for Preset {
                 (wire.output, wire.socket) = (TIMING.into(), TIMING.into());
             }
         }
+        preset.gather_pegs();
         Ok(preset)
     }
     fn write(&self) -> Value {

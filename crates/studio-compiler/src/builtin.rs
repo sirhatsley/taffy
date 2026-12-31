@@ -2,7 +2,7 @@
 
 use crate::affine;
 use crate::area::Area;
-use crate::node::{Changes, Drag, Handle, Look, Overlay, Setting, Eval, MapResult, GpuType, GpuValue, NodeType, Role};
+use crate::node::{Changes, Drag, Handle, Look, Overlay, Setting, Eval, MapResult, GpuType, GpuValue, NodeType, Role, Socket, ValueType};
 
 pub fn all() -> Vec<Box<dyn NodeType>> {
     let mut all: Vec<Box<dyn NodeType>> =
@@ -145,6 +145,14 @@ impl NodeType for Composite {
     }
     fn settings(&self) -> &[Setting] {
         const { &[Setting::switch("flatten", "Flatten", false).hidden()] }
+    }
+    // In a drawing, its pegs go through here together with the picture. They need
+    // no work, since what uses one finds its place itself: see `Walker::peg`.
+    fn inputs(&self) -> &[Socket] {
+        const { &[Socket::new(studio_model::commands::PEGS, "Pegs", ValueType::Pegs)] }
+    }
+    fn outputs(&self) -> &[Socket] {
+        const { &[Socket::new(studio_model::commands::PEGS, "Pegs", ValueType::Pegs)] }
     }
     fn role(&self) -> Role {
         Role::Composite

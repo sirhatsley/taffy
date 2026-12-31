@@ -319,7 +319,11 @@ A new drawing has a **Brush** and a **Fill**, on purpose. Each project is meant 
 
 Modeled on OpenToonz. The button beside the frame rate, or O, turns it on.
 
-- **Markers** above the frame numbers say which frames show. Click for one that keeps its distance from the current frame, and Shift+click for one that stays on that frame. Right-click for more. Fixed markers last until the project is closed.
+- **Markers** above the frame numbers say which frames show, in two lanes. A click adds one or removes it. Dragging changes none.
+  - **Fixed**, in blue, stay on their frame wherever the playhead goes. They are saved in the scene.
+  - **Relative**, in red and green, keep their distance from the playhead. They are kept in your settings.
+- **The handle** on the playhead, half red and half green, moves the playhead. Double-click it to turn the onion skin on or off. While it is off, the markers are hollow, and clicking one turns it on.
+- **Right-click a marker** to give it an opacity of its own, which shows as a ring. Otherwise relative ones are fainter further away.
 - **All layers / This layer** switches between everything and the selected layer or group.
 - **The button on each layer** includes it, or leaves it out. This is saved in the scene.
 - The "..." menu has the number of frames, the colors and the opacity.
@@ -331,7 +335,7 @@ Turn on the **Frame rate** row with the Show button above the layer names, or by
 
 - The whole picture holds, including effects and springs, and the same in `render`. The project's own rate, such as 24 fps, stays.
 - On a held frame, tools and new drawings work on the picture that shows. On twos, drawing on frame 6 can change frame 5.
-- Onion skin markers count pictures, so "2 before" is four frames on twos.
+- Onion skin markers count pictures, so "2 before" is four frames on twos. A fixed marker is for the whole picture.
 - Sound isn't affected.
 
 ## Scenes

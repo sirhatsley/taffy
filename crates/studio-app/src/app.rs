@@ -2270,7 +2270,7 @@ impl Open {
         self.show_tagged(ui, &scene);
         self.show_menu(ui, &scene);
         // Playing shows the animation as it is.
-        let onion = if playing { None } else { self.timeline.onion.onion(&scene, self.frame(), &self.timeline.fixed, self.selected.as_ref()) };
+        let onion = if playing { None } else { self.timeline.onion.onion(&scene, self.frame(), self.selected.as_ref()) };
         if onion != self.onion {
             self.compiler.set_onion(onion.clone());
             self.onion = onion;

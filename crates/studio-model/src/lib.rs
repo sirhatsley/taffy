@@ -31,6 +31,6 @@ pub use keys::{Ease, Key, Side, When, handles, list_at, read_list, value_at, wri
 pub use preset::{Preset, Presets};
 pub use project::{ColorModel, ColorModels, NamedColor, Project, sorted_models};
 pub use record::*;
-pub use scene::{Active, Effect, Note, Scene, SceneInfo};
+pub use scene::{Active, Effect, Marker, Note, Scene, SceneInfo};
 pub use tag::Tag;
 pub use validate::Problem;

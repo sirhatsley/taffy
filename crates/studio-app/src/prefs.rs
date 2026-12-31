@@ -3,6 +3,7 @@
 use crate::brand::NAME;
 use crate::brushes::{Kept, Own};
 use crate::onion;
+use studio_model::Marker;
 use crate::timeline::Shows;
 use crate::workspace::{Panel, Workspaces};
 use std::collections::{BTreeMap, BTreeSet};
@@ -120,7 +121,10 @@ impl Prefs {
         let o = &self.onion;
         let mut onion = switches(&[("on", o.on), ("onlyLayer", o.only_layer)]);
         let numbers = |list: &[i32]| Value::Array(list.iter().map(|n| Value::int((*n).into())).collect());
-        onion.push(("relative".into(), numbers(&o.relative)));
+        onion.push(("relative".into(), numbers(&o.relative.iter().map(|m| m.at).collect::<Vec<_>>())));
+        // On its own, so that versions without it can read the rest.
+        let set = |m: &Marker| Some(Value::Array(vec![Value::int(m.at.into()), Value::float(m.opacity?)]));
+        onion.push(("relativeOpacity".into(), Value::Array(o.relative.iter().filter_map(set).collect())));
         onion.push(("opacity".into(), Value::float(o.opacity)));
         onion.push(("before".into(), numbers(&o.before.map(i32::from))));
         onion.push(("after".into(), numbers(&o.after.map(i32::from))));
@@ -154,10 +158,17 @@ fn read_onion(v: Value) -> json::Result<onion::Settings> {
         let all: Vec<i32> = json::list(&v, |n| n.as_int())?;
         all.iter().map(|n| (*n).clamp(0, 255) as u8).collect::<Vec<_>>().try_into().or_else(|_| json::err("expected three numbers"))
     };
-    let mut relative = f.read_or("relative", old.relative, |v| json::list(&v, |n| n.as_int()))?;
-    relative.retain(|n| *n != 0 && n.abs() <= onion::FAR);
-    relative.sort_unstable();
-    relative.dedup();
+    let mut relative = f.read_or("relative", old.relative, |v| json::list(&v, |n| n.as_int().map(Marker::new)))?;
+    relative.retain(|m| m.at != 0 && m.at.abs() <= onion::FAR);
+    relative.sort_by_key(|m| m.at);
+    relative.dedup_by_key(|m| m.at);
+    let pair = |v: &Value| match v.as_array()? {
+        [at, opacity] => Ok((at.as_int::<i32>()?, opacity.as_float()?.clamp(0.0, 1.0))),
+        _ => json::err("expected a distance and an opacity"),
+    };
+    for (at, opacity) in f.read_or("relativeOpacity", vec![], |v| json::list(&v, pair))? {
+        relative.iter_mut().filter(|m| m.at == at).for_each(|m| m.opacity = Some(opacity));
+    }
     Ok(onion::Settings {
         on: f.read_or("on", old.on, |v| v.as_bool())?,
         only_layer: f.read_or("onlyLayer", old.only_layer, |v| v.as_bool())?,
@@ -174,7 +185,7 @@ mod tests {
 
     #[test]
     fn settings_survive_and_missing_ones_are_the_default() {
-        let onion = onion::Settings { on: true, only_layer: true, relative: vec![-5, 2], opacity: 30.0, before: [1, 2, 3], after: [4, 5, 255] };
+        let onion = onion::Settings { on: true, only_layer: true, relative: vec![Marker { at: -5, opacity: Some(0.25) }, Marker::new(2)], opacity: 30.0, before: [1, 2, 3], after: [4, 5, 255] };
         let timeline = Shows { rates: true, markers: false, layer_onion: false, keys: false, reserve: true };
         let own = Own { kind: "core.stroke".into(), tool: "brush".into(), name: "Mine".into(), values: vec![("size".into(), Value::float(3.0))] };
         let brushes = Kept { own: vec![own], favorites: ["Charcoal".to_string()].into() };

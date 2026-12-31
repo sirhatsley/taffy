@@ -5,8 +5,11 @@ use super::*;
 use crate::controls::paint_icon;
 use crate::onion;
 use studio_compiler::icons;
+use studio_model::Marker;
 
-pub const MARKERS: f32 = 17.0;
+/// One of the two lanes with markers of the onion skin.
+pub const LANE: f32 = 14.0;
+pub const MARKERS: f32 = 2.0 * LANE;
 pub const RATES: f32 = 21.0;
 
 /// Parts of the timeline that the user can hide.
@@ -14,7 +17,7 @@ pub const RATES: f32 = 21.0;
 pub struct Shows {
     /// The row with changes of the frame rate.
     pub rates: bool,
-    /// The markers of the onion skin, while that is on.
+    /// The markers of the onion skin.
     pub markers: bool,
     /// The button on each layer for the onion skin.
     pub layer_onion: bool,
@@ -34,12 +37,15 @@ impl Shows {
     pub fn menu(&mut self, ui: &mut Ui) {
         ui.set_min_width(210.0);
         ui.checkbox(&mut self.rates, "Frame rate row").on_hover_text("A row where the animation changes between ones, twos, threes and so on");
-        ui.checkbox(&mut self.markers, "Onion skin markers").on_hover_text("Which other frames show. They are above the frame numbers while the onion skin is on");
+        ui.checkbox(&mut self.markers, "Onion skin markers").on_hover_text("Which other frames show. They are above the frame numbers");
         ui.checkbox(&mut self.layer_onion, "Onion skin button on layers").on_hover_text("Includes a layer in the onion skin, or leaves it out");
         ui.checkbox(&mut self.keys, "Keyframes of other nodes").on_hover_text("A row for each animated node inside a drawing, or only in the graph");
         ui.checkbox(&mut self.reserve, "Keep room for open drawings").on_hover_text("The rows below an open layer stay where they are, however many rows its drawings have");
     }
 }
+
+/// Markers that stay on a frame.
+const FIXED: Color32 = Color32::from_rgb(63, 180, 204);
 
 const NAMED: [&str; 4] = ["ones", "twos", "threes", "fours"];
 
@@ -52,11 +58,22 @@ fn color(rgb: [u8; 3]) -> Color32 {
     Color32::from_rgb(rgb[0], rgb[1], rgb[2])
 }
 
+/// The opacity of one marker. Returns another one if it was changed.
+fn opacity(ui: &mut Ui, marker: Marker, automatic: f32) -> Option<Option<f32>> {
+    let mut auto = marker.opacity.is_none();
+    let mut percent = marker.opacity.unwrap_or(automatic) * 100.0;
+    let hint = "Follows the opacity of the onion skin. Relative markers are fainter further away";
+    let switched = ui.checkbox(&mut auto, "Automatic opacity").on_hover_text(hint).changed();
+    let slider = egui::Slider::new(&mut percent, 1.0..=100.0).fixed_decimals(0).suffix("%");
+    // Moving the slider sets it, so there is no need to switch first.
+    let moved = ui.add(slider).changed();
+    if moved { Some(Some(percent / 100.0)) } else { switched.then(|| (!auto).then_some(automatic)) }
+}
+
 impl Timeline {
     /// How high the markers and the row for the frame rate are.
     pub(super) fn marks_height(&self) -> [f32; 2] {
-        let markers = self.onion.on && self.shows.markers;
-        [if markers { MARKERS } else { 0.0 }, if self.shows.rates { RATES } else { 0.0 }]
+        [if self.shows.markers { MARKERS } else { 0.0 }, if self.shows.rates { RATES } else { 0.0 }]
     }
 
     /// The corner above the names.
@@ -69,6 +86,10 @@ impl Timeline {
         };
         if markers > 0.0 {
             label(ui, area.top(), markers, "Onion skin");
+            for (i, name) in ["Fixed", "Relative"].into_iter().enumerate() {
+                let at = pos2(area.right() - 8.0, area.top() + LANE * (i as f32 + 0.5));
+                ui.painter_at(area).text(at, Align2::RIGHT_CENTER, name, FontId::proportional(10.0), weak);
+            }
         }
         if rates > 0.0 {
             label(ui, area.bottom() - rates, rates, "Frame rate");
@@ -93,82 +114,166 @@ impl Timeline {
         });
     }
 
-    /// The markers of the onion skin.
-    pub(super) fn markers(&mut self, ui: &mut Ui, area: Rect, frames: Range<i32>, scene: &Scene, player: &Player) {
-        let response = ui.interact(area, ui.scope_id().with("markers"), Sense::click());
-        let now = scene.shown_frame(player.frame());
-        let on = |p: Pos2| self.frame_at(p.x, area).clamp(0, player.length() - 1);
-        let over = response.hover_pos().map(on);
-        let clicked = response.interact_pointer_pos().map(on);
-        if response.secondary_clicked() {
-            self.marked = clicked.unwrap_or(now);
+    /// The markers of the onion skin: a lane for those that stay on a frame, and
+    /// below it one for those that move with the playhead.
+    pub(super) fn markers(&mut self, ui: &mut Ui, area: Rect, frames: Range<i32>, scene: &Scene, player: &mut Player, actions: &mut Vec<Action>) {
+        let response = ui.interact(area, ui.scope_id().with("markers"), Sense::click_and_drag());
+        let lanes = [area.top() + LANE / 2.0, area.top() + LANE * 1.5];
+        let is_fixed = |p: Pos2| p.y < area.top() + LANE;
+        // The handle on the playhead.
+        let near = (self.width / 2.0).clamp(3.0, 6.0);
+        let head = self.x(player.frame(), area) + self.width / 2.0;
+        let on_handle = |p: Pos2| !is_fixed(p) && (p.x - head).abs() <= near;
+        if response.drag_started_by(PointerButton::Primary) {
+            self.moving_head = ui.input(|i| i.pointer.press_origin()).is_some_and(on_handle);
         }
+        if self.moving_head {
+            if let Some(p) = response.interact_pointer_pos() {
+                player.seek(self.frame_at(p.x, area));
+            }
+            ui.set_cursor_icon(CursorIcon::ResizeHorizontal);
+            self.moving_head = ui.input(|i| i.pointer.primary_down());
+        }
+
+        let now = scene.shown_frame(player.frame());
+        let length = player.length();
         // How many pictures from the current one, if that isn't too far.
         let distance = |frame: i32| (-onion::FAR..=onion::FAR).find(|n| *n != 0 && scene.shown_after(now, *n) == scene.shown_frame(frame));
-        if response.clicked()
-            && let Some(frame) = clicked.filter(|f| scene.shown_frame(*f) != now)
+        let fixed = scene.info.onion_markers();
+        let fixed_at = |frame: i32| fixed.iter().find(|m| scene.shown_frame(m.at) == scene.shown_frame(frame)).copied();
+        let (left, width) = (self.x(0, area), self.width);
+        let frame_at = |p: Pos2| Some(((p.x - left) / width).floor() as i32).filter(|f| (0..length).contains(f));
+
+        let pointer = response.interact_pointer_pos();
+        if response.secondary_clicked()
+            && let Some(p) = pointer
         {
-            if ui.input(|i| i.modifiers.shift) {
-                onion::toggle(&mut self.fixed, frame);
-            } else if let Some(n) = distance(frame) {
-                onion::toggle(&mut self.onion.relative, n);
+            (self.marked, self.marked_fixed) = (self.frame_at(p.x, area), is_fixed(p));
+        }
+        if let Some(p) = pointer.filter(|_| response.clicked()) {
+            if on_handle(p) {
+                self.onion.on ^= response.double_clicked();
+            } else if let Some(frame) = frame_at(p) {
+                // While the onion skin is off, clicking a marker only turns it on.
+                if is_fixed(p) {
+                    if self.onion.on || fixed_at(frame).is_none() {
+                        actions.push(Action::Change(Ok(cmd::toggle_onion_marker(scene, frame))));
+                    }
+                    self.onion.on = true;
+                } else if let Some(n) = distance(frame) {
+                    if self.onion.on || !self.onion.relative.iter().any(|m| m.at == n) {
+                        self.onion.toggle(n);
+                    }
+                    self.onion.on = true;
+                }
             }
         }
+
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 0.0, ui.visuals().faint_bg_color);
-        let middle = |frame: i32| pos2(self.x(frame, area) + self.width / 2.0, area.center().y);
-        let size = (self.width / 2.0).clamp(3.0, 5.0);
-        let tint = |frame: i32| color(if frame < now { self.onion.before } else { self.onion.after });
-        if let Some(frame) = over.filter(|f| scene.shown_frame(*f) != now) {
-            painter.add(diamond(middle(frame), size, Color32::TRANSPARENT, Stroke::new(1.0, Color32::from_white_alpha(110))));
+        painter.hline(area.x_range(), area.top() + LANE, Stroke::new(1.0, Color32::from_white_alpha(10)));
+        let middle = |frame: i32, lane: usize| pos2(self.x(frame, area) + self.width / 2.0, lanes[lane]);
+        let size = (self.width / 2.0 - 0.5).clamp(2.5, 4.5);
+        let on = self.onion.on;
+        let [before, after] = [self.onion.before, self.onion.after].map(color);
+        // Hollow while the onion skin is off. One with an opacity of its own has
+        // a ring.
+        let dot = |at: Pos2, marker: Marker, color: Color32| {
+            if on {
+                painter.circle_filled(at, size, color);
+            } else {
+                painter.circle_stroke(at, size - 0.6, Stroke::new(1.2, color.gamma_multiply(0.7)));
+            }
+            if marker.opacity.is_some() {
+                painter.circle_stroke(at, size + 1.0, Stroke::new(1.0, Color32::from_white_alpha(170)));
+            }
+        };
+        painter.vline(middle(player.frame(), 0).x, area.y_range(), Stroke::new(1.0, PLAYHEAD.gamma_multiply(0.35)));
+
+        let relative = self.onion.frames(scene, now);
+        let handle = middle(player.frame(), 1);
+        let ends = [(relative.iter().map(|r| r.0).filter(|f| *f < now).min(), before), (relative.iter().map(|r| r.0).filter(|f| *f > now).max(), after)];
+        for (end, color) in ends {
+            if let Some(end) = end {
+                painter.line_segment([handle, middle(end, 1)], Stroke::new(1.5, color.gamma_multiply(if on { 0.7 } else { 0.35 })));
+            }
         }
-        for (frame, _) in self.onion.frames(scene, now).into_iter().filter(|(f, _)| frames.contains(f)) {
-            painter.add(diamond(middle(frame), size, tint(frame), Stroke::NONE));
+        for (frame, marker) in relative.iter().filter(|(f, _)| frames.contains(f)) {
+            dot(middle(*frame, 1), *marker, if *frame < now { before } else { after });
         }
-        for frame in self.fixed.iter().copied().filter(|f| frames.contains(f)) {
-            // A square, so that both kinds can be on one frame.
-            let square = Rect::from_center_size(middle(frame), Vec2::splat(2.0 * size + 2.0));
-            painter.rect_stroke(square, 1.0, Stroke::new(1.6, if frame == now { ui.visuals().text_color() } else { tint(frame) }), StrokeKind::Inside);
+        for marker in &fixed {
+            let frame = scene.shown_frame(marker.at);
+            if frames.contains(&frame) && frame < length {
+                dot(middle(frame, 0), *marker, FIXED);
+            }
         }
-        painter.circle_filled(middle(player.frame()), 2.5, PLAYHEAD);
-        response.context_menu(|ui| {
+        // Half of the handle for each side.
+        let radius = size + 1.5;
+        for (start, color) in [(0.25, before), (0.75, after)] {
+            let point = |i: i32| handle + radius * Vec2::angled(std::f32::consts::TAU * (start + i as f32 / 24.0));
+            let half: Vec<Pos2> = (0..=12).map(point).collect();
+            painter.add(if on { Shape::convex_polygon(half, color, Stroke::NONE) } else { Shape::closed_line(half, Stroke::new(1.0, color.gamma_multiply(0.7))) });
+        }
+
+        // Where a click would put a marker.
+        let hover = response.hover_pos().filter(|_| !self.moving_head);
+        let mut hint = "";
+        if let Some(p) = hover {
+            if on_handle(p) {
+                hint = "Drag to move the playhead.\nDouble-click to turn the onion skin on or off";
+            } else if let Some(frame) = frame_at(p) {
+                let lane = usize::from(!is_fixed(p));
+                if is_fixed(p) || distance(frame).is_some() {
+                    painter.circle_stroke(middle(scene.shown_frame(frame), lane), size, Stroke::new(1.0, Color32::from_white_alpha(150)));
+                    hint = ["Fixed: click to always show this frame", "Relative: click to show the frame at this distance from the playhead"][lane];
+                }
+            }
+        }
+
+        egui::Popup::context_menu(&response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             ui.set_min_width(210.0);
             let frame = self.marked;
-            let pick = |ui: &mut Ui, on: bool, enabled: bool, text: String| {
-                let clicked = ui.add_enabled(enabled, egui::Checkbox::new(&mut { on }, text)).clicked();
-                if clicked {
+            if self.marked_fixed {
+                if let Some(marker) = fixed_at(frame) {
+                    ui.weak(format!("Always frame {}", scene.shown_frame(marker.at) + 1));
+                    if let Some(opacity) = opacity(ui, marker, self.onion.fixed_opacity(Marker::new(marker.at))) {
+                        let markers = fixed.iter().map(|m| if m.at == marker.at { Marker { opacity, ..*m } } else { *m }).collect();
+                        let key = Id::parse(&format!("onion-marker-{}", marker.at)).expect("a valid ID");
+                        actions.push(Action::Change(Ok(cmd::set_onion_markers(scene, markers).merged(&key))));
+                    }
+                    ui.separator();
+                }
+            } else if let Some(i) = distance(frame).and_then(|n| self.onion.relative.iter().position(|m| m.at == n)) {
+                let marker = self.onion.relative[i];
+                ui.weak(format!("{} {} the current one", marker.at.abs(), if marker.at < 0 { "before" } else { "after" }));
+                if let Some(opacity) = opacity(ui, marker, self.onion.relative_opacity(Marker::new(marker.at))) {
+                    self.onion.relative[i].opacity = opacity;
+                }
+                ui.separator();
+            }
+            let any = [!fixed.is_empty(), !self.onion.relative.is_empty()];
+            for (what, clear) in [("Clear all markers", [true, true]), ("Clear fixed markers", [true, false]), ("Clear relative markers", [false, true])] {
+                let some = (0..2).any(|i| any[i] && clear[i]);
+                if ui.add_enabled(some, egui::Button::new(what)).clicked() {
+                    if clear[0] && any[0] {
+                        actions.push(Action::Change(Ok(cmd::set_onion_markers(scene, vec![]))));
+                    }
+                    if clear[1] {
+                        self.onion.relative.clear();
+                    }
                     ui.close();
                 }
-                clicked
-            };
-            let n = distance(frame);
-            let text = match n {
-                Some(n) => format!("{} {}", n.abs(), if n < 0 { "before the current one" } else { "after the current one" }),
-                None => "Relative to the current one".into(),
-            };
-            if pick(ui, n.is_some_and(|n| self.onion.relative.contains(&n)), n.is_some(), text)
-                && let Some(n) = n
-            {
-                onion::toggle(&mut self.onion.relative, n);
             }
-            if pick(ui, self.fixed.contains(&frame), true, format!("Always frame {}", frame + 1)) {
-                onion::toggle(&mut self.fixed, frame);
-            }
-            ui.separator();
-            for (what, list) in [("Clear relative markers", &mut self.onion.relative), ("Clear fixed markers", &mut self.fixed)] {
-                if ui.add_enabled(!list.is_empty(), egui::Button::new(what)).clicked() {
-                    list.clear();
-                    ui.close();
-                }
-            }
-            if ui.button("Turn the onion skin off").clicked() {
-                self.onion.on = false;
+            if ui.button(if self.onion.on { "Turn the onion skin off" } else { "Turn the onion skin on" }).clicked() {
+                self.onion.on = !self.onion.on;
                 ui.close();
             }
             ui.separator();
             ui.menu_button("Show", |ui| self.shows.menu(ui));
         });
-        response.on_hover_text("Click to show this frame relative to the current one.\nShift+click to always show this frame");
+        if !hint.is_empty() {
+            response.on_hover_text(hint);
+        }
     }
 
     /// The row where the frame rate changes.

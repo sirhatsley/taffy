@@ -2,7 +2,7 @@ mod keys;
 mod marks;
 mod sound;
 
-use crate::controls::{KEYED, paint_icon, diamond, ease_menu, paint_key};
+use crate::controls::{KEYED, paint_icon, ease_menu, paint_key};
 use crate::graph::{Item, connect_to, label, layer_name, targets};
 use crate::imports::Choice;
 use crate::onion;
@@ -207,10 +207,12 @@ pub struct Timeline {
     menu_node: Option<Id>,
     pub shows: Shows,
     pub onion: onion::Settings,
-    /// Frames that the onion skin always shows.
-    pub fixed: Vec<i32>,
     /// The frame where the menu of the markers or the frame rate is for.
     marked: i32,
+    /// Whether that menu is for the lane with fixed markers.
+    marked_fixed: bool,
+    /// The playhead is being dragged by its handle between the markers.
+    moving_head: bool,
     /// A change of the frame rate that is being dragged: from where, and to.
     moved_rate: Option<(i32, i32)>,
     hovered: bool,
@@ -587,7 +589,8 @@ impl Timeline {
             menu_node: None,
             shows: Shows::default(),
             onion: onion::Settings::default(),
-            fixed: vec![],
+            marked_fixed: false,
+            moving_head: false,
             marked: 0,
             moved_rate: None,
             hovered: false,
@@ -685,7 +688,7 @@ impl Timeline {
         self.names(ui, names, look, &shown_rows, &mut commands, &mut actions);
         self.ruler(ui, ruler, frames.clone(), scene, player);
         if markers > 0.0 {
-            self.markers(ui, across(rect.top(), markers), frames.clone(), scene, player);
+            self.markers(ui, across(rect.top(), markers), frames.clone(), scene, player, &mut actions);
         }
         if rates > 0.0 {
             self.rates(ui, across(ruler.bottom(), rates), frames, scene, player, &mut actions);
@@ -2852,12 +2855,12 @@ mod tests {
     fn the_frame_rate_can_be_changed_on_its_own_row() {
         let mut t = Test::new();
         let rates = |t: &Test| t.editor.scene().info.rates.clone();
-        let place = |t: &Test, frame: i32| pos2(t.at(frame, 0).x, RULER + marks::RATES / 2.0);
+        let place = |t: &Test, frame: i32| pos2(t.at(frame, 0).x, marks::MARKERS + RULER + marks::RATES / 2.0);
         // Without the row, a click there is on the tracks.
         t.click(place(&t, 5), NONE);
         t.timeline.shows.rates = true;
         t.frame(vec![], NONE);
-        assert_eq!(t.at(0, 0).y, RULER + marks::RATES + ROW / 2.0);
+        assert_eq!(t.at(0, 0).y, marks::MARKERS + RULER + marks::RATES + ROW / 2.0);
         t.click(place(&t, 12), NONE);
         assert_eq!((t.timeline.marked, rates(&t).len()), (12, 0));
         t.key(NONE, Key::Escape);
@@ -2879,16 +2882,56 @@ mod tests {
         t.player.seek(20);
         t.timeline.onion.on = true;
         t.frame(vec![], NONE);
-        let place = |t: &Test, frame: i32| pos2(t.at(frame, 0).x, marks::MARKERS / 2.0);
-        assert_eq!(t.timeline.onion.relative, [-2, -1, 1]);
+        let fixed = |t: &Test, frame: i32| pos2(t.at(frame, 0).x, marks::LANE / 2.0);
+        let relative = |t: &Test, frame: i32| pos2(t.at(frame, 0).x, marks::LANE * 1.5);
+        let distances = |t: &Test| t.timeline.onion.relative.iter().map(|m| m.at).collect::<Vec<_>>();
+        let frames = |t: &Test| t.editor.scene().info.onion_markers().iter().map(|m| m.at).collect::<Vec<_>>();
+        assert_eq!(distances(&t), [-2, -1, 1]);
         for frame in [19, 25, 20] {
-            t.click(place(&t, frame), NONE);
+            t.click(relative(&t, frame), NONE);
         }
-        assert_eq!(t.timeline.onion.relative, [-2, 1, 5]);
-        t.click(place(&t, 3), Modifiers::SHIFT);
-        t.click(place(&t, 40), Modifiers::SHIFT);
-        t.click(place(&t, 3), Modifiers::SHIFT);
-        assert_eq!((t.timeline.fixed.clone(), t.player.frame()), (vec![40], 20));
+        assert_eq!(distances(&t), [-2, 1, 5]);
+        // The current frame can have a fixed marker.
+        for frame in [3, 40, 20, 3] {
+            t.click(fixed(&t, frame), NONE);
+        }
+        assert_eq!((frames(&t), distances(&t), t.player.frame()), (vec![20, 40], vec![-2, 1, 5], 20));
+
+        // Dragging over markers changes none.
+        t.drag(relative(&t, 25), relative(&t, 30), NONE);
+        t.drag(fixed(&t, 40), fixed(&t, 30), NONE);
+        t.drag(fixed(&t, 20), fixed(&t, 24), NONE);
+        assert_eq!((frames(&t), distances(&t), t.player.frame()), (vec![20, 40], vec![-2, 1, 5], 20));
+        // The handle moves the playhead, and takes only relative markers along.
+        t.drag(relative(&t, 20), relative(&t, 10), NONE);
+        assert_eq!((frames(&t), distances(&t), t.player.frame()), (vec![20, 40], vec![-2, 1, 5], 10));
+        t.click(relative(&t, 15), NONE);
+        assert_eq!(distances(&t), [-2, 1]);
+
+        // Double-clicking the handle turns it off and on, and keeps the markers.
+        let twice = |t: &mut Test, at: Pos2| {
+            let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: NONE };
+            t.frame(vec![Event::PointerMoved(at)], NONE);
+            for pressed in [true, false, true, false] {
+                t.frame(vec![press(pressed)], NONE);
+            }
+            t.time += 1.0;
+            t.frame(vec![], NONE);
+        };
+        let handle = relative(&t, 10);
+        twice(&mut t, handle);
+        assert!(!t.timeline.onion.on);
+        // The row stays, and clicking a marker turns the onion skin on without removing it.
+        t.click(fixed(&t, 40), NONE);
+        assert_eq!((t.timeline.onion.on, frames(&t), distances(&t)), (true, vec![20, 40], vec![-2, 1]));
+        twice(&mut t, handle);
+        twice(&mut t, handle);
+        assert_eq!((t.timeline.onion.on, frames(&t), distances(&t)), (true, vec![20, 40], vec![-2, 1]));
+
+        // Fixed markers are part of the scene.
+        t.click(fixed(&t, 40), NONE);
+        t.editor.undo();
+        assert_eq!(frames(&t), [20, 40]);
 
         // The button at the end of a name.
         let button = |t: &Test, row: usize| pos2(NAMES - 14.0, t.name(row).y);
@@ -2908,7 +2951,7 @@ mod tests {
         t.click(t.name(1), NONE);
         let selected = t.selected.clone();
         for (x, what) in [(NAMES - 38.0, NewRow::Layer), (NAMES - 15.0, NewRow::Group)] {
-            t.click(pos2(x, RULER / 2.0), NONE);
+            t.click(pos2(x, marks::MARKERS + RULER / 2.0), NONE);
             assert_eq!(t.new.take(), Some((what, selected.clone())));
         }
     }

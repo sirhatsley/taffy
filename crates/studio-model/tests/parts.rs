@@ -106,6 +106,34 @@ fn a_group_is_put_into_the_onion_skin_as_a_whole() {
 }
 
 #[test]
+fn the_onion_skin_can_always_show_a_picture() {
+    let mut e = Editor::new(Scene::new("Shot", 48));
+    let frames = |e: &Editor| e.scene().info.onion_markers().iter().map(|m| m.at).collect::<Vec<_>>();
+    for frame in [9, 4, 5] {
+        act(&mut e, |s| Ok(cmd::toggle_onion_marker(s, frame)));
+    }
+    assert_eq!(frames(&e), [4, 5, 9]);
+    // On twos, frames 4 and 5 are one picture, and so are 8 and 9.
+    act(&mut e, |s| cmd::set_rate(s, 0, 2));
+    act(&mut e, |s| Ok(cmd::toggle_onion_marker(s, 8)));
+    act(&mut e, |s| Ok(cmd::toggle_onion_marker(s, 5)));
+    assert_eq!(frames(&e), [0; 0]);
+    act(&mut e, |s| Ok(cmd::toggle_onion_marker(s, 21)));
+    assert_eq!(frames(&e), [20]);
+    e.undo();
+    assert_eq!(frames(&e), [0; 0]);
+
+    let markers = vec![Marker { at: 12, opacity: Some(0.25) }, Marker::new(-1), Marker::new(3)];
+    act(&mut e, |s| Ok(cmd::set_onion_markers(s, markers.clone())));
+    assert_eq!(e.scene().info.onion_markers(), [markers[2], markers[0]]);
+    let dir = std::env::temp_dir().join(format!("studio-markers-{}", Id::new("t")));
+    store::save_scene(&dir, e.scene(), None).unwrap();
+    let loaded = store::load_scene(&dir, &e.scene().info.id).unwrap();
+    assert_eq!((&loaded.value, loaded.problems.len()), (e.scene(), 0));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_drawing_gets_its_parts_from_the_preset_and_can_lose_and_get_them() {
     let mut e = Editor::new(Scene::new("Shot", 48));
     let layer = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "a", 0));

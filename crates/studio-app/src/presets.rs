@@ -152,6 +152,7 @@ impl Open {
         let Some((_, preset)) = self.all_presets().into_iter().find(|p| p.0 == *id) else { return };
         let mut scene = Scene::new(&format!("Preset: {}", preset.name), 48);
         scene.presets = Arc::new([(id.clone(), preset.clone())].into());
+        scene.catalog = self.editor.scene().catalog.clone();
         let (change, row) = match cmd::add_preset(&scene, &Id::root(), id, &preset.name, 0) {
             Ok(added) => added,
             Err(e) => return self.say(e.to_string()),

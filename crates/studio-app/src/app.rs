@@ -206,6 +206,8 @@ impl Open {
         let mut scene = store::load_scene(dir, id).map_err(|e| e.to_string())?;
         let presets = store::load_presets(dir);
         scene.value.presets = std::sync::Arc::new(presets.value);
+        let compiler = Compiler::new(Registry::builtin());
+        scene.value.catalog = std::sync::Arc::new(compiler.registry().catalog());
         let problems = project.problems.iter().chain(&scene.problems).chain(&presets.problems).map(|p| p.to_string()).collect();
         let mut graph = Graph::new();
         graph.page = project.value.resolution;
@@ -227,7 +229,7 @@ impl Open {
             saved: Some(scene.value.clone()),
             editor: Editor::new(scene.value),
             problems,
-            compiler: Compiler::new(Registry::builtin()),
+            compiler,
             viewport: Viewport::new(),
             timeline: Timeline::new(),
             graph,
@@ -658,11 +660,11 @@ impl Open {
     /// one, this one gets art of its own.
     fn add_part(&mut self, layer: &Id, kind: &str) -> bool {
         let Some(node) = self.compiler.registry().get(kind, 1) else { return false };
-        let (label, shows) = (node.label().to_string(), node.role() != Role::Value);
+        let label = node.label().to_string();
         let own = cmd::own_for(self.editor.scene(), layer, kind);
         let node = Node { own, ..crate::search::new_node(node, self.project.resolution, self.frame()) };
         let part = node.part();
-        let change = cmd::add_part_to_layer(self.editor.scene(), layer, &node, shows);
+        let change = cmd::add_part_to_layer(self.editor.scene(), layer, &node);
         if !self.apply(change) {
             return false;
         }

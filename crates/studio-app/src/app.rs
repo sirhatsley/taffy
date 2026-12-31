@@ -1,5 +1,6 @@
 use crate::brand;
 use crate::brushes::Brushes;
+use crate::colors;
 use crate::dock::Dock;
 use crate::controls::{Context, Controls, Keys, Out, Target, part_of, tool_button};
 use crate::functions::Functions;
@@ -208,6 +209,7 @@ impl Open {
         scene.value.presets = std::sync::Arc::new(presets.value);
         let compiler = Compiler::new(Registry::builtin());
         scene.value.catalog = std::sync::Arc::new(compiler.registry().catalog());
+        scene.value.colors = std::sync::Arc::new(project.value.color_models.clone());
         let problems = project.problems.iter().chain(&scene.problems).chain(&presets.problems).map(|p| p.to_string()).collect();
         let mut graph = Graph::new();
         graph.page = project.value.resolution;
@@ -279,7 +281,7 @@ impl Open {
         self.saved.as_ref().is_none_or(|s| !self.editor.scene().is_same(s)) || self.scenes.unsaved() || self.project != self.saved_project
     }
 
-    fn save(&mut self) -> Result<(), String> {
+    pub fn save(&mut self) -> Result<(), String> {
         let scene = self.editor.scene();
         store::save_scene(&self.dir, scene, self.saved.as_ref()).map_err(|e| format!("The scene could not be saved.\n{e}"))?;
         self.saved = Some(scene.clone());
@@ -287,6 +289,9 @@ impl Open {
         // The project comes last, so it never lists a scene that isn't there.
         if self.project != self.saved_project {
             store::save_project(&self.dir, &self.project).map_err(|e| format!("The project could not be saved.\n{e}"))?;
+            for id in self.saved_project.color_models.keys().filter(|id| !self.project.color_models.contains_key(*id)) {
+                store::remove_color_model(&self.dir, id).map_err(|e| format!("A color group could not be deleted.\n{e}"))?;
+            }
             self.saved_project = self.project.clone();
         }
         Ok(())
@@ -313,6 +318,7 @@ impl Open {
             t.edits.iter().all(|e| match e {
                 Edit::Node(id, Some(new)) => same_kind(id, new),
                 Edit::Cel(id, Some(_)) => scene.cels.contains_key(id),
+                Edit::Colors(..) => true,
                 _ => false,
             })
         });
@@ -320,6 +326,7 @@ impl Open {
         match result {
             Ok(()) => {
                 if only_values { self.version += 1 } else { self.changed() }
+                self.take_colors();
                 true
             }
             Err(e) => {
@@ -384,6 +391,51 @@ impl Open {
         let done = if redo { self.editor.redo() } else { self.editor.undo() };
         if done {
             self.changed();
+            self.take_colors();
+        }
+    }
+
+    /// The scene has the named colors as they are after a change or an undo. Lets
+    /// the project and everything that shows colors know.
+    pub fn take_colors(&mut self) {
+        let new = self.editor.scene().colors.clone();
+        if *new == self.project.color_models {
+            return;
+        }
+        let old = std::mem::replace(&mut self.project.color_models, studio_model::ColorModels::clone(&new));
+        self.compiler.colors_changed();
+        self.thumbs.redraw();
+        self.version += 1;
+        // A tool goes on with the same color when the named one is gone.
+        let (before, now) = (self.compiler.swatches(&old), self.compiler.swatches(&new));
+        for (_, value) in self.tool_values.values_mut().flatten().filter(|(_, v)| matches!(v, Value::Object(_))) {
+            if let Ok(color) = Color::read(value.clone())
+                && now.resolve(&color).is_err()
+                && let Ok(rgba) = before.resolve(&color)
+            {
+                *value = studio_compiler::pickers::wheel(rgba).write();
+            }
+        }
+    }
+
+    /// Does what the user did to the named colors in a color picker.
+    pub fn change_colors(&mut self, ui: &Ui) {
+        for change in self.picker.named.take_changes() {
+            let change = change.make(&self.editor.scene().colors);
+            self.apply(change);
+        }
+        let Some(what) = self.picker.named.deleting.take() else { return };
+        let scene = self.editor.scene();
+        let Some((name, colors)) = colors::goes(&scene.colors, &what) else { return };
+        let uses = cmd::color_uses(scene, &colors);
+        let sure = if uses == 0 { Some(true) } else { colors::ask(ui, &name, what.group, uses, self.project.scenes.len() > 1) };
+        match sure {
+            Some(true) => {
+                let change = if what.group { cmd::remove_color_group(&scene.colors, &what.id) } else { cmd::remove_color(&scene.colors, &what.id) };
+                self.apply(change);
+            }
+            Some(false) => {}
+            None => self.picker.named.deleting = Some(what),
         }
     }
 
@@ -906,6 +958,7 @@ impl App {
                 open.info = self.prefs.info;
                 open.nodes.favorites = self.prefs.favorites.clone();
                 open.brushes.kept = self.prefs.brushes.clone();
+                open.picker.named.squares = self.prefs.color_squares;
                 open.set_options(self.prefs.options.clone());
                 let title = format!("{} - {} - {}", open.editor.scene().info.name, open.project.name, brand::NAME);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
@@ -1221,6 +1274,7 @@ impl eframe::App for App {
             (self.prefs.timeline, self.prefs.onion, self.prefs.options) = (open.timeline.shows, open.timeline.onion.clone(), open.options.clone());
             self.prefs.scrub = open.scrub;
             self.prefs.info = open.info;
+            self.prefs.color_squares = open.picker.named.squares;
             if self.prefs.favorites != open.nodes.favorites {
                 self.prefs.favorites = open.nodes.favorites.clone();
             }
@@ -1301,6 +1355,7 @@ impl eframe::App for App {
         open.scene_windows(ui);
         open.render_window(ui);
         open.speech_window(ui);
+        open.change_colors(ui);
         open.picker.tidy();
         open.thumbs.tidy();
         open.add_images();
@@ -1575,7 +1630,7 @@ impl Open {
 
     /// The color of the tool in use, or else of another one of the same node, or
     /// else of the brush.
-    fn color(&mut self, ui: &mut Ui) {
+    pub fn color(&mut self, ui: &mut Ui) {
         let tool = self.controls.tool().map(|t| t.name);
         let own = self.kind().map(|kind| (kind, tool));
         let found = own.into_iter().chain([((STROKE.into(), 1), None)]).find_map(|((id, version), tool)| {
@@ -1607,6 +1662,13 @@ impl Open {
                 None => values.push((name.into(), new.write())),
             }
         }
+    }
+
+    /// The color that the Brush draws with. It starts with a soft black.
+    #[cfg(test)]
+    pub fn brush_color(&self) -> Color {
+        let value = self.tool_values[STROKE].iter().find(|(key, _)| key == "color").map(|(_, v)| v.clone());
+        value.map_or_else(|| studio_compiler::pickers::wheel([0.01, 0.01, 0.02, 1.0]), |v| Color::read(v).unwrap())
     }
 
     fn pressure(&self, ui: &mut Ui) {

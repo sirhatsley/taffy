@@ -1,10 +1,13 @@
 //! Color buttons, and the panel of a color picker. What is in the panel comes
 //! from the picker itself: see `ColorPicker` in `studio-compiler`.
 
+use crate::colors::Colors;
+use crate::theme;
 use eframe::egui::{self, Color32, Mesh, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use studio_compiler::color::{from_linear, picker_of};
+use studio_compiler::pickers::{NAMED, named};
 use studio_compiler::{Image, PickerInput, Swatches, Widget};
 use studio_model::{Color, Id};
 
@@ -23,6 +26,9 @@ pub struct Picker {
     grabbed: bool,
     /// Makes everything until the button is released one step.
     step: Option<Id>,
+    /// A kind of picker that only shows, since nothing is chosen in it yet.
+    looking: Option<(egui::Id, String)>,
+    pub named: Colors,
 }
 
 /// The width of the panel that a button opens.
@@ -41,7 +47,8 @@ pub fn on_screen(rgba: [f32; 4]) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, (rgba[3].clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
-fn checks(ui: &Ui, rect: Rect) {
+/// What shows behind a color that isn't opaque.
+pub fn checks(ui: &Ui, rect: Rect) {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, Color32::from_gray(150));
     let size = 5.0;
@@ -58,8 +65,9 @@ impl Picker {
     /// button is released.
     pub fn step(&mut self, ui: &Ui) -> Option<Id> {
         if !ui.input(|i| i.pointer.any_down()) {
-            self.step = None;
-            return None;
+            // Letting go can still be a change.
+            let released = ui.input(|i| i.pointer.any_released());
+            return self.step.take().filter(|_| released);
         }
         Some(self.step.get_or_insert_with(|| Id::new("step")).clone())
     }
@@ -125,25 +133,54 @@ impl Picker {
     /// `room`, or what is left if that has no end.
     fn body(&mut self, ui: &mut Ui, asker: egui::Id, color: &Color, swatches: &Swatches, room: Vec2) -> Option<Color> {
         let registry = swatches.registry();
-        let (id, version, params) = picker_of(color);
-        let (mut id, mut version, mut params) = (id.to_string(), version, params);
-        let mut changed = false;
+        // A named color that was just added.
+        let arrived = self.named.arrived(asker, swatches.models).map(|(group, id)| named(&group, &id));
+        let mut changed = arrived.is_some();
+        let color = arrived.as_ref().unwrap_or(color);
+        let (own, version, params) = picker_of(color);
+        let (mut id, mut version, mut params) = (own.to_string(), version, params);
+        if changed {
+            self.looking = None;
+        }
+        if let Some((_, shown)) = self.looking.as_ref().filter(|l| l.0 == asker && l.1 != id)
+            && let Some(picker) = registry.pickers().find(|p| p.id() == shown)
+        {
+            (id, version, params) = (shown.clone(), picker.version(), vec![]);
+        }
+        let now = swatches.resolve(color).unwrap_or([0.5, 0.5, 0.5, 1.0]);
         let mut inputs = vec![];
         ui.horizontal_wrapped(|ui| {
             for picker in registry.pickers() {
                 let on = picker.id() == id;
                 if ui.add(egui::Button::selectable(on, picker.label())).clicked() && !on {
-                    let from = swatches.resolve(color).unwrap_or([0.5, 0.5, 0.5, 1.0]);
-                    (id, version, params) = (picker.id().into(), picker.version(), picker.start(from, swatches));
-                    changed = true;
+                    self.looking = None;
+                    (id, version, params) = if picker.id() == own { (own.to_string(), picker_of(color).1, picker_of(color).2) } else { (picker.id().into(), picker.version(), picker.start(now, swatches)) };
+                    if id == own {
+                        continue;
+                    }
+                    if params.is_empty() {
+                        // Nothing there fits, so the color stays until one is chosen.
+                        self.looking = Some((asker, id.clone()));
+                    } else {
+                        changed = true;
+                    }
                 }
             }
         });
         ui.separator();
+        if id != NAMED {
+            let add = theme::button(ui, &theme::icons::PLUS, "Add to named colors", false);
+            if add.on_hover_text("Keep this color under a name. When you change it later, everything that uses it follows").clicked() {
+                self.named.add(asker, swatches.models, now);
+            }
+        }
         match registry.picker(&id, version) {
             Some(picker) => {
                 for widget in picker.view(&params, swatches) {
-                    self.widget(ui, widget, asker, room, &mut inputs);
+                    match widget {
+                        Widget::Named { id, chosen } => self.names(ui, id, chosen, now, asker, swatches, room, &mut inputs),
+                        widget => self.widget(ui, widget, asker, room, &mut inputs),
+                    }
                 }
             }
             None => drop(ui.label(format!("The color picker {id} is not installed. The color is kept."))),
@@ -158,11 +195,15 @@ impl Picker {
                 }
             }
         }
+        if changed {
+            self.looking = None;
+        }
         changed.then_some(Color::Picked { picker: id, version, params })
     }
 
     fn panel(&mut self, ui: &Ui, button: Rect, color: &Color, swatches: &Swatches) -> Option<Color> {
         let key = self.open.as_ref()?.key;
+        let naming = self.named.is_naming(key);
         let area = egui::Area::new(ui.scope_id().with("picker")).order(egui::Order::Foreground).fixed_pos(button.left_bottom() + vec2(0.0, 4.0));
         let area = area.constrain_to(ui.ctx().content_rect()).show(ui.ctx(), |ui| {
             let body = |ui: &mut Ui| {
@@ -177,15 +218,18 @@ impl Picker {
         // Menus of the panel are other layers in front of it. Floating panels aren't.
         let above = |p: Pos2| ui.ctx().layer_id_at(p).is_some_and(|l| l.order == egui::Order::Foreground && l != area.response.layer_id && !crate::dock::is_floating(ui.ctx(), l));
         let (escape, press) = ui.input(|i| (i.key_pressed(egui::Key::Escape), i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten()));
-        if !std::mem::take(&mut open.fresh) && self.wants.is_none() && (escape || press.is_some_and(|p| outside(p) && !above(p))) {
+        if !std::mem::take(&mut open.fresh) && self.wants.is_none() && (escape && !naming || press.is_some_and(|p| outside(p) && !above(p))) {
             self.open = None;
+            self.named.finish(key);
         }
         area.inner
     }
 
-    fn widget(&mut self, ui: &mut Ui, widget: Widget, asker: egui::Id, room: Vec2, out: &mut Vec<PickerInput>) {
+    pub fn widget(&mut self, ui: &mut Ui, widget: Widget, asker: egui::Id, room: Vec2, out: &mut Vec<PickerInput>) {
         match widget {
             Widget::Text(text) => drop(ui.label(text)),
+            // `body` shows these, since they need more than what is in them.
+            Widget::Named { .. } => {}
             Widget::AddImages { id, label } => {
                 if ui.button(label).clicked() {
                     self.wants = Some((asker, id));

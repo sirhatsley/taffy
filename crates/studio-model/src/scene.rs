@@ -24,6 +24,9 @@ pub struct Scene {
     pub presets: Arc<crate::Presets>,
     /// The types of nodes that are installed. The same goes for these.
     pub catalog: Arc<crate::Catalog>,
+    /// The project's named colors. They aren't part of the scene either, and are
+    /// here so that changing them can be undone.
+    pub colors: Arc<crate::ColorModels>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -123,6 +126,7 @@ impl Scene {
             cels: Table::default(),
             presets: Arc::default(),
             catalog: Arc::default(),
+            colors: Arc::default(),
         }
     }
 

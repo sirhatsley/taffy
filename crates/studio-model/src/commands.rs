@@ -8,6 +8,7 @@ use crate::{Id, ValueType};
 use std::fmt;
 
 mod cels;
+mod colors;
 mod functions;
 mod graph;
 mod media;
@@ -17,6 +18,7 @@ mod presets;
 mod sound;
 mod timeline;
 pub use cels::*;
+pub use colors::*;
 pub use functions::*;
 pub use graph::*;
 pub use media::*;
@@ -66,6 +68,8 @@ pub enum Refused {
     NotActive,
     /// A formula decides a setting on this frame.
     Expression,
+    /// Two groups have a color with the same ID.
+    SameColor,
 }
 
 impl fmt::Display for Refused {
@@ -89,6 +93,7 @@ impl fmt::Display for Refused {
             Refused::Expression => write!(f, "An expression sets this value here. Change it in the Function Editor, or make its keyframe another type"),
             Refused::BadPegName => write!(f, "A peg needs a name that no other peg on its drawing has"),
             Refused::BadName => write!(f, "A drawing needs a name that no other one beside it has"),
+            Refused::SameColor => write!(f, "That group already has a color with this ID"),
             Refused::Loop => write!(f, "That would make a loop"),
             Refused::HasLayers => write!(f, "This preset has layers, which need a place on the timeline. Add it outside of the drawing"),
             Refused::NoPreset => write!(f, "This can't be used as a preset"),

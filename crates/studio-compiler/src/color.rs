@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 use studio_model::json::{Object, Value};
-use studio_model::{Color, ColorModel, Id, Record};
+use studio_model::{Color, ColorModel, Id, Record, commands as cmd, sorted_models};
 
 /// Linear RGBA, not multiplied by alpha. Channels can be above 1.
 pub type Rgba = [f32; 4];
@@ -205,8 +205,8 @@ impl<'a> Swatches<'a> {
 
     /// The first named color that fits.
     pub fn find(&self, wanted: impl Fn(&str) -> bool) -> Option<Color> {
-        self.models.iter().find_map(|(model, m)| {
-            let color = m.colors.iter().find(|(_, c)| wanted(&c.name))?.0;
+        sorted_models(self.models).into_iter().find_map(|(model, m)| {
+            let color = m.sorted().into_iter().find(|(_, c)| wanted(&c.name))?.0;
             Some(crate::pickers::named(model, color))
         })
     }
@@ -217,8 +217,8 @@ pub(crate) fn in_space(space: &str, rgba: Rgba) -> Result<Rgba, String> {
 }
 
 pub(crate) fn named(colors: &Swatches, model: &Id, color: &Id) -> Result<Rgba, String> {
-    let found = colors.models.get(model).and_then(|m| m.colors.get(color));
-    let found = found.ok_or_else(|| format!("{color} is missing from color model {model}"))?;
+    // It may have moved to another group since.
+    let (_, found) = cmd::group_of(colors.models, model, color).ok_or("this named color was deleted")?;
     in_space(&found.space, found.rgba)
 }
 
@@ -246,7 +246,8 @@ pub trait ColorPicker: Send + Sync {
     fn resolve(&self, params: &Object, colors: &Swatches) -> Result<Rgba, String>;
 
     /// The values to start with when the user changes to this picker. It should
-    /// stay as close to the color before as it can.
+    /// stay as close to the color before as it can. Without any, the color stays
+    /// as it is until the user chooses something in this picker.
     fn start(&self, from: Rgba, colors: &Swatches) -> Object;
 
     /// What to show for a color, from top to bottom.
@@ -268,6 +269,9 @@ pub enum Widget {
     Choice { id: usize, label: String, options: Vec<String>, chosen: usize },
     /// Small squares to click.
     Colors { id: usize, colors: Vec<(String, Rgba)>, chosen: Option<usize> },
+    /// The project's groups of named colors, where the user can also add, change
+    /// and arrange them. `chosen` is a group and the color in it.
+    Named { id: usize, chosen: Option<(Id, Id)> },
     /// Lets the user add PNG files to the project's color models.
     AddImages { id: usize, label: String },
     Text(String),
@@ -281,6 +285,8 @@ pub enum PickerInput {
     Slide { id: usize, value: f32 },
     /// One of the names of a choice, or one of the colors.
     Choose { id: usize, index: usize },
+    /// One of the named colors, and the group that it is in.
+    Name { id: usize, group: Id, color: Id },
     /// Files were added. These are their IDs.
     Added { id: usize, images: Vec<Id> },
 }

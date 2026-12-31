@@ -30,6 +30,7 @@ Status: 2026-12-30. The goal is one thin path through the whole program: **draw 
 | 21. Drawing Peg, Path Peg, inputs in any order | Pegs as a node of their own in every drawing, a peg that travels along a path, and composites whose inputs can be dragged into order | **Built**; to be tried. See "Pegs", "Path Peg" and "Graph view" |
 | 22. Function Editor and more panels | Curves with handles, formulas, a Node Library, Node Groups, Properties, an X-Sheet, Drawings, Notes and History | **Built**; to be tried. See "Function Editor" and "The other panels" |
 | 23. Brushes | Flat nibs, stamps, edges, bristles and grain on strokes that stay curves, 73 brushes in a library, a stabilizer, and tools that change strokes | **Built**; to be tried. See "Brushes" |
+| 24. Named colors | Groups of colors that are made, named, changed and arranged in the program, with undo | **Built**; to be tried. See "Colors" |
 
 Left out of the first version: installing external plugins. The built-in stroke, fill and composite nodes will still use the public node API, so it gets tested early.
 
@@ -235,6 +236,19 @@ Click a color to open its picker. For a color model, choose "Color model", add P
 
 - **Zoom** into a color model with the wheel or the buttons below it, and **move** it with Space+drag or the middle button. "Fit" shows all of it again.
 - **The Color panel** (Window > Color) shows the same as the color button of the tool in use, and stays open. A picture in it is as large as the panel. With a tool that has no color, it shows the brush's.
+
+**Named colors** belong to the project, in groups such as one for each character. Everything that uses one follows when it changes. The groups are on top, and the colors of the chosen group are below.
+
+- **Add** one with "+ Color". It starts as a copy of the color in use, is chosen right away, and waits for a name. "Add to named colors" does the same for a color from the wheel or a picture. The first color makes the first group.
+- **Change** the chosen color with the pencil, or double-click any color. The wheel shows below the list, or in a window if the panel is too low. A code such as `#FF7397` can be typed.
+- **Rename** a color or a group with a double click on its name.
+- **Arrange** colors and groups by dragging. A color dropped on a group moves there, and drawings keep it.
+- **Duplicate** a group for a night scene or another costume. The copy has colors of its own, so drawings stay with the first one.
+- **Delete** from the menu of the right button. If the open scene uses the color, the program asks first. What used it is magenta until it gets another color. A tool that had it goes on with the same color.
+- The button with four squares shows only the colors, without names.
+- All of this can be undone, until colors are changed while another scene shows.
+
+In the code, `colors.rs` in `studio-app` is the list, and `commands/colors.rs` in `studio-model` has the changes.
 
 ## Presets
 
@@ -580,7 +594,8 @@ Press T in the graph, or use the menu of a row on the timeline, to tag a node, a
 - Stamps drawn by the user, and pictures that are stretched along a stroke
 - A second brush inside of a brush, and blending with what is under a stroke
 - Erasing only part of a line's width, and erasing boundary lines one at a time. The eraser cuts strokes along their length
-- Adding named colors
+- Giving everything that uses one named color another one, and swapping a whole group, such as day for night
+- Importing and exporting groups of named colors
 - Lip-sync for several voices on one layer, and changing single mouths by hand
 - The sound of videos. Import it as a sound for now
 - Dragging a video inside its block, and small pictures on blocks
@@ -598,7 +613,7 @@ Press T in the graph, or use the menu of a row on the timeline, to tag a node, a
 ## Not done yet in the data model
 
 - Shared node groups that stay linked to where they were made from, pinning and "Remove unused"
-- Undo for project-level changes such as color models
+- Undo for project-level changes other than named colors
 - Looping groups
 - The recovery log, packing to one file, and noticing changes made by other programs
 - Loading cels only when needed. Opening is slow for very large scenes until then

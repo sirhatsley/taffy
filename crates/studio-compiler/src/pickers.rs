@@ -4,7 +4,7 @@
 use crate::color::{ColorPicker, Image, PickerInput, Rgba, Swatches, Widget, from_linear, in_space, named as find_named, number, to_linear, with};
 use std::sync::{Arc, Mutex};
 use studio_model::json::{Object, Value};
-use studio_model::{Color, Id};
+use studio_model::{Color, Id, commands as cmd, sorted_models};
 
 pub const WHEEL: &str = "core.wheel";
 pub const NAMED: &str = "core.named";
@@ -21,8 +21,7 @@ pub fn wheel(rgba: Rgba) -> Color {
 
 /// One of the project's named colors.
 pub fn named(model: &Id, color: &Id) -> Color {
-    let params = vec![("model".into(), Value::id(model)), ("color".into(), Value::id(color))];
-    Color::Picked { picker: NAMED.into(), version: 1, params }
+    Color::Picked { picker: NAMED.into(), version: 1, params: place(model, color) }
 }
 
 /// Hue in degrees, and the rest from 0 to 1.
@@ -247,19 +246,15 @@ impl ColorPicker for ModelImage {
                 let (id, image) = colors.images.get_key_value(images.first()?)?;
                 Some(self.place(id, closest(image, now)))
             }
-            PickerInput::Slide { .. } => None,
+            PickerInput::Slide { .. } | PickerInput::Name { .. } => None,
         }
     }
 }
 
-/// The project's lists of named colors.
+/// The project's named colors, in their groups.
 struct Named;
 
 impl Named {
-    fn all<'a>(&self, colors: &Swatches<'a>) -> Vec<(&'a Id, &'a Id, String, Rgba)> {
-        let all = colors.models.iter().flat_map(|(model, m)| m.colors.iter().map(move |(id, c)| (model, id, m, c)));
-        all.map(|(model, id, m, c)| (model, id, format!("{} / {}", m.name, c.name), c.rgba)).collect()
-    }
     fn ids(&self, params: &Object) -> Option<(Id, Id)> {
         let read = |name: &str| params.iter().find(|(key, _)| key == name)?.1.as_id().ok();
         read("model").zip(read("color"))
@@ -277,31 +272,55 @@ impl ColorPicker for Named {
         let (model, color) = self.ids(params).ok_or("no color is chosen")?;
         find_named(colors, &model, &color)
     }
+    /// Only starts with a color that looks the same. Looking at the list never
+    /// changes a color that has no name yet.
     fn start(&self, from: Rgba, colors: &Swatches) -> Object {
-        let far = |c: &Rgba| (0..3).map(|k| (c[k] - from[k]).powi(2)).sum::<f32>();
-        let all = self.all(colors);
-        let best = all.iter().min_by(|a, b| far(&a.3).total_cmp(&far(&b.3)));
-        best.map_or(vec![], |(model, id, ..)| with(&vec![], [("model", Value::id(model)), ("color", Value::id(id))]))
+        let same = |c: &Rgba| c.iter().zip(from).all(|(a, b)| (a - b).abs() < 1e-3);
+        let all = sorted_models(colors.models).into_iter().flat_map(|(model, m)| m.sorted().into_iter().map(move |(id, c)| (model, id, c.rgba)));
+        all.into_iter().find(|(.., rgba)| same(rgba)).map_or(vec![], |(model, id, _)| place(model, id))
     }
     fn view(&self, params: &Object, colors: &Swatches) -> Vec<Widget> {
-        let all = self.all(colors);
-        if all.is_empty() {
-            return vec![Widget::Text("This project has no named colors.".into())];
-        }
-        let now = self.ids(params);
-        let chosen = all.iter().position(|(model, id, ..)| now.as_ref().is_some_and(|n| (&n.0, &n.1) == (model, id)));
-        vec![Widget::Colors { id: 0, colors: all.into_iter().map(|(_, _, name, rgba)| (name, rgba)).collect(), chosen }]
+        let ids = self.ids(params);
+        // The group is the one that it is in now.
+        let chosen = ids.as_ref().and_then(|(model, id)| Some((cmd::group_of(colors.models, model, id)?.0.clone(), id.clone())));
+        let gone = ids.is_some() && chosen.is_none();
+        let note = gone.then(|| Widget::Text("This named color was deleted. Choose another one.".into()));
+        note.into_iter().chain([Widget::Named { id: 0, chosen }]).collect()
     }
-    fn input(&self, _params: &Object, input: &PickerInput, colors: &Swatches) -> Option<Object> {
-        let PickerInput::Choose { index, .. } = input else { return None };
-        let (model, id, ..) = *self.all(colors).get(*index)?;
-        Some(with(&vec![], [("model", Value::id(model)), ("color", Value::id(id))]))
+    fn input(&self, _params: &Object, input: &PickerInput, _colors: &Swatches) -> Option<Object> {
+        let PickerInput::Name { group, color, .. } = input else { return None };
+        Some(place(group, color))
     }
+}
+
+fn place(model: &Id, color: &Id) -> Object {
+    vec![("model".into(), Value::id(model)), ("color".into(), Value::id(color))]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Registry;
+    use studio_model::{ColorModel, ColorModels, NamedColor};
+
+    #[test]
+    fn named_colors_are_found_in_any_group_and_never_replace_one_without_a_name() {
+        let [hero, sky, skin] = ["cm-hero", "cm-sky", "k-skin"].map(|id| Id::parse(id).unwrap());
+        let mut group = ColorModel::new("Sky");
+        group.add(skin.clone(), NamedColor::new("Skin", [0.5, 0.2, 0.1, 1.0]));
+        let (registry, images, models) = (Registry::builtin(), Default::default(), ColorModels::from([(hero.clone(), ColorModel::new("Hero")), (sky.clone(), group)]));
+        let colors = Swatches::new(&registry, &models, &images);
+        // Saved while it was in the other group.
+        let color = named(&hero, &skin);
+        assert_eq!(colors.resolve(&color).unwrap(), [0.5, 0.2, 0.1, 1.0]);
+        let Color::Picked { params, .. } = &color else { panic!() };
+        assert!(matches!(&Named.view(params, &colors)[..], [Widget::Named { chosen: Some((group, _)), .. }] if *group == sky));
+        assert_eq!(Named.start([0.5, 0.2, 0.1, 1.0], &colors), place(&sky, &skin));
+        assert_eq!(Named.start([0.4, 0.2, 0.1, 1.0], &colors), vec![]);
+        let gone = Swatches::new(&registry, const { &ColorModels::new() }, &images);
+        assert!(gone.resolve(&color).is_err());
+        assert!(matches!(&Named.view(params, &gone)[..], [Widget::Text(_), Widget::Named { chosen: None, .. }]));
+    }
 
     #[test]
     fn the_wheel_keeps_colors() {

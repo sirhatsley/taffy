@@ -71,15 +71,15 @@ struct Palette {
 
 fn palette(project: &mut Project) -> Palette {
     let model = Id::new("cm");
-    let mut colors = ColorModel { name: "Runner".into(), colors: Default::default(), extra: vec![] };
+    let mut colors = ColorModel::new("Runner");
     let mut color = |name: &str, hex: u32| {
         let part = |shift: u32| {
             let n = (hex >> shift & 255) as f32 / 255.0;
             if n <= 0.04045 { n / 12.92 } else { ((n + 0.055) / 1.055).powf(2.4) }
         };
         let id = Id::new("k");
-        let named = NamedColor { name: name.into(), space: "linear-srgb".into(), rgba: [part(16), part(8), part(0), 1.0], extra: vec![] };
-        colors.colors.insert(id.clone(), named);
+        let named = NamedColor::new(name, [part(16), part(8), part(0), 1.0]);
+        colors.add(id.clone(), named);
         Color::Named { model: model.clone(), color: id }
     };
     let palette = Palette {

@@ -135,7 +135,7 @@ pub fn heading(ui: &mut Ui, text: &str, count: usize, open: bool) -> egui::Respo
 }
 
 /// Lets something be dragged to another panel. Its name follows the pointer.
-pub fn carry(ui: &Ui, response: &egui::Response, item: Item, name: &str) {
+pub fn carry<T: std::any::Any + Send + Sync>(ui: &Ui, response: &egui::Response, item: T, name: &str) {
     if response.drag_started_by(egui::PointerButton::Primary) {
         egui::DragAndDrop::set_payload(ui.ctx(), item);
     }
@@ -143,7 +143,7 @@ pub fn carry(ui: &Ui, response: &egui::Response, item: Item, name: &str) {
         egui::DragAndDrop::clear_payload(ui.ctx());
     }
     if response.dragged()
-        && egui::DragAndDrop::has_payload_of_type::<Item>(ui.ctx())
+        && egui::DragAndDrop::has_payload_of_type::<T>(ui.ctx())
         && let Some(at) = ui.input(|i| i.pointer.latest_pos())
     {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);

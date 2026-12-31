@@ -35,6 +35,13 @@ impl Thumbs {
     pub fn clear(&mut self) {
         self.made.clear();
     }
+    /// Draws all of them again, after colors changed. What they showed stays
+    /// until then.
+    pub fn redraw(&mut self) {
+        for (_, part, _) in self.made.iter_mut().filter_map(|m| m.picture.as_mut()) {
+            *part = [f32::NAN; 4];
+        }
+    }
     /// Call once per redraw. Forgets drawings that are gone.
     pub fn tidy(&mut self) {
         self.made.retain(|m| Arc::strong_count(&m.cel) > 1);

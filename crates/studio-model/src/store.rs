@@ -114,6 +114,15 @@ pub fn save_project(dir: &Path, project: &Project) -> Result<()> {
     write_file(&dir.join("project.json"), "studio.project", None, project.write())
 }
 
+/// Deletes a group of named colors. It's fine if it was never saved.
+pub fn remove_color_model(dir: &Path, id: &Id) -> Result<()> {
+    let path = dir.join("color-models").join(format!("{id}.json"));
+    match fs::remove_file(&path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(Error::Io(path, e)),
+        _ => Ok(()),
+    }
+}
+
 pub fn load_project(dir: &Path) -> Result<Loaded<Project>> {
     let path = dir.join("project.json");
     let mut project = Project::read(read_file(&path, "studio.project")?.0).map_err(|e| Error::Format(path, e.0))?;

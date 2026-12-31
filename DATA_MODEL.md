@@ -222,6 +222,16 @@ Bitmap Sequence and Video nodes save their files in `params`, under `media`:
 
 Places on a picture count in pixels from the top left. The two forms from before there were pickers, `model` with `color` and `space` with `rgba`, still work.
 
+The file of a color model with named colors, which the program calls a color group:
+
+```json
+{ "format": "studio.colorModel", "version": 8, "id": "cm-hero", "name": "Hero",
+  "colors": { "k-line": { "name": "Line", "space": "linear-srgb", "rgba": [0.02, 0.01, 0.03, 1.0] } },
+  "order": ["k-line"], "place": 1 }
+```
+
+`order` is how the colors are listed, and `place` is where the group is among the others. Both can be left out. A color keeps its ID when it moves to another group. If it isn't in the `model` that is saved with a shape, the other groups are searched for it.
+
 A node that uses a peg saves `{ "layer": "l-arm", "peg": "hand" }`.
 
 ## 5. Rules for the format

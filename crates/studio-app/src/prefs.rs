@@ -32,13 +32,15 @@ pub struct Prefs {
     pub favorites: BTreeSet<String>,
     /// The user's own brushes, and the ones that come first.
     pub brushes: Kept,
+    /// Show named colors without their names.
+    pub color_squares: bool,
     /// What the user shows and hides, by the names of nodes' view options.
     pub options: BTreeMap<String, bool>,
 }
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { workspaces: Workspaces::default(), organize: false, hide_inactive: false, scrub: true, info: true, recent: vec![], rhubarb: None, timeline: Shows::default(), onion: onion::Settings::default(), favorites: BTreeSet::new(), brushes: Kept::default(), options: BTreeMap::new() }
+        Prefs { workspaces: Workspaces::default(), organize: false, hide_inactive: false, scrub: true, info: true, recent: vec![], rhubarb: None, timeline: Shows::default(), onion: onion::Settings::default(), favorites: BTreeSet::new(), brushes: Kept::default(), color_squares: false, options: BTreeMap::new() }
     }
 }
 
@@ -98,12 +100,13 @@ impl Prefs {
                 own: f.read_or("brushes", vec![], |v| Ok(json::list(&v, |b| Ok(Own::read(b.clone()).ok()))?.into_iter().flatten().collect()))?,
                 favorites: f.read_or("favoriteBrushes", BTreeSet::new(), |v| Ok(json::list(&v, |p| p.as_str().map(String::from))?.into_iter().collect()))?,
             },
+            color_squares: f.read_or("colorSquares", old.color_squares, |v| v.as_bool())?,
             options: f.read_or("show", old.options, |v| Fields::new(v)?.rest().into_iter().map(|(name, on)| Ok((name, on.as_bool()?))).collect())?,
         })
     }
 
     fn write(&self) -> String {
-        let all = [("organizeGraph", self.organize), ("hideInactive", self.hide_inactive), ("scrubSound", self.scrub), ("drawingName", self.info)];
+        let all = [("organizeGraph", self.organize), ("hideInactive", self.hide_inactive), ("scrubSound", self.scrub), ("drawingName", self.info), ("colorSquares", self.color_squares)];
         let mut all = switches(&all);
         all.push(("workspaces".into(), self.workspaces.write()));
         all.push(("recent".into(), Value::Array(self.recent.iter().filter_map(|p| p.to_str()).map(Value::text).collect())));
@@ -177,7 +180,7 @@ mod tests {
         assert_eq!(Prefs::read("{ \"showGraph\": false }").unwrap().workspaces, workspaces);
         assert_eq!(Prefs::read("{ \"workspaces\": 3 }"), Ok(Prefs::default()));
         workspaces.add("Mine");
-        let prefs = Prefs { workspaces, organize: true, hide_inactive: true, scrub: false, info: false, recent: vec!["/a/b".into()], rhubarb: Some("/r/rhubarb".into()), timeline, onion, favorites: ["core.blur".to_string()].into(), brushes, options };
+        let prefs = Prefs { workspaces, organize: true, hide_inactive: true, scrub: false, info: false, recent: vec!["/a/b".into()], rhubarb: Some("/r/rhubarb".into()), timeline, onion, favorites: ["core.blur".to_string()].into(), brushes, color_squares: true, options };
         assert_eq!(Prefs::read(&prefs.write()), Ok(prefs));
         assert_eq!(Prefs::read("{ \"organizeGraph\": true }"), Ok(Prefs { organize: true, ..Prefs::default() }));
         assert!(Prefs::read("nonsense").is_err());

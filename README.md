@@ -19,6 +19,7 @@ Taffy is a free, open-source 2D animation program for people who like to play. D
 - **A timeline** with keyframes, looping blocks, and drawing on twos or threes, and an X-sheet
 - **A function editor** with curves and formulas
 - **A node graph** for effects, colors, pegs and constraints
+- **Named colors** in groups, so that changing one changes every drawing that uses it
 - **Your own workspace**, with panels that dock, share tabs or float
 - **Pictures and videos** beside your drawings, one by one, as sequences or as files that ffmpeg can read
 - **Sound**, with lip-sync through [Rhubarb](https://github.com/DanielSWolf/rhubarb-lip-sync) (a separate download)

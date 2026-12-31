@@ -81,12 +81,22 @@ fn a_project_survives_saving_and_loading() {
     let mut p = Project::new("Film");
     p.frame_rate = [24000, 1001];
     p.scenes.push(Id::new("sc"));
-    let skin = NamedColor { name: "Skin".into(), space: "linear-srgb".into(), rgba: [1.5, 0.5, 0.25, 1.0], extra: vec![] };
-    let model = ColorModel { name: "Hero".into(), colors: [(Id::new("k"), skin)].into(), extra: vec![] };
+    let skin = NamedColor::new("Skin", [1.5, 0.5, 0.25, 1.0]);
+    let mut model = ColorModel { place: 2, ..ColorModel::new("Hero") };
+    // Listed in the order that they were added in, whatever their IDs are.
+    for id in ["k-z", "k-a", "k-m"] {
+        model.add(Id::parse(id).unwrap(), skin.clone());
+    }
     p.color_models.insert(Id::new("cm"), model);
     store::save_project(&dir.0, &p).unwrap();
     let loaded = store::load_project(&dir.0).unwrap();
-    assert_eq!((loaded.value, loaded.problems.len()), (p, 0));
+    assert_eq!((&loaded.value, loaded.problems.len()), (&p, 0));
+    let model = loaded.value.color_models.values().next().unwrap();
+    assert_eq!(model.sorted().iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["k-z", "k-a", "k-m"]);
+    for _ in 0..2 {
+        store::remove_color_model(&dir.0, p.color_models.keys().next().unwrap()).unwrap();
+    }
+    assert!(store::load_project(&dir.0).unwrap().value.color_models.is_empty());
 }
 
 #[test]

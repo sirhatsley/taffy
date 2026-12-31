@@ -193,6 +193,8 @@ impl Timeline {
         painter.galley(pos2(left + 33.0, rect.center().y - text.size().y / 2.0), text, color);
         sense.context_menu(|ui| {
             ui.set_min_width(210.0);
+            self.connect_button(ui, look, node, self.frame);
+            ui.separator();
             tag_row(ui, look.scene, node, actions);
         });
         sense.on_hover_text("A node, with its keyframes. Click to select it");

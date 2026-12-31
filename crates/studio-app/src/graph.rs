@@ -2,6 +2,7 @@
 //! mouse and the shortcuts work as in Blender's node editor.
 
 mod level;
+mod targets;
 
 use crate::controls::{KEYED, MOVING, Now, State, key_clicks, paint_icon, paint_state, state, state_hint};
 use crate::layout;
@@ -16,6 +17,7 @@ use eframe::egui::{
     StrokeKind, Ui, Vec2, pos2, vec2,
 };
 pub use level::{inside, label, shown};
+pub use targets::{connect_to, targets};
 use level::{HEADER, INPUT, Kind, Level, Options, Port, ROW, WIDTH};
 use std::collections::HashSet;
 use studio_compiler::{Input, NodeType, Registry, Role, Setting, Swatches, ValueType};

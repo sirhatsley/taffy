@@ -404,6 +404,7 @@ These keys work while the pointer is over the timeline:
 |---|---|
 | Shift+A, or right-click an empty place | Add a drawing, any node, a layer, a group or a sound. A drawing or an effect goes on the selected layer if there is room and it holds the same kind, and otherwise gets a new layer in front. A right click adds at the frame that was clicked. See "Adding nodes" |
 | Shift+P, or "Place node" | Put a block on this frame with something that exists: an effect that is only in the graph, or a drawing or effect that has blocks already. It always goes on the layer it is on, since nothing can be on two |
+| Right-click a block or a name, then "Connect to..." | Connect it to a node in the same group without opening the graph: a drawing to a deformer, or a deformer to a certain composite. The list has every input that fits, with a search box. A block connects its own node, and the name of a layer connects everything on it |
 | Drag a block | Move it, also to another layer. With Ctrl, copy it |
 | Drag its start or end | Trim it, or hold it for longer |
 | Drag the line between two drawings | Change when the second one starts |

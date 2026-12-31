@@ -3,7 +3,7 @@ mod marks;
 mod sound;
 
 use crate::controls::{KEYED, paint_icon, diamond, ease_menu, paint_key};
-use crate::graph::{Item, label, layer_name};
+use crate::graph::{Item, connect_to, label, layer_name, targets};
 use crate::imports::Choice;
 use crate::onion;
 use crate::player::Player;
@@ -161,12 +161,23 @@ pub struct Timeline {
     hovered: bool,
 }
 
-/// The list of things to add, or of nodes to place again.
+/// A list that is open, until something in it is picked.
 struct Adding {
     search: Search,
     /// Where to put it, unless that is the current frame.
     frame: Option<i32>,
-    existing: bool,
+    what: List,
+}
+
+/// What such a list is of.
+#[derive(Clone)]
+enum List {
+    /// Things to add.
+    New,
+    /// Nodes to place again.
+    Existing,
+    /// What this can be connected to.
+    Targets(Id),
 }
 
 /// Something to add.
@@ -975,7 +986,7 @@ impl Timeline {
             None => {
                 self.select_blocks([]);
                 if menu && node.is_none() {
-                    self.adding = Some(Adding { search: Search::beside_menu(from), frame: Some(self.menu.0), existing: false });
+                    self.adding = Some(Adding { search: Search::beside_menu(from), frame: Some(self.menu.0), what: List::New });
                 }
                 if started {
                     self.mode = Mode::Box { from: from - area.min + self.scroll };
@@ -1029,7 +1040,7 @@ impl Timeline {
         let keys: Vec<(Id, i32)> = self.keys.iter().cloned().collect();
         let mut say = |text: &str| actions.push(Action::Say(text.into()));
         match command {
-            Command::Add => self.adding = Some(Adding { search: Search::new(pointer), frame: None, existing: false }),
+            Command::Add => self.adding = Some(Adding { search: Search::new(pointer), frame: None, what: List::New }),
             Command::Place => self.place(pointer),
             Command::All => {
                 self.select_blocks(scene.layers.values().flat_map(|l| &l.blocks).cloned());
@@ -1194,6 +1205,12 @@ impl Timeline {
             }
             ui.separator();
         }
+        // The node that was clicked, or else everything on the row.
+        let block = row.as_ref().and_then(|layer| scene.active_block(layer, frame)).map(|a| a.block.places.clone());
+        if let Some(from) = node.or(block).or(row.clone()) {
+            self.connect_button(ui, look, &from, frame);
+            ui.separator();
+        }
         let any = !blocks.is_empty() || !keys.is_empty();
         let sounds = !self.sounds.ids.is_empty();
         if entry(ui, true, "New layer", "") {
@@ -1229,15 +1246,17 @@ impl Timeline {
 
     /// Lists the nodes that are there, to put a block with one on the timeline.
     pub fn place(&mut self, at: Pos2) {
-        self.adding = Some(Adding { search: Search::existing(at), frame: None, existing: true });
+        self.adding = Some(Adding { search: Search::existing(at), frame: None, what: List::Existing });
     }
 
     /// The list of things to add to the timeline.
     fn add_menu(&mut self, ui: &Ui, look: Look, frame: i32, actions: &mut Vec<Action>) {
         let Some(adding) = &mut self.adding else { return };
         let frame = adding.frame.map_or(frame, |f| look.scene.shown_frame(f));
-        if adding.existing {
-            return self.place_menu(ui, look, frame, actions);
+        match adding.what.clone() {
+            List::New => {}
+            List::Existing => return self.place_menu(ui, look, frame, actions),
+            List::Targets(from) => return self.connect_menu(ui, look, &from, frame, actions),
         }
         let search = &mut adding.search;
         // Everything that the graph can add, too. A bitmap is among the media.
@@ -1412,6 +1431,32 @@ impl Timeline {
                     }
                     Err(e) => actions.push(Action::Change(Err(e.to_string()))),
                 }
+            }
+        }
+    }
+
+    /// The button that lists what something can be connected to.
+    fn connect_button(&mut self, ui: &mut Ui, look: Look, from: &Id, frame: i32) {
+        let any = !targets(look.scene, look.registry, from, frame).is_empty();
+        let button = ui.add_enabled(any, egui::Button::new("Connect to..."));
+        if button.on_disabled_hover_text("Nothing here takes what this gives").clicked() {
+            let at = ui.input(|i| i.pointer.latest_pos()).unwrap_or(ui.min_rect().min);
+            self.adding = Some(Adding { search: Search::connecting(at), frame: None, what: List::Targets(from.clone()) });
+            ui.close();
+        }
+    }
+
+    /// Lists what something can be connected to.
+    fn connect_menu(&mut self, ui: &Ui, look: Look, from: &Id, frame: i32, actions: &mut Vec<Action>) {
+        let all = targets(look.scene, look.registry, from, frame);
+        let names: Vec<Entry> = all.iter().map(|t| t.entry.clone()).collect();
+        let Some(adding) = &mut self.adding else { return };
+        match adding.search.show(ui, &names) {
+            Answer::Waiting => {}
+            Answer::Closed { click } => (self.adding, self.ignore) = (None, click),
+            Answer::Picked(i) => {
+                self.adding = None;
+                actions.push(Action::Change(connect_to(look.scene, from, &all[i])));
             }
         }
     }
@@ -1646,6 +1691,7 @@ impl Timeline {
                         ui.close();
                     }
                 }
+                self.connect_button(ui, look, row.id, self.frame);
                 ui.separator();
                 tag_row(ui, look.scene, row.id, actions);
                 ui.separator();
@@ -1917,6 +1963,17 @@ mod tests {
         said: Option<String>,
         sounds: Sounds,
         time: f64,
+        /// Where each text was painted last.
+        texts: Vec<(String, Pos2)>,
+    }
+
+    /// The texts among some shapes, with the middle of each.
+    fn texts(shape: &Shape, out: &mut Vec<(String, Pos2)>) {
+        match shape {
+            Shape::Vec(all) => all.iter().for_each(|s| texts(s, out)),
+            Shape::Text(t) => out.push((t.galley.text().into(), t.visual_bounding_rect().center())),
+            _ => {}
+        }
     }
 
     const NONE: Modifiers = Modifiers::NONE;
@@ -1935,7 +1992,7 @@ mod tests {
                 editor.apply(t).unwrap();
             }
             let (ctx, timeline, player) = (egui::Context::default(), Timeline::new(), Player::new(48, [24, 1]));
-            let mut t = Test { ctx, timeline, player, editor, registry: Registry::builtin(), selected: None, inside: None, said: None, sounds: Sounds::default(), time: 0.0 };
+            let mut t = Test { ctx, timeline, player, editor, registry: Registry::builtin(), selected: None, inside: None, said: None, sounds: Sounds::default(), time: 0.0, texts: vec![] };
             t.frame(vec![Event::PointerMoved(pos2(1000.0, 390.0))], NONE);
             t.frame(vec![], NONE);
             t
@@ -1955,6 +2012,8 @@ mod tests {
                 });
             });
             output.textures_delta.clear();
+            self.texts.clear();
+            output.shapes.iter().for_each(|s| texts(&s.shape, &mut self.texts));
             for action in actions {
                 match action {
                     Action::Change(Ok(t)) => self.editor.apply(t).unwrap(),
@@ -2420,6 +2479,39 @@ mod tests {
         assert_eq!(t.rows(), "fast blur 2-26 40-48, a 4-10, b 4-10 20-26, c 4-10");
         place(&mut t, 5, "b-1");
         assert!(t.said.take().unwrap().contains("already"));
+    }
+
+    #[test]
+    fn a_brush_can_be_connected_to_a_curve_from_the_menu() {
+        let mut t = Test::new();
+        for name in ["curve", "brush"] {
+            t.selected = None;
+            t.add(name);
+        }
+        let find = |t: &Test, kind: &str| t.editor.scene().nodes.iter().find(|(id, n)| n.kind == kind && t.editor.scene().layer_of(id).is_some()).unwrap().0.clone();
+        let (brush, curve) = (find(&t, "core.stroke"), find(&t, "core.curve"));
+        let wired = |t: &Test| t.editor.scene().wires.values().any(|w| w.from == brush && w.to == curve && w.is_picture());
+        assert!(!wired(&t));
+        let before = t.editor.scene().clone();
+        // On its block, and on the name of its layer.
+        for at in [t.at(0, 0), t.name(0)] {
+            for pressed in [true, false] {
+                let press = Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: NONE };
+                t.frame(vec![Event::PointerMoved(at), press], NONE);
+            }
+            t.frame(vec![], NONE);
+            t.frame(vec![], NONE);
+            let button = t.texts.iter().find(|s| s.0 == "Connect to...").unwrap_or_else(|| panic!("{:?}", t.texts)).1;
+            t.click(button, NONE);
+            t.frame(vec![Event::Text("curve".into())], NONE);
+            t.key(NONE, Key::Enter);
+            assert!(wired(&t), "{:?}", t.said);
+            assert!(t.timeline.adding.is_none() && t.editor.problems().is_empty());
+            // It is one step to undo.
+            t.editor.undo();
+            assert_eq!(*t.editor.scene(), before);
+            t.time += 1.0;
+        }
     }
 
     #[test]

@@ -19,6 +19,7 @@ mod project;
 mod record;
 mod scene;
 pub mod store;
+mod tag;
 mod validate;
 
 pub use edit::{Edit, Editor, Rejected, Transaction};
@@ -29,4 +30,5 @@ pub use preset::{Preset, Presets};
 pub use project::{ColorModel, NamedColor, Project};
 pub use record::*;
 pub use scene::{Active, Effect, Note, Scene, SceneInfo};
+pub use tag::Tag;
 pub use validate::Problem;

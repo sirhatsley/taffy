@@ -10,7 +10,7 @@ use crate::json::Value;
 use crate::order::{self, ORDER};
 use crate::record::*;
 use crate::scene::Scene;
-use crate::Id;
+use crate::{Id, Tag};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -144,7 +144,7 @@ pub fn upgrade(scene: &Scene, version: u32) -> Transaction {
         // The strokes stood for a drawing, without saying so.
         for places in scene.layers.keys().flat_map(|l| scene.placed_on(l)).filter(|p| scene.groups.contains_key(*p)) {
             if let Some(main) = b.scene.main_node(places).cloned() {
-                let _ = b.edit_node(&main, |n| n.tagged = true);
+                let _ = b.edit_node(&main, |n| n.tag = Some(Tag::default()));
             }
         }
     }
@@ -410,7 +410,7 @@ impl Builder {
                     self.change_art(&cel, |a| a.set_own(Some(&new), art))?;
                 }
             }
-            self.edit_node(to, |n| (n.own, n.tagged) = (Some(new), false))?;
+            self.edit_node(to, |n| (n.own, n.tag) = (Some(new), None))?;
             for wire in old.wires.values().filter(|w| w.to == *from && w.socket == crate::TIMING && !names.contains_key(&w.from)) {
                 self.wire_output(&wire.from, &wire.output, to, &wire.socket, false);
             }

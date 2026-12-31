@@ -214,6 +214,8 @@ impl Open {
         let mut scene = store::load_scene(dir, id).map_err(|e| e.to_string())?;
         let presets = store::load_presets(dir);
         scene.value.presets = std::sync::Arc::new(presets.value);
+        let compiler = Compiler::new(Registry::builtin());
+        scene.value.catalog = std::sync::Arc::new(compiler.registry().catalog());
         scene.value.colors = std::sync::Arc::new(project.value.color_models.clone());
         let problems = project.problems.iter().chain(&scene.problems).chain(&presets.problems).map(|p| p.to_string()).collect();
         let mut graph = Graph::new();
@@ -236,7 +238,7 @@ impl Open {
             saved: Some(scene.value.clone()),
             editor: Editor::new(scene.value),
             problems,
-            compiler: Compiler::new(Registry::builtin()),
+            compiler,
             viewport: Viewport::new(),
             timeline: Timeline::new(),
             graph,
@@ -719,11 +721,11 @@ impl Open {
     /// one, this one gets art of its own.
     fn add_part(&mut self, layer: &Id, kind: &str) -> bool {
         let Some(node) = self.compiler.registry().get(kind, 1) else { return false };
-        let (label, shows) = (node.label().to_string(), node.role() != Role::Value);
+        let label = node.label().to_string();
         let own = cmd::own_for(self.editor.scene(), layer, kind);
         let node = Node { own, ..crate::search::new_node(node, self.project.resolution, self.frame()) };
         let part = node.part();
-        let change = cmd::add_part_to_layer(self.editor.scene(), layer, &node, shows);
+        let change = cmd::add_part_to_layer(self.editor.scene(), layer, &node);
         if !self.apply(change) {
             return false;
         }
@@ -2391,6 +2393,29 @@ mod tests {
         let scene = open.editor.scene();
         let art = scene.cels[scene.cel_at(&layer, 0).unwrap()].art.clone().unwrap();
         assert_eq!((art.strokes.len(), art.sketches.len(), art.more["a1"].sketches.len()), (1, 0, 1));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_fill_works_without_a_brush() {
+        let (dir, mut open) = fresh();
+        let (change, [layer, fill]) = cmd::add_drawn_node(open.editor.scene(), &Id::root(), "colors", 0, Node::new(FILL)).unwrap();
+        assert!(open.apply(Ok::<_, String>(change)));
+        open.go_inside(Some(layer.clone()), fill.clone());
+        draw(&mut open, FILL, "fill", &[([50.0, 50.0], None)], false);
+        assert!(open.hint.take().unwrap().0.contains("Line tool"));
+        for path in [[[10.0, 10.0], [90.0, 10.0]], [[90.0, 10.0], [90.0, 90.0]], [[90.0, 90.0], [10.0, 90.0]], [[10.0, 90.0], [10.0, 10.0]]] {
+            draw(&mut open, FILL, "line", &path.map(|p| (p, None)), false);
+        }
+        draw(&mut open, FILL, "fill", &[([50.0, 50.0], None)], false);
+        assert_eq!(current_cel(&open).unwrap().art.as_ref().unwrap().fills.len(), 1, "{:?}", open.hint);
+        let frame = open.compiler.compile(open.editor.scene(), &BTreeMap::new(), 0);
+        assert_eq!((frame.shapes.len(), frame.problems), (1, vec![]));
+        // It isn't thrown away for the drawings of a Brush.
+        let (change, [_, brush]) = cmd::add_drawn_node(open.editor.scene(), &Id::root(), "ink", 0, Node::new(STROKE)).unwrap();
+        assert!(open.apply(Ok::<_, String>(change)));
+        let timing = studio_model::TIMING;
+        assert_eq!(cmd::connect_value(open.editor.scene(), &brush, timing, &fill, timing), Err(cmd::Refused::OwnDrawings));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

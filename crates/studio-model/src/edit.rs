@@ -143,6 +143,10 @@ impl Editor {
     pub fn set_presets(&mut self, presets: Arc<crate::Presets>) {
         self.scene.presets = presets;
     }
+    /// Says which types of nodes there are. Without this, connections aren't checked.
+    pub fn set_catalog(&mut self, catalog: Arc<crate::Catalog>) {
+        self.scene.catalog = catalog;
+    }
     /// Hands over the project's named colors, which another scene may have changed
     /// meanwhile. Steps from before that would bring back old colors, so they no
     /// longer change any.

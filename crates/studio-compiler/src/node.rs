@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use studio_model::json::{Object, Value};
 use studio_model::commands::NodeChange;
-use studio_model::{Art, Cel, Color, Effect, IMAGE, Id, Key, MATTE, Record, Scene, Stroke, When, list_at, read_list, timing_at, value_at};
+use studio_model::{Art, Catalog, Cel, Color, Effect, IMAGE, Id, Key, MATTE, NodeInfo, Record, Scene, Stroke, When, list_at, read_list, timing_at, value_at};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -32,47 +32,7 @@ pub enum Role {
     Value,
 }
 
-/// What a wire carries. Apart from images, everything is worked out on the CPU
-/// once per frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ValueType {
-    Image,
-    Number,
-    Point,
-    /// Linear RGBA, not multiplied by alpha.
-    Color,
-    /// A place that other things can follow, with its angle and size.
-    Peg,
-    /// All pegs of a layer's drawings. An input for a peg can take it, and then
-    /// the user chooses one of them.
-    Pegs,
-    /// The strokes of a drawing, as curves.
-    Shapes,
-    /// Which drawing to show on each frame. A node gives this by saving a list
-    /// called `timing`, which `studio_model::Node::timing` describes, so that
-    /// everything else in the program can follow it too.
-    Timing,
-}
-
-impl ValueType {
-    /// Whether an input of this type can take a value of another type.
-    pub fn accepts(self, from: ValueType) -> bool {
-        use ValueType::{Peg, Pegs, Point};
-        self == from || matches!((self, from), (Point, Peg) | (Peg, Point | Pegs))
-    }
-    pub fn label(self) -> &'static str {
-        match self {
-            ValueType::Image => "picture",
-            ValueType::Number => "number",
-            ValueType::Point => "point",
-            ValueType::Color => "color",
-            ValueType::Peg => "peg",
-            ValueType::Pegs => "list of pegs",
-            ValueType::Shapes => "list of strokes",
-            ValueType::Timing => "timing",
-        }
-    }
-}
+pub use studio_model::ValueType;
 
 /// Where a peg shows, and how things there are turned and scaled compared with
 /// its drawing.
@@ -1261,6 +1221,23 @@ impl Registry {
             media: None,
         };
         Some((kind, eval))
+    }
+
+    /// What the commands that change scenes need to know about the node types. See
+    /// `Editor::set_catalog`.
+    pub fn catalog(&self) -> Catalog {
+        let mut out = Catalog::default();
+        for node in self.types() {
+            let settings = node.settings().iter().filter_map(|s| Some((s.name.to_string(), s.input.kind()?)));
+            let info = NodeInfo {
+                inputs: node.inputs().iter().map(|s| (s.name.to_string(), s.kind)).chain(settings).collect(),
+                outputs: node.outputs().iter().map(|s| (s.name.to_string(), s.kind)).collect(),
+                makes_picture: node.role() != Role::Value,
+                in_drawing: node.in_drawing(),
+            };
+            out.add(node.id(), node.version(), info);
+        }
+        out
     }
 
     /// The type of an input, or of a setting that can be connected.

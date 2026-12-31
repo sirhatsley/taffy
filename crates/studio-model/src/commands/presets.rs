@@ -1,7 +1,7 @@
 //! Making things from node group presets, and pegs.
 
 use super::graph::is_composite;
-use super::{Builder, DRAWING_PEG, PEGS, Refused, Result, composite, get};
+use super::{Builder, PEGS, Refused, Result, composite, get};
 use crate::edit::{Edit, Transaction};
 use crate::json::Value;
 use crate::record::*;
@@ -83,12 +83,12 @@ pub fn read_peg_reference(value: &Value) -> Option<(Id, String)> {
 /// The Drawing Peg nodes with the pegs of something that a block places: those in
 /// it, or the ones that get their timing from it.
 fn peg_nodes<'a>(scene: &'a Scene, places: &Id) -> Vec<&'a Id> {
-    let is_peg = |id: &&Id| scene.nodes.get(*id).is_some_and(|n| n.kind == DRAWING_PEG);
+    let is_peg = |id: &&Id| scene.nodes.get(*id).is_some_and(|n| scene.has_drawing_pegs(&n.kind));
     if scene.groups.contains_key(places) {
         return scene.nodes_in(places).into_iter().filter(is_peg).collect();
     }
     let Some(drawing) = scene.drawing_of(places) else { return vec![] };
-    scene.nodes.iter().filter(|(_, n)| n.drawing.is_none() && n.kind == DRAWING_PEG).map(|(id, _)| id).filter(|id| scene.drawings_for(id).contains(&drawing)).collect()
+    scene.nodes.iter().filter(|(_, n)| n.drawing.is_none() && scene.has_drawing_pegs(&n.kind)).map(|(id, _)| id).filter(|id| scene.drawings_for(id).contains(&drawing)).collect()
 }
 
 /// What hands the pegs of a drawing to a node, given what its block places.
@@ -133,7 +133,7 @@ impl Builder {
         let scene = self.scene.clone();
         for (group, record) in scene.groups.iter() {
             let Some(composite) = composite(&scene, group) else { continue };
-            for peg in record.nodes.iter().filter(|n| scene.nodes.get(n).is_some_and(|n| n.kind == DRAWING_PEG)) {
+            for peg in record.nodes.iter().filter(|n| scene.nodes.get(n).is_some_and(|n| scene.has_drawing_pegs(&n.kind))) {
                 if gathered(&scene, group, peg).is_none() {
                     self.wire_output(peg, PEGS, &composite, PEGS, false);
                 }

@@ -1,5 +1,5 @@
-//! Rows for keyframes that have no block of their own: those of the nodes inside
-//! drawings, and of effects that are only in the graph.
+//! Rows for nodes that have no block of their own: those inside drawings and other
+//! groups on a layer, and effects that are only in the graph.
 
 use super::*;
 
@@ -39,19 +39,20 @@ pub(super) fn node_keys(node: &Node, block: Option<&Block>, on: bool) -> Vec<(i3
     (0..=rounds.min(1000)).flat_map(|r| all.iter().map(move |l| at(r, *l))).filter(|(frame, ..)| on || *frame < block.end()).collect()
 }
 
-/// A row for nodes in drawings.
+/// A row for nodes in the groups on a layer.
 struct Inner<'a> {
     name: String,
     nodes: Vec<Animated<'a>>,
-    /// Whether it stays when the layer is closed.
+    /// Whether it stays when the layer is closed, because it is tagged. The layer's
+    /// own row stands for the first tagged node already.
     stays: bool,
+    animated: bool,
 }
 
-/// The nodes in the drawings on a layer that have a row: the animated ones, if
-/// `keys`, and the tagged ones. The layer's own row stands for the first tagged
-/// node already. Every drawing has nodes of its own, and the same part of each
-/// shares a row.
-fn in_layer<'a>(look: Look<'a>, layer: &'a Id, keys: bool) -> Vec<Inner<'a>> {
+/// The nodes in the groups on a layer, such as drawings. Every drawing has nodes of
+/// its own, and the same part of each shares a row. The composites that hold the
+/// groups together have none, unless something about them is special.
+fn in_layer<'a>(look: Look<'a>, layer: &'a Id) -> Vec<Inner<'a>> {
     let scene = look.scene;
     let mut blocks: Vec<&Block> = scene.layers.get(layer).into_iter().flat_map(|l| &l.blocks).filter_map(|b| scene.blocks.get(b)).map(|b| &**b).collect();
     blocks.sort_by_key(|b| b.start);
@@ -64,16 +65,18 @@ fn in_layer<'a>(look: Look<'a>, layer: &'a Id, keys: bool) -> Vec<Inner<'a>> {
             // The second node of a type in one drawing gets a second row.
             let key = (node.part(), seen.iter().filter(|k| **k == node.part()).count());
             seen.push(node.part());
-            let stays = node.tag.is_some() && main != Some(id);
-            if !stays && (node.keys.is_empty() || !keys) {
+            let (stays, animated) = (node.tag.is_some() && main != Some(id), !node.keys.is_empty());
+            let role = look.registry.get(&node.kind, node.kind_version).map(|t| t.role());
+            if role == Some(Role::Composite) && !stays && !animated {
                 continue;
             }
             match out.iter_mut().find(|r| r.0 == key) {
                 Some((_, row)) => {
                     row.nodes.push((Some(block), id));
                     row.stays |= stays;
+                    row.animated |= animated;
                 }
-                None => out.push((key, Inner { name: label(look.registry, node), nodes: vec![(Some(block), id)], stays })),
+                None => out.push((key, Inner { name: label(look.registry, node), nodes: vec![(Some(block), id)], stays, animated })),
             }
         }
     }
@@ -94,8 +97,8 @@ fn in_graph<'a>(scene: &'a Scene, group: &Id, open: bool, keys: bool, left: usiz
 }
 
 impl Timeline {
-    /// All rows that show, with the ones for keyframes. Those come under their
-    /// layer, and for the graph, after the rows of the group.
+    /// All rows that show, with the ones for nodes. Those come under their layer,
+    /// and for the graph, after the rows of the group.
     pub(super) fn rows<'a>(&self, look: Look<'a>) -> Vec<Row<'a>> {
         let (scene, keys) = (look.scene, self.shows.keys);
         let mut out: Vec<Row> = vec![];
@@ -113,13 +116,13 @@ impl Timeline {
             }
             let (id, depth) = (row.id, row.depth + 1);
             within.extend(row.group.map(|open| (id, depth, open)));
-            let inner = in_layer(look, id, keys);
-            let shut = self.closed.contains(id);
-            if inner.iter().any(|r| !r.stays) {
-                row.opens = Some(!shut);
+            let inner = in_layer(look, id);
+            let open = self.opened.contains(id) || !self.closed.contains(id) && keys && inner.iter().any(|r| r.animated);
+            if !inner.is_empty() {
+                row.opens = Some(open);
             }
             out.push(row);
-            out.extend(inner.into_iter().filter(|r| r.stays || !shut).map(|r| Row { nodes: r.nodes, ..Row::new(id, r.name, depth) }));
+            out.extend(inner.into_iter().filter(|r| r.stays || open).map(|r| Row { nodes: r.nodes, ..Row::new(id, r.name, depth) }));
         }
         while let Some(group) = within.pop() {
             leave(&mut out, group);
@@ -175,7 +178,11 @@ impl Timeline {
         }
         let left = rect.left() + 8.0 + row.depth as f32 * 14.0;
         let color = if chosen { Color32::WHITE } else { theme::WEAK };
-        paint_key(painter, pos2(left + 21.0, rect.center().y), 3.5, Ease::Sharp, Color32::TRANSPARENT, Stroke::new(1.2, color));
+        let at = pos2(left + 21.0, rect.center().y);
+        match node_icon(look, node) {
+            Some(icon) => paint_icon(painter, at, 0.5, &icon, color),
+            None => paint_key(painter, at, 3.5, Ease::Sharp, Color32::TRANSPARENT, Stroke::new(1.2, color)),
+        }
         let tag = look.scene.tag(node);
         if let Some(tag) = tag {
             paint_tag(painter, rect, tag);

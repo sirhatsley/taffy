@@ -135,6 +135,15 @@ The brush, eraser, sketch, peg, fill and line tools are part of the Brush, Sketc
 
 `inputs()` and `outputs()` list sockets for values, and `output(eval, name)` works one out. In `Eval`, `number`, `point`, `color` and `peg` return what is connected, or the node's own value. `number_on` and `peg_on` do so on any frame of the scene. Values are only worked out when something asks, and are kept until the scene changes, together with any problems on the way. An output must give the type that the node lists for it: anything else counts as nothing, and is reported. `pegs.rs`, `path.rs` and `values.rs` have examples. A node in a drawing can also give only values, as Drawing Peg does. Its output has the type `Pegs`, which only a setting for a peg and a composite take. The compiler finds the place of the one that is chosen itself, so such a node has nothing to work out.
 
+### The catalog
+
+The commands that change a scene are in `studio-model`, which doesn't know the node types. They get what they need from `Registry::catalog()`: the inputs and outputs of each type, whether it makes a picture, and whether it belongs in drawings. The program hands it over with `Editor::set_catalog`. So a plugin gets the same wires as a node that comes with the program, and never needs its ID in a list there.
+
+- A wire must fit: `connect_value` refuses an input or an output that a node doesn't have, and types that don't go together.
+- A node whose type isn't installed keeps its wires, but gets no new ones.
+- Bad wires in a file are kept as well, and reported when a frame is compiled.
+- Without a catalog, as in a program that only reads scenes, nothing is checked.
+
 ### Color pickers
 
 A picker (`ColorPicker` in `color.rs`) turns its saved values into a color, and describes its panel as a list of widgets: pictures to click on, sliders, choices, swatches, and the project's named colors. It never draws anything itself, so it doesn't depend on the interface toolkit. `pickers.rs` has three.

@@ -8,7 +8,7 @@ use studio_model::{Art, Cel, Color, Fill, Id, Stroke};
 /// Fills the area around a point. Filling the same area again changes its color.
 pub fn fill(art: &mut Art, point: [f32; 2], gap: f32, color: Color) -> Result<(), &'static str> {
     if art.lines.is_empty() {
-        return Err("There is nothing to fill yet. Draw an outline first");
+        return Err("There is nothing to fill yet. Draw an outline first, with a Brush or the Line tool");
     }
     let contours = region::find(&art.lines, point, gap)
         .ok_or("This area isn't closed. Try a larger gap size, or close it with the Line tool")?;

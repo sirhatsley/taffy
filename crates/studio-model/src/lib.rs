@@ -6,6 +6,7 @@
 //! * [`commands`] builds the transactions behind common animator actions.
 //! * [`store`] reads and writes project folders.
 
+mod catalog;
 pub mod commands;
 mod edit;
 pub mod expression;
@@ -22,6 +23,7 @@ pub mod store;
 mod tag;
 mod validate;
 
+pub use catalog::{Catalog, NodeInfo, ValueType};
 pub use edit::{Edit, Editor, Rejected, Transaction};
 pub use id::Id;
 pub use expression::Expression;

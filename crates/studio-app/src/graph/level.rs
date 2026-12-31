@@ -88,6 +88,8 @@ pub struct Item<'a> {
     pub outputs: Vec<Port>,
     /// What is tagged stays on the timeline while this group is closed there.
     pub tag: Option<Tag>,
+    /// Whether its type isn't installed.
+    pub missing: bool,
     /// The group that opens when looking inside.
     pub inside: Option<&'a Id>,
     pub at: [f32; 2],
@@ -198,6 +200,7 @@ impl<'a> Level<'a> {
             inputs: vec![],
             outputs: vec![],
             tag: None,
+            missing: false,
             inside: None,
             at: [0.0; 2],
             home: [0.0; 2],
@@ -236,7 +239,7 @@ impl<'a> Level<'a> {
                     _ if source => Kind::Source,
                     _ => Kind::Effect,
                 };
-                Item { note: note.into(), settings, takes_input: !source && look != Kind::Value, makes_image: look != Kind::Value, ..blank(id, look, &label(registry, node)) }
+                Item { note: note.into(), missing: kind.is_none(), settings, takes_input: !source && look != Kind::Value, makes_image: look != Kind::Value, ..blank(id, look, &label(registry, node)) }
             } else {
                 continue;
             };
@@ -245,7 +248,7 @@ impl<'a> Level<'a> {
             let outputs = gives.map(|_| Port { name: cmd::PEGS, label: "Pegs", kind: ValueType::Pegs, down: 0.0 }).into_iter().collect();
             level.items.push(Item { layer, active, outputs, tag: scene.tag(id), ..item });
         }
-        let gathers = record.nodes.iter().any(|n| scene.nodes.get(n).is_some_and(|n| n.kind == cmd::DRAWING_PEG));
+        let gathers = record.nodes.iter().any(|n| scene.nodes.get(n).is_some_and(|n| scene.has_drawing_pegs(&n.kind)));
         for item in &mut level.items {
             let Some(kind) = item.settings.as_ref().and_then(|s| type_of(s.node)) else { continue };
             let port = |s: &studio_compiler::Socket| Port { name: s.name, label: s.label, kind: s.kind, down: 0.0 };

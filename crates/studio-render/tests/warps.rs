@@ -197,7 +197,7 @@ fn draw_on_takes_the_strokes_over_from_the_stroke_node() {
     };
     assert_eq!(row(&t, &mut r, 0), [1.0; 4]);
     let group = t.e.scene().blocks[&t.e.scene().layers[&layer].blocks[0]].places.clone();
-    let node = t.add(|s| cmd::add_part(s, &group, Node::new("core.drawOn"), true));
+    let node = t.add(|s| cmd::add_part(s, &group, Node::new("core.drawOn")));
     assert_eq!(row(&t, &mut r, 0), [1.0; 4]);
     for (frame, end) in [(0, 0.0), (20, 100.0)] {
         t.act(|s| cmd::add_keys(s, &node, &[("end", end)], frame));

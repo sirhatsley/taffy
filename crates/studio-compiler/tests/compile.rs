@@ -652,7 +652,7 @@ fn wrong_values_for_a_stroke_being_drawn_are_reported() {
     let (mut e, mut c) = (editor(), Compiler::new(registry));
     let layer = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "a", 0));
     let group = on(&e, &layer);
-    run(&mut e, |s| cmd::add_part(s, &group, Node::new("acme.careless"), true));
+    run(&mut e, |s| cmd::add_part(s, &group, Node::new("acme.careless")));
     let cel = e.scene().cel_at(&layer, 0).unwrap().clone();
     let wrong = |f: &Frame| f.problems.iter().filter(|p| p.message.contains("wrong values")).count();
     let before = compile(&mut c, &e, 0);
@@ -777,7 +777,7 @@ fn chains_that_are_no_longer_used_leave_the_shader() {
 
 fn with_sketch(e: &mut Editor, red: f32, sketch: f32) -> Id {
     let layer = drawing(e, &Id::root(), red);
-    act(e, |s| cmd::add_part_to_layer(s, &layer, &Node::new("core.sketch"), true));
+    act(e, |s| cmd::add_part_to_layer(s, &layer, &Node::new("core.sketch")));
     let cel = e.scene().cel_at(&layer, 0).unwrap().clone();
     act(e, |s| cmd::edit_art(s, &cel, "", |a| a.sketches.push(Stroke { pencil: Some(8.0), ..stroke(sketch) })));
     layer
@@ -892,7 +892,7 @@ fn every_brush_shows_its_own_strokes_wherever_it_is() {
     let layer = drawing(&mut e, &Id::root(), 1.0);
     let (cel, group) = (e.scene().cel_at(&layer, 0).unwrap().clone(), e.scene().placed_on(&layer)[0].clone());
     let one = shapes(&mut c, &e);
-    let (t, brush) = cmd::add_part(e.scene(), &group, Node::new("core.stroke"), true).unwrap();
+    let (t, brush) = cmd::add_part(e.scene(), &group, Node::new("core.stroke")).unwrap();
     e.apply(t).unwrap();
     assert_eq!(shapes(&mut c, &e), one, "the new one has nothing yet");
     draw_in(&mut e, &cel, &brush, 5.0);

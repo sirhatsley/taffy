@@ -1,0 +1,117 @@
+//! What the types of nodes say about themselves, as far as changing a scene needs
+//! it. The registry of the node types fills this in, so that commands treat a plugin
+//! like a node that comes with the program.
+
+use crate::commands::{DRAWING_PEG, PEGS, STROKE};
+use crate::{IMAGE, Node, Scene, TIMING};
+use std::collections::BTreeMap;
+
+/// What a wire carries. Apart from images, everything is worked out on the CPU
+/// once per frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ValueType {
+    Image,
+    Number,
+    Point,
+    /// Linear RGBA, not multiplied by alpha.
+    Color,
+    /// A place that other things can follow, with its angle and size.
+    Peg,
+    /// All pegs of a layer's drawings. An input for a peg can take it, and then
+    /// the user chooses one of them.
+    Pegs,
+    /// The strokes of a drawing, as curves.
+    Shapes,
+    /// Which drawing to show on each frame. A node gives this by saving a list
+    /// called `timing`, which [`Node::timing`] describes, so that everything else in
+    /// the program can follow it too.
+    Timing,
+}
+
+impl ValueType {
+    /// Whether an input of this type can take a value of another type.
+    pub fn accepts(self, from: ValueType) -> bool {
+        use ValueType::{Peg, Pegs, Point};
+        self == from || matches!((self, from), (Point, Peg) | (Peg, Point | Pegs))
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            ValueType::Image => "picture",
+            ValueType::Number => "number",
+            ValueType::Point => "point",
+            ValueType::Color => "color",
+            ValueType::Peg => "peg",
+            ValueType::Pegs => "list of pegs",
+            ValueType::Shapes => "list of strokes",
+            ValueType::Timing => "timing",
+        }
+    }
+}
+
+/// What one type of node says.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NodeInfo {
+    /// Everything that a value can be connected to, which includes settings.
+    pub inputs: Vec<(String, ValueType)>,
+    /// Everything besides the picture.
+    pub outputs: Vec<(String, ValueType)>,
+    pub makes_picture: bool,
+    /// Whether it has drawings, or shows those of another node.
+    pub in_drawing: bool,
+}
+
+impl NodeInfo {
+    pub fn input(&self, name: &str) -> Option<ValueType> {
+        self.inputs.iter().find(|i| i.0 == name).map(|i| i.1)
+    }
+    pub fn output(&self, name: &str) -> Option<ValueType> {
+        if name == IMAGE {
+            return self.makes_picture.then_some(ValueType::Image);
+        }
+        self.outputs.iter().find(|o| o.0 == name).map(|o| o.1)
+    }
+}
+
+/// The types of nodes that are installed, by ID and version. It is empty in a program
+/// that only reads scenes, and then nothing is checked against it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Catalog(BTreeMap<String, BTreeMap<u32, NodeInfo>>);
+
+impl Catalog {
+    pub fn add(&mut self, kind: &str, version: u32, info: NodeInfo) {
+        self.0.entry(kind.into()).or_default().insert(version, info);
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub fn of(&self, node: &Node) -> Option<&NodeInfo> {
+        self.0.get(&node.kind)?.get(&node.kind_version)
+    }
+    /// The newest version of a type.
+    pub fn newest(&self, kind: &str) -> Option<&NodeInfo> {
+        self.0.get(kind)?.last_key_value().map(|(_, info)| info)
+    }
+}
+
+/// These go by the catalog. For a type that isn't in it, only the nodes that the
+/// format of a drawing depends on are known.
+impl Scene {
+    /// Whether a type of node has drawings and hands their timing on, as a Brush does.
+    pub fn gives_timing(&self, kind: &str) -> bool {
+        self.catalog.newest(kind).map_or(kind == STROKE, |i| i.in_drawing && i.output(TIMING) == Some(ValueType::Timing))
+    }
+    /// Whether a type of node has the pegs of drawings.
+    pub fn has_drawing_pegs(&self, kind: &str) -> bool {
+        self.catalog.newest(kind).map_or(kind == DRAWING_PEG, |i| i.in_drawing && i.output(PEGS) == Some(ValueType::Pegs))
+    }
+    /// Whether a type of node makes a picture. If it isn't known, the nodes that are
+    /// there already tell.
+    pub fn makes_picture(&self, kind: &str) -> bool {
+        if let Some(info) = self.catalog.newest(kind) {
+            return info.makes_picture;
+        }
+        let mut like = self.nodes.iter().filter(|(_, n)| n.kind == kind && n.drawing.is_some()).peekable();
+        let known = like.peek().is_some();
+        kind != DRAWING_PEG && (!known || like.any(|(id, _)| self.wires.values().any(|w| w.is_picture() && w.from == *id)))
+    }
+}

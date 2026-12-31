@@ -4,7 +4,7 @@ use super::{BITMAP, Builder, Refused, Result, get, parent};
 use crate::edit::{Edit, Transaction};
 use crate::record::*;
 use crate::scene::{Scene, SceneInfo};
-use crate::Id;
+use crate::{Id, ValueType};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -24,26 +24,24 @@ pub const SKETCH: &str = "core.sketch";
 /// them. Anything else that they go to saves which peg it uses, and of which layer.
 pub const PEGS: &str = "pegs";
 
-/// What a part of a drawing gets from the Brush node. Those that the program
-/// comes with only follow its timing. The others work with its strokes.
-fn needs(kind: &str) -> &'static str {
-    if [STROKE, FILL, SKETCH, DRAWING_PEG, BITMAP].contains(&kind) { TIMING } else { STROKES }
+/// What a part of a drawing gets from the Brush node: its timing if it has an input
+/// for that, or else its strokes. Nothing if it takes neither.
+fn needs(scene: &Scene, kind: &str) -> Option<&'static str> {
+    match scene.catalog.newest(kind) {
+        Some(info) => [(TIMING, ValueType::Timing), (STROKES, ValueType::Shapes)].into_iter().find(|(name, of)| info.input(name) == Some(*of)).map(|n| n.0),
+        None => Some(if FOLLOWERS.contains(&kind) { TIMING } else { STROKES }),
+    }
 }
+
+/// The types that got the timing of a drawing when that became an output of the
+/// Brush node. This is for old scenes, so nothing new belongs here.
+const FOLLOWERS: [&str; 5] = [STROKE, FILL, SKETCH, DRAWING_PEG, BITMAP];
 
 /// Before the Brush node had an output for its timing, the other parts of a
 /// drawing were connected to its strokes. This says whether a wire is one of
 /// those, given the types of the nodes at its ends.
 pub(crate) fn is_old_timing(wire: &Wire, from: &str, to: &str) -> bool {
-    wire.output == STROKES && wire.socket == STROKES && from == STROKE && needs(to) == TIMING
-}
-
-/// Whether a type of node in drawings makes a picture. The ones that are there
-/// already tell.
-fn makes_picture(scene: &Scene, part: &str) -> bool {
-    let (kind, _) = split_part(part);
-    let mut like = scene.nodes.iter().filter(|(_, n)| n.kind == kind && n.drawing.is_some()).peekable();
-    let known = like.peek().is_some();
-    kind != DRAWING_PEG && (!known || like.any(|(id, _)| scene.wires.values().any(|w| w.is_picture() && w.from == *id)))
+    wire.output == STROKES && wire.socket == STROKES && from == STROKE && FOLLOWERS.contains(&to)
 }
 
 impl Builder {
@@ -69,9 +67,9 @@ impl Builder {
     /// so it shows on the same frames as the strokes. It comes right behind them,
     /// but strokes go to the front, fills behind any lines, and a picture to the
     /// back. Returns the node, or `None` if the drawing already has the same part.
-    /// `shows` is whether it makes a picture.
-    pub(super) fn add_part(&mut self, group: &Id, mut node: Node, shows: bool) -> Result<Option<Id>> {
+    pub(super) fn add_part(&mut self, group: &Id, mut node: Node) -> Result<Option<Id>> {
         let record = get(&self.scene.groups, group)?;
+        let shows = self.scene.makes_picture(&node.kind);
         let parts: Vec<(usize, Id, Arc<Node>)> = record.nodes.iter().enumerate().filter_map(|(i, n)| Some((i, n.clone(), self.scene.nodes.get(n)?.clone()))).collect();
         // A new drawing has no block yet.
         let places = self.scene.placed_with(group).unwrap_or(group).clone();
@@ -79,7 +77,8 @@ impl Builder {
         if all.iter().any(|(_, n)| n.part() == node.part()) {
             return Ok(None);
         }
-        let brush = all.iter().find(|(_, n)| n.kind == STROKE && n.own.is_none()).or(all.iter().find(|(_, n)| n.kind == STROKE)).map(|n| n.0.clone());
+        let times = |n: &Node| self.scene.gives_timing(&n.kind);
+        let brush = all.iter().find(|(_, n)| times(n) && n.own.is_none()).or(all.iter().find(|(_, n)| times(n))).map(|n| n.0.clone());
         let new = all.is_empty();
         let drawing = match all.first() {
             Some((_, n)) => n.drawing.clone(),
@@ -110,14 +109,13 @@ impl Builder {
                 self.add_cel(&block, 0)?;
             }
         }
-        if let Some(stroke) = brush {
-            let what = needs(&self.scene.nodes[&id].kind);
+        if let Some((stroke, what)) = brush.zip(needs(&self.scene, &self.scene.nodes[&id].kind)) {
             self.wire_output(&stroke, what, &id, what, false);
         }
         if let Some(composite) = self.composite(group) {
             if shows {
                 self.wire_once(&id, &composite, IMAGE, true);
-            } else if self.scene.nodes[&id].kind == DRAWING_PEG {
+            } else if self.scene.has_drawing_pegs(&self.scene.nodes[&id].kind) {
                 self.wire_output(&id, PEGS, &composite, PEGS, false);
             }
         }
@@ -127,8 +125,8 @@ impl Builder {
     /// The parts that a layer adds to a new drawing, or leaves out.
     pub(super) fn own_parts(&mut self, group: &Id, layer: &Layer) -> Result<()> {
         for part in &layer.parts {
-            let (shows, (kind, own)) = (makes_picture(&self.scene, part), split_part(part));
-            self.add_part(group, Node { own: own.map(String::from), ..Node::new(kind) }, shows)?;
+            let (kind, own) = split_part(part);
+            self.add_part(group, Node { own: own.map(String::from), ..Node::new(kind) })?;
         }
         let nodes: Vec<Id> = self.scene.nodes_in(group).into_iter().cloned().collect();
         for id in nodes.iter().filter(|_| !layer.without.is_empty()) {
@@ -182,15 +180,14 @@ pub fn new_parts(scene: &Scene, layer: &Id) -> Vec<String> {
 }
 
 /// Adds a node to one drawing, given by its group or one in it. If it has a node of
-/// that type, the new one gets art of its own. `shows` is whether it makes a
-/// picture. Returns the node.
-pub fn add_part(scene: &Scene, group: &Id, mut node: Node, shows: bool) -> Result<(Transaction, Id)> {
+/// that type, the new one gets art of its own. Returns the node.
+pub fn add_part(scene: &Scene, group: &Id, mut node: Node) -> Result<(Transaction, Id)> {
     let mut b = Builder::new(scene);
     let places = scene.placed_with(group).ok_or(Refused::NotADrawing)?;
     if scene.nodes_in(places).into_iter().any(|n| scene.nodes.get(n).is_some_and(|n| n.part() == node.part())) {
         node.own = Some(next_own(scene, &scene.drawing_of(places).into_iter().collect(), &node.kind));
     }
-    let id = b.add_part(group, node, shows)?.ok_or(Refused::NotHere)?;
+    let id = b.add_part(group, node)?.ok_or(Refused::NotHere)?;
     Ok((b.done("Add node"), id))
 }
 
@@ -199,8 +196,8 @@ pub fn add_part(scene: &Scene, group: &Id, mut node: Node, shows: bool) -> Resul
 pub fn add_timing(scene: &Scene, group: &Id, node: Node) -> Result<(Transaction, Id)> {
     let places = scene.placed_with(group).unwrap_or(group);
     let all = if scene.nodes.contains_key(places) { vec![places] } else { scene.nodes_in(places) };
-    let drawn = |kind: Option<&str>| all.iter().copied().find(|n| scene.nodes.get(n).is_some_and(|n| n.drawing.is_some() && kind.is_none_or(|k| n.kind == k)));
-    let to = drawn(Some(STROKE)).or(drawn(None)).ok_or(Refused::NotADrawing)?;
+    let drawn = |times: bool| all.iter().copied().find(|n| scene.nodes.get(n).is_some_and(|n| n.drawing.is_some() && (!times || scene.gives_timing(&n.kind))));
+    let to = drawn(true).or(drawn(false)).ok_or(Refused::NotADrawing)?;
     let group = &if scene.groups.contains_key(group) { group.clone() } else { parent(scene, group).ok_or(Refused::NotHere)? };
     let mut b = Builder::new(scene);
     let id = Id::new("n");
@@ -212,19 +209,20 @@ pub fn add_timing(scene: &Scene, group: &Id, node: Node) -> Result<(Transaction,
 }
 
 /// Adds a layer with a new drawing that has a node: a part of drawings, or one that
-/// decides which cels show. For a part, `shows` is whether it makes a picture. The
-/// drawings to come on the layer have it, too. Returns the layer and the node.
-pub fn add_drawing_with(scene: &Scene, parent: &Id, name: &str, frame: i32, node: Node, shows: Option<bool>) -> Result<(Transaction, [Id; 2])> {
+/// decides which cels show. For a part, the drawings to come on the layer have it, too.
+/// Returns the layer and the node.
+pub fn add_drawing_with(scene: &Scene, parent: &Id, name: &str, frame: i32, node: Node) -> Result<(Transaction, [Id; 2])> {
     let (first, layer) = super::add_drawing_layer(scene, parent, name, frame)?;
     let mut found = None;
     let all = first.then(scene, |s| {
         let group = s.placed_on(&layer).first().map(|g| (*g).clone()).ok_or(Refused::NotADrawing)?;
-        let Some(shows) = shows else {
+        let part = s.catalog.newest(&node.kind).map_or(node.timings().is_empty(), |i| i.in_drawing);
+        if !part {
             let (t, id) = add_timing(s, &group, node)?;
             found = Some(id);
             return Ok(t);
-        };
-        let t = add_part_to_layer(s, &layer, &node, shows)?;
+        }
+        let t = add_part_to_layer(s, &layer, &node)?;
         let after = s.with(&t);
         found = after.groups.get(&group).and_then(|g| g.nodes.iter().find(|n| after.nodes.get(n).is_some_and(|n| n.part() == node.part()))).cloned();
         Ok(t)
@@ -295,11 +293,11 @@ impl Builder {
 }
 
 /// Adds a node to the graph of a group that gets its timing from the Brush nodes on
-/// a layer there. `shows` is whether it makes a picture. Returns the node.
-pub fn add_follower(scene: &Scene, layer: &Id, mut node: Node, shows: bool) -> Result<(Transaction, Id)> {
+/// a layer there. Returns the node.
+pub fn add_follower(scene: &Scene, layer: &Id, mut node: Node) -> Result<(Transaction, Id)> {
     let home = parent(scene, layer).ok_or(Refused::NotHere)?;
     node.own.get_or_insert_with(|| Id::new("a").to_string());
-    let what = needs(&node.kind);
+    let (what, shows) = (needs(scene, &node.kind).ok_or(Refused::NotHere)?, scene.makes_picture(&node.kind));
     let (first, id) = super::add_graph_node(scene, &home, node, None)?;
     let mut b = Builder::new(scene);
     first.edits.into_iter().for_each(|e| b.push(e));
@@ -314,7 +312,7 @@ pub fn add_follower(scene: &Scene, layer: &Id, mut node: Node, shows: bool) -> R
 
 /// Adds a type of node to every drawing on a layer, and to the ones that will be
 /// made there.
-pub fn add_part_to_layer(scene: &Scene, layer: &Id, node: &Node, shows: bool) -> Result<Transaction> {
+pub fn add_part_to_layer(scene: &Scene, layer: &Id, node: &Node) -> Result<Transaction> {
     let mut b = Builder::new(scene);
     let mut record = get(&scene.layers, layer)?;
     let groups: BTreeSet<&Id> = record.blocks.iter().filter_map(|b| Some(&scene.blocks.get(b)?.places)).collect();
@@ -322,7 +320,7 @@ pub fn add_part_to_layer(scene: &Scene, layer: &Id, node: &Node, shows: bool) ->
         return Err(Refused::NotADrawing);
     }
     for group in groups.into_iter().filter(|g| scene.groups.contains_key(g)) {
-        b.add_part(group, node.clone(), shows)?;
+        b.add_part(group, node.clone())?;
     }
     if !new_parts(scene, layer).contains(&node.part()) {
         record.without.retain(|k| *k != node.part());

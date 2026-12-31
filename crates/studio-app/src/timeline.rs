@@ -1271,7 +1271,6 @@ impl Timeline {
                     if let Some(layer) = layer.filter(|l| part && (drawn.is_some() || !own && free.is_some() && lacks(l))) {
                         return actions.push(Action::Part { layer: layer.clone(), kind: node.kind, add: true });
                     }
-                    let shows = part.then(|| kind.role() != Role::Value);
                     // A Brush that is on a layer by itself.
                     let alone = layer.filter(|l| scene.placed_on(l).iter().any(|p| scene.nodes.get(*p).is_some_and(|n| crate::graph::times_others(look.registry, n))));
                     let timed = alone.and_then(|l| crate::graph::shown(scene, l, frame)).or(drawn).filter(|p| times && scene.timed_by(p).is_none());
@@ -1287,11 +1286,11 @@ impl Timeline {
                     let made = match (timed, free) {
                         (Some(place), _) => cmd::add_timing(scene, place, node).map(|(t, node)| (t, layer.filter(|_| alone.is_none()).cloned(), node)),
                         _ if alone.is_some() && part && !crate::graph::times_others(look.registry, &node) => {
-                            cmd::add_follower(scene, alone.expect("there is one"), node, shows == Some(true)).map(|(t, node)| (t, None, node))
+                            cmd::add_follower(scene, alone.expect("there is one"), node).map(|(t, node)| (t, None, node))
                         }
                         _ if own => by_itself(),
                         (None, Some(layer)) if alone.is_none() => drawing_here(scene, layer, frame, &node, times),
-                        _ => cmd::add_drawing_with(scene, &parent, &layer_name(scene), frame, node, shows)
+                        _ => cmd::add_drawing_with(scene, &parent, &layer_name(scene), frame, node)
                             .and_then(|(t, [id, node])| Ok((placed(scene, (t, id.clone()), place)?.0, Some(id), node))),
                     };
                     match made {
@@ -1911,6 +1910,7 @@ mod tests {
         /// on frames 4 to 9.
         fn new() -> Test {
             let mut editor = Editor::new(Scene::new("Shot", 48));
+            editor.set_catalog(Registry::builtin().catalog().into());
             for name in ["c", "b", "a"] {
                 let (t, layer) = cmd::add_drawing_layer(editor.scene(), &Id::root(), name, 4).unwrap();
                 editor.apply(t).unwrap();
@@ -1946,8 +1946,7 @@ mod tests {
                     Action::Select(id) => (self.selected, self.inside) = (Some(id), None),
                     Action::Inside { layer, node } => (self.selected, self.inside) = (layer, Some(node)),
                     Action::Part { layer, kind, add: true } => {
-                        let shows = self.registry.get(&kind, 1).unwrap().role() != Role::Value;
-                        self.editor.apply(cmd::add_part_to_layer(self.editor.scene(), &layer, &Node::new(&kind), shows).unwrap()).unwrap();
+                        self.editor.apply(cmd::add_part_to_layer(self.editor.scene(), &layer, &Node::new(&kind)).unwrap()).unwrap();
                     }
                     Action::Part { .. } | Action::Import { .. } | Action::Refer(_) | Action::NewLayer { .. } => {}
                 }
@@ -2231,7 +2230,7 @@ mod tests {
         let a = layer(&t, "a");
         let block = t.editor.scene().layers[&a].blocks[0].clone();
         let group = t.editor.scene().blocks[&block].places.clone();
-        let (change, drawn) = cmd::add_part(t.editor.scene(), &group, Node::new("core.drawOn"), true).unwrap();
+        let (change, drawn) = cmd::add_part(t.editor.scene(), &group, Node::new("core.drawOn")).unwrap();
         t.editor.apply(change).unwrap();
         let (change, blur) = cmd::add_graph_node(t.editor.scene(), &root, Node::new("core.blur"), [0.0; 2]).unwrap();
         t.editor.apply(change).unwrap();
@@ -2271,7 +2270,7 @@ mod tests {
         let (change, second) = cmd::add_drawing(t.editor.scene(), &a, 20).unwrap();
         t.editor.apply(change).unwrap();
         let group = t.editor.scene().blocks[&second].places.clone();
-        let (change, other) = cmd::add_part(t.editor.scene(), &group, Node::new("core.drawOn"), true).unwrap();
+        let (change, other) = cmd::add_part(t.editor.scene(), &group, Node::new("core.drawOn")).unwrap();
         t.editor.apply(change).unwrap();
         key(&mut t, &other, "end", 0);
         assert_eq!(names(&t), "a, >Brush, >Draw On, >Sketch, >Fill, >Drawing Peg, b, c, Fast blur");
@@ -2307,7 +2306,7 @@ mod tests {
         let mut nodes = vec![];
         for (_, block) in &blocks {
             let group = t.editor.scene().blocks[block].places.clone();
-            let (change, node) = cmd::add_part(t.editor.scene(), &group, Node::new("core.drawOn"), true).unwrap();
+            let (change, node) = cmd::add_part(t.editor.scene(), &group, Node::new("core.drawOn")).unwrap();
             t.editor.apply(change).unwrap();
             nodes.push(node);
         }

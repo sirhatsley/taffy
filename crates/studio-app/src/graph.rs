@@ -1886,8 +1886,7 @@ impl Graph {
             let (t, id) = match &new {
                 // In a drawing, it draws on the same cels as the others.
                 New::Node(node) if !level.has_rows && drawn(node) => {
-                    let shows = kind(node).is_some_and(|t| t.role() != Role::Value);
-                    placed(cmd::add_part(s, level.group, node.clone(), shows)?)?
+                    placed(cmd::add_part(s, level.group, node.clone())?)?
                 }
                 // What can have drawings gets a layer. At the end of a wire, it follows
                 // what is there instead.
@@ -2086,6 +2085,9 @@ fn middle(level: &Level, ids: &[Id]) -> [f32; 2] {
 /// Whether one item can feed another, or why not.
 fn check(level: &Level, from: usize, to: usize) -> Result<(), String> {
     let (a, b) = (&level.items[from], &level.items[to]);
+    if let Some(missing) = [a, b].into_iter().find(|i| i.missing) {
+        return Err(cmd::Refused::NotInstalled(missing.title.clone()).to_string());
+    }
     if a.kind == Kind::Output {
         return Err("Nothing comes out of the output here".into());
     }
@@ -2134,6 +2136,7 @@ mod tests {
         /// Layers called a, b and c, from front to back.
         fn new() -> Test {
             let mut editor = Editor::new(Scene::new("Shot", 48));
+            editor.set_catalog(Registry::builtin().catalog().into());
             for name in ["c", "b", "a"] {
                 let t = cmd::add_drawing_layer(editor.scene(), &Id::root(), name, 0).unwrap().0;
                 editor.apply(t).unwrap();

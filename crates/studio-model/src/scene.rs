@@ -22,6 +22,8 @@ pub struct Scene {
     /// The project's node group presets. New drawings are made from them. They
     /// aren't part of the scene, and aren't saved with it.
     pub presets: Arc<crate::Presets>,
+    /// The types of nodes that are installed. The same goes for these.
+    pub catalog: Arc<crate::Catalog>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -120,6 +122,7 @@ impl Scene {
             drawings: Table::default(),
             cels: Table::default(),
             presets: Arc::default(),
+            catalog: Arc::default(),
         }
     }
 
@@ -264,7 +267,7 @@ impl Scene {
         }
         let all = self.nodes_in(places);
         let find = |fits: &dyn Fn(&Node) -> bool| all.iter().copied().find(|id| self.nodes.get(id).is_some_and(|n| fits(n)));
-        find(&|n| n.tagged && n.own.is_none()).or_else(|| find(&|n| n.tagged)).or_else(|| find(&|n| n.kind == crate::commands::STROKE)).or_else(|| find(&|n| n.draws()))
+        find(&|n| n.tagged && n.own.is_none()).or_else(|| find(&|n| n.tagged)).or_else(|| find(&|n| self.gives_timing(&n.kind))).or_else(|| find(&|n| n.draws()))
     }
 
     /// Whether something is tagged. A layer is if anything on it is.

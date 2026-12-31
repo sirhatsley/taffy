@@ -4,7 +4,7 @@
 use crate::edit::{Edit, Transaction};
 use crate::record::*;
 use crate::scene::Scene;
-use crate::Id;
+use crate::{Id, ValueType};
 use std::fmt;
 
 mod cels;
@@ -56,6 +56,10 @@ pub enum Refused {
     NotDrawn(String),
     /// Another node picks the drawings, so they can't be placed by hand.
     Timed,
+    /// The type of a node isn't installed, so nobody knows what fits.
+    NotInstalled(String),
+    /// An output that doesn't fit an input.
+    WrongType { gives: ValueType, takes: ValueType },
     /// Something was drawn with a node that should follow another one.
     OwnDrawings,
     /// An animated setting, on a frame where its node isn't active.
@@ -72,6 +76,8 @@ impl fmt::Display for Refused {
             Refused::MissingArt => write!(f, "This drawing's file is missing or unreadable"),
             Refused::NotDrawn(name) => write!(f, "The drawing \"{name}\" doesn't exist yet. Press N to make it"),
             Refused::Timed => write!(f, "Something in the graph picks the drawings here. Disconnect its Timing to place them by hand"),
+            Refused::NotInstalled(kind) => write!(f, "\"{kind}\" isn't installed, so nothing new can be connected to it"),
+            Refused::WrongType { gives, takes } => write!(f, "This is for a {}, and that is a {}", takes.label(), gives.label()),
             Refused::OwnDrawings => write!(f, "This node has drawings of its own, so it can't follow another one. Add a new node for that"),
             Refused::CelExists => write!(f, "This frame already starts a new drawing"),
             Refused::NotFound(id) => write!(f, "{id} does not exist"),
@@ -460,6 +466,27 @@ pub fn remove_block(scene: &Scene, block_id: &Id) -> Result<Transaction> {
     remove_blocks(scene, std::slice::from_ref(block_id))
 }
 
+/// Whether an output fits an input, according to the types of the nodes. A type that
+/// isn't installed keeps the wires it has, but gets no new ones.
+pub fn check_wire(scene: &Scene, from: &Id, output: &str, to: &Id, socket: &str) -> Result<()> {
+    if scene.catalog.is_empty() {
+        return Ok(());
+    }
+    let info = |node: &Node| scene.catalog.of(node).ok_or_else(|| Refused::NotInstalled(node.kind.clone()));
+    let gives = match scene.nodes.get(from) {
+        Some(node) => info(node)?.output(output),
+        // What a group shows, and the pegs of a drawing.
+        None => [(IMAGE, ValueType::Image), (PEGS, ValueType::Pegs)].into_iter().find(|o| o.0 == output).map(|o| o.1),
+    };
+    let takes = match scene.nodes.get(to) {
+        Some(node) if socket == IMAGE => info(node).map(|_| Some(ValueType::Image))?,
+        Some(node) => info(node)?.input(socket),
+        None => (socket == IMAGE).then_some(ValueType::Image),
+    };
+    let (gives, takes) = gives.zip(takes).ok_or(Refused::NotHere)?;
+    if takes.accepts(gives) { Ok(()) } else { Err(Refused::WrongType { gives, takes }) }
+}
+
 /// Hands a value from one thing to an input or a setting of another. The picture
 /// that `from` makes goes where it went before. With pegs, `from` can be a drawing
 /// as well, and `to` uses the first of them until another one is chosen.
@@ -468,6 +495,14 @@ pub fn connect_value(scene: &Scene, from: &Id, output: &str, to: &Id, socket: &s
     if sources.iter().any(|from| targets.iter().any(|to| feeds(scene, to, from))) {
         return Err(Refused::Loop);
     }
+    // Not everything on a layer has to have the input.
+    let fits: Vec<(Id, Id, Result<()>)> = sources.iter().flat_map(|f| targets.iter().map(move |t| (f.clone(), t.clone(), check_wire(scene, f, output, t, socket)))).collect();
+    if let Some(e) = fits.iter().find_map(|w| w.2.clone().err()).filter(|_| fits.iter().all(|w| w.2.is_err())) {
+        return Err(e);
+    }
+    let fits: Vec<(Id, Id)> = fits.into_iter().filter(|w| w.2.is_ok()).map(|w| (w.0, w.1)).collect();
+    let keep = |all: Vec<Id>, one: fn(&(Id, Id)) -> &Id| -> Vec<Id> { all.into_iter().filter(|id| fits.iter().any(|w| one(w) == id)).collect() };
+    let (sources, targets) = (keep(sources, |w| &w.0), keep(targets, |w| &w.1));
     let mut b = Builder::new(scene);
     if output == TIMING && socket == TIMING && sources.iter().any(|from| scene.nodes.get(from).is_some_and(|n| n.draws())) {
         targets.iter().try_for_each(|to| b.follow_instead(to))?;
@@ -489,7 +524,7 @@ pub fn connect_value(scene: &Scene, from: &Id, output: &str, to: &Id, socket: &s
         if socket == MATTE {
             b.unwire(|w| w.is_image() && w.from == *from && w.automatic);
         }
-        targets.iter().for_each(|to| b.wire_output(from, output, to, socket, false));
+        targets.iter().filter(|to| fits.iter().any(|w| w.0 == *from && w.1 == **to)).for_each(|to| b.wire_output(from, output, to, socket, false));
     }
     before.iter().filter(|w| w.is_picture()).for_each(|w| b.restore_automatic(&w.from));
     Ok(b.done("Connect"))

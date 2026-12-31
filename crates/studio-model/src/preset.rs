@@ -3,7 +3,7 @@
 //! A preset is copied when it is used. Changing it later doesn't change the
 //! groups that were made from it.
 
-use crate::Id;
+use crate::{Id, Tag};
 use crate::json::{self, Fields, Object, Result, Value};
 use crate::record::*;
 use crate::scene::Scene;
@@ -66,7 +66,7 @@ impl Preset {
             name: "Drawing".into(),
             folder: String::new(),
             wires,
-            nodes: [(stroke, Node { tagged: true, ..part(STROKE) }), (sketch, part(SKETCH)), (fill, part("core.fill")), (peg, part(DRAWING_PEG)), (mix, composite)].into(),
+            nodes: [(stroke, Node { tag: Some(Tag::default()), ..part(STROKE) }), (sketch, part(SKETCH)), (fill, part("core.fill")), (peg, part(DRAWING_PEG)), (mix, composite)].into(),
             groups: [(root.clone(), group)].into(),
             root,
             layers: BTreeMap::new(),
@@ -85,7 +85,7 @@ impl Preset {
         let id = |name: &str| Id::parse(&format!("p-{name}")).expect("a valid ID");
         let (bitmap, mut out) = (id("bitmap"), Preset::drawing());
         out.name = "Bitmap".into();
-        let part = Node { drawing: Some(id("art")), tagged: true, ..Node::new(crate::commands::BITMAP) };
+        let part = Node { drawing: Some(id("art")), tag: Some(Tag::default()), ..Node::new(crate::commands::BITMAP) };
         out.nodes.retain(|_, node| node.drawing.is_none());
         out.wires.get_mut(&id("w1")).expect("it goes to the composite").from = bitmap.clone();
         out.nodes.insert(bitmap.clone(), part);

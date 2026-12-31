@@ -414,25 +414,26 @@ fn a_tag_decides_which_node_stands_for_a_drawing() {
     let find = |e: &Editor, kind: &str| e.scene().nodes.iter().find(|(_, n)| n.kind == kind).unwrap().0.clone();
     let [brush, fill] = [cmd::STROKE, cmd::FILL].map(|k| find(&e, k));
     // It goes for all drawings on the layer, and the ones that come later.
-    act(&mut e, |s| cmd::set_tagged(s, std::slice::from_ref(&fill), true));
+    act(&mut e, |s| cmd::set_tagged(s, std::slice::from_ref(&fill), Some(Tag::Lime)));
     assert_eq!(mains(&e), [cmd::STROKE; 2], "the first one counts");
-    act(&mut e, |s| cmd::set_tagged(s, std::slice::from_ref(&brush), false));
+    act(&mut e, |s| cmd::set_tagged(s, std::slice::from_ref(&brush), None));
     assert_eq!(mains(&e), [cmd::FILL; 2]);
     run(&mut e, |s| cmd::add_drawing(s, &layer, 9));
     assert_eq!(mains(&e), [cmd::FILL; 3]);
-    act(&mut e, |s| cmd::set_tagged(s, std::slice::from_ref(&fill), false));
+    assert_eq!(e.scene().nodes.values().filter(|n| n.tag == Some(Tag::Lime)).count(), 3, "with the same color");
+    act(&mut e, |s| cmd::set_tagged(s, std::slice::from_ref(&fill), None));
     assert_eq!(mains(&e), [cmd::STROKE; 3], "without any tag");
     // Another Brush doesn't take over from the first one, though it is in front.
-    act(&mut e, |s| cmd::set_tagged(s, std::slice::from_ref(&brush), true));
+    act(&mut e, |s| cmd::set_tagged(s, std::slice::from_ref(&brush), Some(Tag::Lime)));
     let group = e.scene().placed_on(&layer)[0].clone();
     let second = run(&mut e, |s| cmd::add_part(s, &group, Node::new(cmd::STROKE)));
-    act(&mut e, |s| cmd::set_tagged(s, std::slice::from_ref(&second), true));
+    act(&mut e, |s| cmd::set_tagged(s, std::slice::from_ref(&second), Some(Tag::Lime)));
     assert!(e.scene().nodes[e.scene().main_node(&group).unwrap()].own.is_none());
     // The layer itself has one of its own.
     assert!(!e.scene().is_tagged(&layer));
-    act(&mut e, |s| cmd::set_tagged(s, std::slice::from_ref(&layer), true));
+    act(&mut e, |s| cmd::set_tagged(s, std::slice::from_ref(&layer), Some(Tag::Lime)));
     run(&mut e, |s| cmd::add_drawing(s, &layer, 12));
-    assert!(e.scene().placed_on(&layer).iter().all(|p| e.scene().groups[*p].tagged));
+    assert!(e.scene().placed_on(&layer).iter().all(|p| e.scene().tag(p) == Some(Tag::Lime)));
     assert!(e.problems().is_empty());
 }
 

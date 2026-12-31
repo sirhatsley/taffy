@@ -52,7 +52,7 @@ fn add_preset_inside(scene: &Scene, parent: &Id, preset: &Preset, name: &str) ->
         let Some(old) = b.scene.nodes.get(&id).and_then(|n| n.drawing.clone()) else { continue };
         unused.insert(old);
         let own = b.free_own(beside, "preset");
-        b.edit_node(&id, |n| (n.drawing, n.own, n.tagged) = (Some(drawing.clone()), Some(own), false))?;
+        b.edit_node(&id, |n| (n.drawing, n.own, n.tag) = (Some(drawing.clone()), Some(own), None))?;
     }
     unused.into_iter().for_each(|d| b.push(Edit::Drawing(d, None)));
     b.add_row(parent, &group)?;

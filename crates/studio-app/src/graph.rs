@@ -8,6 +8,7 @@ use crate::layout;
 use crate::fields;
 use crate::picker::Picker;
 use crate::search::{Answer, Entry, Search, new_node};
+use crate::tags;
 use crate::theme;
 use crate::timeline::{DRAWING, NODE};
 use eframe::egui::{
@@ -19,7 +20,7 @@ use level::{HEADER, INPUT, Kind, Level, Options, Port, ROW, WIDTH};
 use std::collections::HashSet;
 use studio_compiler::{Input, NodeType, Registry, Role, Setting, Swatches, ValueType};
 use studio_model::json::Value;
-use studio_model::{Id, Node, Preset, Scene, Transaction, When, commands as cmd};
+use studio_model::{Id, Node, Preset, Scene, Tag, Transaction, When, commands as cmd};
 
 const ZOOM: std::ops::RangeInclusive<f32> = 0.15..=2.5;
 /// How long things take to slide to a new place, in seconds.
@@ -68,7 +69,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("X or Delete", "Delete"),
     ("Ctrl+X", "Delete, and connect what was on each side"),
     ("M", "Bypass, or stop bypassing"),
-    ("T", "Tag, to keep it on the timeline while its group is closed there. Or take the tag away"),
+    ("T", "Tag with the color used last, or take the tag away. Tagged things come first in menus, and stay on the timeline while their group is closed"),
     ("Ctrl+G", "Group"),
     ("Ctrl+Alt+G", "Ungroup"),
     ("Tab", "Look inside a group or drawing, or go back out"),
@@ -172,7 +173,9 @@ enum Command {
     Delete,
     DeleteReconnect,
     Bypass,
+    /// Gives what has no tag the last color, or takes all tags away.
     Tag,
+    Color(Option<Tag>),
     Group,
     Ungroup,
     Open,
@@ -231,6 +234,8 @@ pub struct Graph {
     step: Option<Id>,
     /// Something from another panel, for the next time this is drawn.
     wanted: Option<Item>,
+    /// The color for the T key.
+    tag: Tag,
 }
 
 fn on_top(a: [f32; 2], b: Vec2) -> [f32; 2] {
@@ -271,6 +276,7 @@ impl Graph {
             drag: None,
             step: None,
             wanted: None,
+            tag: Default::default(),
         }
     }
 
@@ -565,6 +571,7 @@ impl Graph {
             // They change what was just drawn.
             ui.request_repaint();
         }
+        self.tag = tags::last(ui.ctx());
         for command in commands {
             self.run(command, scene, registry, &level, pointer, &mut actions);
         }
@@ -796,9 +803,11 @@ impl Graph {
                 actions.push(Action::Bypass);
             }
             Command::Tag => {
-                let on = !chosen.iter().all(|id| scene.is_tagged(id));
-                actions.push(Action::Change(cmd::set_tagged(scene, &chosen, on).map_err(|e| e.to_string())));
+                let without: Vec<Id> = chosen.iter().filter(|id| !scene.is_tagged(id)).cloned().collect();
+                let (ids, tag) = if without.is_empty() { (&chosen, None) } else { (&without, Some(self.tag)) };
+                actions.push(Action::Change(cmd::set_tagged(scene, ids, tag).map_err(|e| e.to_string())));
             }
+            Command::Color(tag) => actions.push(Action::Change(cmd::set_tagged(scene, &chosen, tag).map_err(|e| e.to_string()))),
             Command::Rename => {
                 let id = self.active.clone().filter(|id| chosen.contains(id)).unwrap_or(chosen[0].clone());
                 let group = scene.groups.get(&id).map(|g| g.name.clone());
@@ -1497,13 +1506,13 @@ impl Graph {
         if self.renaming.as_ref().is_none_or(|r| r.0 != *item.id) {
             let title = if bypassed { format!("{} (bypassed)", item.title) } else { item.title.clone() };
             let mut job = egui::text::LayoutJob::simple_singleline(title, theme::bold((12.5 * zoom * 2.0).round().max(2.0) / 2.0), dim(BRIGHT));
-            let mark = if item.tagged { 18.0 * zoom } else { 0.0 };
+            let mark = if item.tag.is_some() { 18.0 * zoom } else { 0.0 };
             job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 2.0 * pad - mark).max(1.0));
             let galley = painter.layout_job(job);
             painter.galley(pos2(left, header.center().y - galley.size().y / 2.0), galley, BRIGHT);
         }
-        if item.tagged {
-            theme::paint_tag(painter, pos2(rect.right() - pad - 4.0 * zoom, header.center().y), 0.75 * zoom, dim(CHOSEN));
+        if let Some(tag) = item.tag {
+            tags::paint_dot(painter, pos2(rect.right() - pad - 3.0 * zoom, header.center().y), 4.6 * zoom, dim(tags::color(tag)));
         }
         if !item.collapsed && zoom > 0.45 && (item.takes_input || item.makes_image) {
             let y = self.to_screen(level.start(i)).y;
@@ -1766,7 +1775,7 @@ impl Graph {
         let has = |kind: Kind| level.items.iter().any(|i| i.kind == kind && chosen.contains(i.id));
         let any = !chosen.is_empty();
         let opens = level.items.iter().any(|i| i.inside.is_some() && chosen.contains(i.id));
-        let tagged = level.items.iter().filter(|i| chosen.contains(i.id)).all(|i| i.tagged);
+        let tags: Vec<_> = level.items.iter().filter(|i| chosen.contains(i.id)).map(|i| i.tag).collect();
         let bypassed = any && chosen.iter().all(|id| self.bypassed.contains(id));
         let named = level.items.iter().any(|i| i.kind != Kind::Output && chosen.contains(i.id)) && level.has_rows;
         let mut entry = |ui: &mut Ui, enabled: bool, name: &str, keys: &str, command| {
@@ -1783,8 +1792,9 @@ impl Graph {
         entry(ui, any, "Connect", "F", Command::Connect);
         entry(ui, any, "Duplicate", "Shift+D", Command::Duplicate);
         entry(ui, any, if bypassed { "Stop bypassing" } else { "Bypass" }, "M", Command::Bypass);
-        entry(ui, any, if any && tagged { "Remove tag" } else { "Tag" }, "T", Command::Tag);
         entry(ui, any, "Collapse", "H", Command::Collapse);
+        ui.separator();
+        let color = tags::row(ui, "T", &tags);
         ui.separator();
         entry(ui, any, "Group", "Ctrl+G", Command::Group);
         entry(ui, has(Kind::Group), "Ungroup", "Ctrl+Alt+G", Command::Ungroup);
@@ -1795,6 +1805,10 @@ impl Graph {
         ui.separator();
         entry(ui, true, "Organize", "O", Command::Organize);
         entry(ui, true, "Show everything", "Home", Command::ShowAll);
+        if let Some(tag) = color {
+            commands.push(Command::Color(tag));
+            ui.close();
+        }
     }
 
     /// The list of things to add, with a search box.
@@ -2633,7 +2647,7 @@ mod tests {
         let mut t = Test::new();
         let a = t.at("a", 't');
         t.click(a, NONE);
-        let tagged = |t: &mut Test| t.look(|_, l| l.items.iter().filter(|i| i.tagged).map(|i| i.title.clone()).collect::<Vec<_>>().join(", "));
+        let tagged = |t: &mut Test| t.look(|_, l| l.items.iter().filter(|i| i.tag.is_some()).map(|i| i.title.clone()).collect::<Vec<_>>().join(", "));
         assert_eq!(tagged(&mut t), "");
         t.key(NONE, Key::T);
         assert_eq!(tagged(&mut t), "a-1");
@@ -2645,6 +2659,20 @@ mod tests {
         assert_eq!(tagged(&mut t).matches(',').count(), 4);
         t.key(NONE, Key::T);
         assert_eq!(tagged(&mut t), "");
+        // It gives the color that was picked last, and leaves other tags alone.
+        let colors = |t: &mut Test| t.look(|_, l| l.items.iter().filter_map(|i| i.tag).collect::<Vec<_>>());
+        tags::remember(&t.ctx, Tag::Grape);
+        t.key(NONE, Key::Tab);
+        t.click(a, NONE);
+        t.key(NONE, Key::T);
+        t.key(NONE, Key::T);
+        assert_eq!(colors(&mut t), [Tag::Grape]);
+        tags::remember(&t.ctx, Tag::Lime);
+        t.key(NONE, Key::A);
+        t.key(NONE, Key::T);
+        let mut all = colors(&mut t);
+        all.sort();
+        assert!(all.len() > 1 && all.pop() == Some(Tag::Grape) && all.iter().all(|c| *c == Tag::Lime), "{all:?}");
     }
 
     #[test]

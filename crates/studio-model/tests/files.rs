@@ -38,6 +38,8 @@ fn sample() -> (Scene, Id) {
         let t = cmd::set_ease(e.scene(), &[(node.clone(), frame)], None, ease).unwrap();
         e.apply(t).unwrap();
     }
+    let t = cmd::set_tagged(e.scene(), std::slice::from_ref(&node), Some(Tag::Grape)).unwrap();
+    e.apply(t).unwrap();
     let t = cmd::set_positions(e.scene(), &[(layer.clone(), [3.0, 1e6])], Some((&Id::root(), [-2.0, 0.3]))).unwrap();
     e.apply(t).unwrap();
     (e.scene().clone(), layer)
@@ -58,6 +60,25 @@ fn scene_file(dir: &Path, scene: &Scene) -> PathBuf {
 }
 fn cel_file(dir: &Path, scene: &Scene, cel: &Id) -> PathBuf {
     scene_file(dir, scene).with_file_name("cels").join(format!("{cel}.json"))
+}
+
+#[test]
+fn tags_have_colors_and_older_ones_get_the_first() {
+    let read = |tag: &str| {
+        let text = format!(r#"{{ "name": "a", "rows": [], "nodes": [] {tag} }}"#);
+        Group::read(json::parse(&text).unwrap()).unwrap()
+    };
+    assert_eq!(read("").tag, None);
+    assert_eq!(read(r#", "tagged": true"#).tag, Some(Tag::Strawberry));
+    assert_eq!(read(r#", "tagged": true, "tagColor": "blueberry""#).tag, Some(Tag::Blueberry));
+    assert_eq!(read(r#", "tagged": true, "tagColor": "from a later version""#).tag, Some(Tag::Strawberry));
+    for tag in Tag::ALL.map(Some).into_iter().chain([None]) {
+        let group = Group { tag, ..Group::new("a") };
+        assert_eq!(Group::read(group.write()).unwrap(), group);
+        // Versions without colors still see the tag.
+        let Value::Object(fields) = group.write() else { panic!() };
+        assert_eq!(fields.iter().any(|(k, v)| k == "tagged" && *v == Value::Bool(true)), tag.is_some());
+    }
 }
 
 #[test]
@@ -276,7 +297,7 @@ fn wires_of_a_layer_go_to_everything_on_it() {
     let id = |s: &str| Id::parse(s).unwrap();
     let inputs = |to: &str| new.wires.values().filter(|w| w.to == id(to)).map(|w| w.from.clone()).collect::<std::collections::BTreeSet<_>>();
     assert_eq!((inputs("n-5"), inputs("n-6")), ([id("g-1"), id("g-2")].into(), [id("g-1"), id("g-2")].into()));
-    assert!(new.nodes[&id("n-1")].tagged && !new.nodes[&id("n-5")].tagged, "a drawing starts with its strokes");
+    assert!(new.nodes[&id("n-1")].tag == Some(Tag::Strawberry) && new.nodes[&id("n-5")].tag.is_none(), "a drawing starts with its strokes");
     let copy = new.blocks[&id("b-3")].places.clone();
     assert!(copy != id("g-1") && new.drawing_of(&copy) == Some(&id("d-1")), "it has nodes of its own, and shares the drawings");
     assert_eq!(inputs("n-c"), [id("n-5"), id("n-6"), copy].into());

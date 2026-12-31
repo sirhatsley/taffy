@@ -46,9 +46,9 @@ fn margin<R>(ui: &mut Ui, inside: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 /// A field for a new name. Returns it when the user is done, or an empty one to
-/// leave things as they are.
-fn name_field(ui: &mut Ui, text: &mut String) -> Option<String> {
-    let edit = ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY));
+/// leave things as they are. While it is empty, it shows `hint`.
+pub fn name_field(ui: &mut Ui, text: &mut String, hint: &str) -> Option<String> {
+    let edit = ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(f32::INFINITY));
     if edit.lost_focus() {
         let escaped = ui.input(|i| i.key_pressed(Key::Escape));
         return Some(if escaped { String::new() } else { text.trim().to_string() });
@@ -116,7 +116,7 @@ impl Open {
                 let about = kind.map_or("", |k| k.about()).to_string();
                 let sort = kind.map(|k| k.label().to_string()).or(row.map(|r| r.1.to_string())).unwrap_or_default();
                 if let Some((_, text)) = self.panels.naming.as_mut().filter(|n| n.0 == id) {
-                    if let Some(new) = name_field(ui, text) {
+                    if let Some(new) = name_field(ui, text, "") {
                         self.panels.naming = None;
                         if !new.is_empty() && new != name {
                             let change = cmd::rename(self.editor.scene(), &id, &new);
@@ -386,7 +386,7 @@ impl Open {
         if let Some((_, text)) = self.panels.renaming.as_mut().filter(|r| r.0 == *id) {
             let place = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 20.0), rect.max);
             let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(place).id_salt(("name", id.as_str())));
-            if let Some(new) = name_field(&mut inner, text) {
+            if let Some(new) = name_field(&mut inner, text, "") {
                 self.panels.renaming = None;
                 if !new.is_empty() && new != scene.cels[id].name {
                     let change = cmd::rename_cel(self.editor.scene(), id, &new);

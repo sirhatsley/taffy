@@ -9,6 +9,7 @@ use crate::onion;
 use crate::player::Player;
 use crate::search::{Answer, Entry, Search, new_node};
 use crate::sounds::Sounds;
+use crate::tags;
 use crate::theme;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, Event, FontId, Key, Modifiers, Painter, PointerButton, Pos2, Rect, Sense, Shape, Stroke,
@@ -19,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 use studio_compiler::{Icon, MediaKind, NodeType, Registry, Role};
 use studio_model::commands::{self as cmd, Holds, Place};
-use studio_model::{Block, Ease, Effect, Id, Key as Keyframe, Node, Preset, Scene, Transaction};
+use studio_model::{Block, Ease, Effect, Id, Key as Keyframe, Node, Preset, Scene, Tag, Transaction};
 
 use keys::{Animated, Copied, node_keys};
 pub use marks::{Shows, rate_name};
@@ -464,13 +465,22 @@ fn placeable(look: Look, group: &Id) -> Vec<(Entry, Id)> {
     out
 }
 
-/// A box to tag a layer, a group or a node with.
-fn tag_box(ui: &mut Ui, scene: &Scene, id: &Id, actions: &mut Vec<Action>) {
-    let mut on = scene.is_tagged(id);
-    if ui.checkbox(&mut on, "Tagged").on_hover_text("Stays here while its group is closed. In a drawing, the first tagged node is what gets selected").clicked() {
-        actions.push(Action::Change(cmd::set_tagged(scene, std::slice::from_ref(id), on).map_err(|e| e.to_string())));
+/// The colors to tag a layer, a group or a node with.
+fn tag_row(ui: &mut Ui, scene: &Scene, id: &Id, actions: &mut Vec<Action>) {
+    let picked = ui.scope(|ui| tags::row(ui, "", &[scene.tag(id)]));
+    picked.response.on_hover_text("What is tagged stays here while its group is closed. In a drawing, the first tagged node is what gets selected");
+    if let Some(tag) = picked.inner {
+        actions.push(Action::Change(cmd::set_tagged(scene, std::slice::from_ref(id), tag).map_err(|e| e.to_string())));
         ui.close();
     }
+}
+
+/// How far from the right of a row its tag is, which leaves room for the button
+/// of the onion skin.
+const TAG: f32 = 30.0;
+
+fn paint_tag(painter: &Painter, row: Rect, tag: Tag) {
+    tags::paint_dot(painter, pos2(row.right() - TAG, row.center().y), 4.0, tags::color(tag));
 }
 
 /// What the list of things to add calls a layer with pictures.
@@ -1619,7 +1629,7 @@ impl Timeline {
                 self.mode = Mode::Row { id: row.id.clone() };
             }
             sense.context_menu(|ui| {
-                ui.set_min_width(180.0);
+                ui.set_min_width(210.0);
                 if ui.button("New layer").clicked() {
                     actions.push(Action::NewLayer { above: Some(row.id.clone()) });
                     ui.close();
@@ -1637,7 +1647,8 @@ impl Timeline {
                     }
                 }
                 ui.separator();
-                tag_box(ui, look.scene, row.id, actions);
+                tag_row(ui, look.scene, row.id, actions);
+                ui.separator();
                 let mut onion = cmd::in_onion_skin(look.scene, row.id);
                 if ui.checkbox(&mut onion, "Include in onion skin").clicked() {
                     actions.push(Action::Change(cmd::set_onion_skin(look.scene, row.id, onion).map_err(|e| e.to_string())));
@@ -1660,7 +1671,12 @@ impl Timeline {
             let (icon, tint) = row_icon(look, row.id);
             let faint = if look.bypassed.contains(row.id) { 0.4 } else { 1.0 };
             paint_icon(&painter, pos2(left + 21.0, rect.center().y), 0.6, &icon, if chosen { Color32::WHITE } else { tint.gamma_multiply(faint) });
-            let place = Rect::from_min_max(pos2(left + 33.0, rect.top()), pos2(rect.right() - taken.max(6.0), rect.bottom()));
+            let tag = look.scene.tag(row.id);
+            if let Some(tag) = tag {
+                paint_tag(&painter, rect, tag);
+            }
+            let taken = if tag.is_some() { TAG + 8.0 } else { taken.max(6.0) };
+            let place = Rect::from_min_max(pos2(left + 33.0, rect.top()), pos2(rect.right() - taken, rect.bottom()));
             if self.rename_box(ui, look.scene, row.id, place, area, actions) {
                 continue;
             }
@@ -1675,7 +1691,7 @@ impl Timeline {
         if below.is_positive() {
             let empty = ui.interact(below, ui.scope_id().with("below the rows"), Sense::click());
             empty.context_menu(|ui| {
-                ui.set_min_width(180.0);
+                ui.set_min_width(210.0);
                 if ui.button("New layer").clicked() {
                     actions.push(Action::NewLayer { above: None });
                     ui.close();
@@ -2096,7 +2112,7 @@ mod tests {
             let look = Look { scene: &scene, registry: &t.registry, selected: None, node: None, bypassed: &HashSet::new(), page: [1920, 1080], sounds: &t.sounds, rate: [24, 1], refers: false };
             t.timeline.rows(look).iter().map(|r| format!("{}{}", ">".repeat(r.depth), r.name)).collect::<Vec<_>>().join(", ")
         };
-        let tag = |t: &mut Test, id: &Id, on: bool| t.editor.apply(cmd::set_tagged(t.editor.scene(), std::slice::from_ref(id), on).unwrap()).unwrap();
+        let tag = |t: &mut Test, id: &Id, on: bool| t.editor.apply(cmd::set_tagged(t.editor.scene(), std::slice::from_ref(id), on.then_some(Tag::Mint)).unwrap()).unwrap();
         assert_eq!(shown(&mut t), "outer, >inner, >>a, >>b, >c");
         t.timeline.closed.insert(outer.clone());
         assert_eq!(shown(&mut t), "outer");

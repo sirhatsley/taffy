@@ -60,7 +60,7 @@ fn add_preset_inside(scene: &Scene, parent: &Id, preset: &Preset, name: &str) ->
         let Some(old) = b.scene.nodes.get(&id).and_then(|n| n.drawing.clone()) else { continue };
         unused.insert(old);
         let own = b.free_own(beside, "preset");
-        b.edit_node(&id, |n| (n.drawing, n.own, n.tagged) = (Some(drawing.clone()), Some(own), false))?;
+        b.edit_node(&id, |n| (n.drawing, n.own, n.tag) = (Some(drawing.clone()), Some(own), None))?;
     }
     unused.into_iter().for_each(|d| b.push(Edit::Drawing(d, None)));
     b.add_row(parent, &group)?;
@@ -88,7 +88,7 @@ pub fn read_peg_reference(value: &Value) -> Option<(Id, String)> {
     Some((find("layer")?.as_id().ok()?, find("peg")?.as_str().ok()?.to_string()))
 }
 
-/// The Drawing Peg nodes with the pegs of something that a block places: those in
+/// The Drawing Pegs nodes with the pegs of something that a block places: those in
 /// it, or the ones that get their timing from it.
 fn peg_nodes<'a>(scene: &'a Scene, places: &Id) -> Vec<&'a Id> {
     let is_peg = |id: &&Id| scene.nodes.get(*id).is_some_and(|n| scene.has_drawing_pegs(&n.kind));
@@ -102,7 +102,7 @@ fn peg_nodes<'a>(scene: &'a Scene, places: &Id) -> Vec<&'a Id> {
 /// What hands the pegs of a drawing to a node, given what its block places.
 /// Outside of a drawing, that is the composite that they are connected to, so they
 /// leave it together with the picture. Without a composite, and inside of the
-/// drawing, it is the Drawing Peg node.
+/// drawing, it is the Drawing Pegs node.
 fn pegs_from<'a>(scene: &'a Scene, places: &Id, to: &Id) -> Vec<&'a Id> {
     let pegs = peg_nodes(scene, places);
     if scene.holds(places, to) || composite(scene, places).is_none() {

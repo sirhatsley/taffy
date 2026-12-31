@@ -146,7 +146,7 @@ The commands that change a scene are in `studio-model`, which doesn't know the n
 
 ### Color pickers
 
-A picker (`ColorPicker` in `color.rs`) turns its saved values into a color, and describes its panel as a list of widgets: pictures to click on, sliders, choices and swatches. It never draws anything itself, so it doesn't depend on the interface toolkit. `pickers.rs` has three.
+A picker (`ColorPicker` in `color.rs`) turns its saved values into a color, and describes its panel as a list of widgets: pictures to click on, sliders, choices, swatches, and the project's named colors. It never draws anything itself, so it doesn't depend on the interface toolkit. `pickers.rs` has three.
 
 A value for the shader can also be a **list of numbers** (`GpuType::Numbers`), worked out on the CPU for each frame. It goes into the parameters buffer after the node's own values. This is how a curve or a mesh reaches the shader.
 

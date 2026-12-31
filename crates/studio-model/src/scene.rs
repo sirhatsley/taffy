@@ -1,7 +1,7 @@
 use crate::edit::Transaction;
 use crate::json::{Fields, Object, Value};
 use crate::record::*;
-use crate::Id;
+use crate::{Id, Tag};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -24,6 +24,9 @@ pub struct Scene {
     pub presets: Arc<crate::Presets>,
     /// The types of nodes that are installed. The same goes for these.
     pub catalog: Arc<crate::Catalog>,
+    /// The project's named colors. They aren't part of the scene either, and are
+    /// here so that changing them can be undone.
+    pub colors: Arc<crate::ColorModels>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -123,6 +126,7 @@ impl Scene {
             cels: Table::default(),
             presets: Arc::default(),
             catalog: Arc::default(),
+            colors: Arc::default(),
         }
     }
 
@@ -267,13 +271,16 @@ impl Scene {
         }
         let all = self.nodes_in(places);
         let find = |fits: &dyn Fn(&Node) -> bool| all.iter().copied().find(|id| self.nodes.get(id).is_some_and(|n| fits(n)));
-        find(&|n| n.tagged && n.own.is_none()).or_else(|| find(&|n| n.tagged)).or_else(|| find(&|n| self.gives_timing(&n.kind))).or_else(|| find(&|n| n.draws()))
+        find(&|n| n.tag.is_some() && n.own.is_none()).or_else(|| find(&|n| n.tag.is_some())).or_else(|| find(&|n| self.gives_timing(&n.kind))).or_else(|| find(&|n| n.draws()))
     }
 
-    /// Whether something is tagged. A layer is if anything on it is.
+    /// The tag of a node, a group or a layer. A layer has the one of what is on it.
+    pub fn tag(&self, id: &Id) -> Option<Tag> {
+        let one = |id: &Id| self.nodes.get(id).map(|n| n.tag).or(self.groups.get(id).map(|g| g.tag)).flatten();
+        one(id).or_else(|| self.placed_on(id).into_iter().find_map(one))
+    }
     pub fn is_tagged(&self, id: &Id) -> bool {
-        let one = |id: &Id| self.nodes.get(id).map(|n| n.tagged).or(self.groups.get(id).map(|g| g.tagged)).unwrap_or(false);
-        one(id) || self.placed_on(id).into_iter().any(one)
+        self.tag(id).is_some()
     }
 
     /// The group that something is directly in.

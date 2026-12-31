@@ -174,8 +174,8 @@ fn colors_come_from_the_model_and_are_premultiplied() {
     act(&mut e, |s| cmd::draw_stroke(s, &layer, 0, line, false));
     let frame = compile(&mut c, &e, 0);
     assert_eq!((frame.shapes[1].color, frame.problems.len()), ([1.0, 0.0, 1.0, 1.0], 1));
-    let named = NamedColor { name: "x".into(), space: "linear-srgb".into(), rgba: [8.0, 1.0, 0.0, 0.5], extra: vec![] };
-    let models = [(model, ColorModel { name: "m".into(), colors: [(color, named)].into(), extra: vec![] })].into();
+    let named = NamedColor::new("x", [8.0, 1.0, 0.0, 0.5]);
+    let models = [(model, ColorModel { colors: [(color, named)].into(), ..ColorModel::new("m") })].into();
     let frame = c.compile(e.scene(), &models, 0);
     assert_eq!((frame.shapes[1].color, frame.problems.len()), ([4.0, 0.5, 0.0, 0.5], 0));
 }

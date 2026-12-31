@@ -38,6 +38,8 @@ fn sample() -> (Scene, Id) {
         let t = cmd::set_ease(e.scene(), &[(node.clone(), frame)], None, ease).unwrap();
         e.apply(t).unwrap();
     }
+    let t = cmd::set_tagged(e.scene(), std::slice::from_ref(&node), Some(Tag::Grape)).unwrap();
+    e.apply(t).unwrap();
     let t = cmd::set_positions(e.scene(), &[(layer.clone(), [3.0, 1e6])], Some((&Id::root(), [-2.0, 0.3]))).unwrap();
     e.apply(t).unwrap();
     (e.scene().clone(), layer)
@@ -61,6 +63,25 @@ fn cel_file(dir: &Path, scene: &Scene, cel: &Id) -> PathBuf {
 }
 
 #[test]
+fn tags_have_colors_and_older_ones_get_the_first() {
+    let read = |tag: &str| {
+        let text = format!(r#"{{ "name": "a", "rows": [], "nodes": [] {tag} }}"#);
+        Group::read(json::parse(&text).unwrap()).unwrap()
+    };
+    assert_eq!(read("").tag, None);
+    assert_eq!(read(r#", "tagged": true"#).tag, Some(Tag::Strawberry));
+    assert_eq!(read(r#", "tagged": true, "tagColor": "blueberry""#).tag, Some(Tag::Blueberry));
+    assert_eq!(read(r#", "tagged": true, "tagColor": "from a later version""#).tag, Some(Tag::Strawberry));
+    for tag in Tag::ALL.map(Some).into_iter().chain([None]) {
+        let group = Group { tag, ..Group::new("a") };
+        assert_eq!(Group::read(group.write()).unwrap(), group);
+        // Versions without colors still see the tag.
+        let Value::Object(fields) = group.write() else { panic!() };
+        assert_eq!(fields.iter().any(|(k, v)| k == "tagged" && *v == Value::Bool(true)), tag.is_some());
+    }
+}
+
+#[test]
 fn a_scene_survives_saving_and_loading() {
     let (dir, (scene, _)) = (Folder::new(), sample());
     store::save_scene(&dir.0, &scene, None).unwrap();
@@ -81,12 +102,22 @@ fn a_project_survives_saving_and_loading() {
     let mut p = Project::new("Film");
     p.frame_rate = [24000, 1001];
     p.scenes.push(Id::new("sc"));
-    let skin = NamedColor { name: "Skin".into(), space: "linear-srgb".into(), rgba: [1.5, 0.5, 0.25, 1.0], extra: vec![] };
-    let model = ColorModel { name: "Hero".into(), colors: [(Id::new("k"), skin)].into(), extra: vec![] };
+    let skin = NamedColor::new("Skin", [1.5, 0.5, 0.25, 1.0]);
+    let mut model = ColorModel { place: 2, ..ColorModel::new("Hero") };
+    // Listed in the order that they were added in, whatever their IDs are.
+    for id in ["k-z", "k-a", "k-m"] {
+        model.add(Id::parse(id).unwrap(), skin.clone());
+    }
     p.color_models.insert(Id::new("cm"), model);
     store::save_project(&dir.0, &p).unwrap();
     let loaded = store::load_project(&dir.0).unwrap();
-    assert_eq!((loaded.value, loaded.problems.len()), (p, 0));
+    assert_eq!((&loaded.value, loaded.problems.len()), (&p, 0));
+    let model = loaded.value.color_models.values().next().unwrap();
+    assert_eq!(model.sorted().iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["k-z", "k-a", "k-m"]);
+    for _ in 0..2 {
+        store::remove_color_model(&dir.0, p.color_models.keys().next().unwrap()).unwrap();
+    }
+    assert!(store::load_project(&dir.0).unwrap().value.color_models.is_empty());
 }
 
 #[test]
@@ -266,7 +297,7 @@ fn wires_of_a_layer_go_to_everything_on_it() {
     let id = |s: &str| Id::parse(s).unwrap();
     let inputs = |to: &str| new.wires.values().filter(|w| w.to == id(to)).map(|w| w.from.clone()).collect::<std::collections::BTreeSet<_>>();
     assert_eq!((inputs("n-5"), inputs("n-6")), ([id("g-1"), id("g-2")].into(), [id("g-1"), id("g-2")].into()));
-    assert!(new.nodes[&id("n-1")].tagged && !new.nodes[&id("n-5")].tagged, "a drawing starts with its strokes");
+    assert!(new.nodes[&id("n-1")].tag == Some(Tag::Strawberry) && new.nodes[&id("n-5")].tag.is_none(), "a drawing starts with its strokes");
     let copy = new.blocks[&id("b-3")].places.clone();
     assert!(copy != id("g-1") && new.drawing_of(&copy) == Some(&id("d-1")), "it has nodes of its own, and shares the drawings");
     assert_eq!(inputs("n-c"), [id("n-5"), id("n-6"), copy].into());

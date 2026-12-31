@@ -4,7 +4,7 @@ use super::{Builder, Refused, Result, get, layers_with, parent};
 use crate::edit::{Edit, Transaction};
 use crate::record::*;
 use crate::scene::Scene;
-use crate::Id;
+use crate::{Id, Tag};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -128,10 +128,10 @@ pub fn always_active(scene: &Scene, id: &Id) -> Option<bool> {
     Some(nodes.any(|b| scene.is_always_active(&b.places)))
 }
 
-/// Tags nodes, groups or layers, or takes the tags away. What is tagged stays on
+/// Tags nodes, groups or layers, or takes the tags away with `None`. What is tagged stays on
 /// the timeline while its group is closed there. In a drawing, this goes for the
 /// same node in all drawings on the layer.
-pub fn set_tagged(scene: &Scene, ids: &[Id], on: bool) -> Result<Transaction> {
+pub fn set_tagged(scene: &Scene, ids: &[Id], tag: Option<Tag>) -> Result<Transaction> {
     let mut b = Builder::new(scene);
     let mut all: BTreeSet<Id> = BTreeSet::new();
     for id in ids {
@@ -146,10 +146,10 @@ pub fn set_tagged(scene: &Scene, ids: &[Id], on: bool) -> Result<Transaction> {
     }
     for id in all {
         if scene.nodes.contains_key(&id) {
-            b.edit_node(&id, |n| n.tagged = on)?;
+            b.edit_node(&id, |n| n.tag = tag)?;
         } else {
-            b.edit_group(&id, |g| g.tagged = on)?;
+            b.edit_group(&id, |g| g.tag = tag)?;
         }
     }
-    Ok(b.done(if on { "Tag" } else { "Remove tag" }))
+    Ok(b.done(if tag.is_some() { "Tag" } else { "Remove tag" }))
 }

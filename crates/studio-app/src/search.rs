@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Align2, Key, Pos2, Rect, Ui, pos2, vec2};
 use studio_compiler::NodeType;
-use studio_model::{Node, json::Value};
+use studio_model::{Node, Tag, json::Value};
 
 /// Something in a list.
 #[derive(Clone, Debug, PartialEq)]
@@ -10,11 +10,13 @@ pub struct Entry {
     /// The heading it is under. Entries with the same one come together.
     pub group: String,
     pub name: String,
+    /// Shows as a dot before the name.
+    pub tag: Option<Tag>,
 }
 
 impl Entry {
     pub fn new(group: &str, name: &str) -> Entry {
-        Entry { group: group.into(), name: name.into() }
+        Entry { group: group.into(), name: name.into(), tag: None }
     }
     pub fn of(kind: &dyn NodeType) -> Entry {
         Entry::new(kind.group(), kind.label())
@@ -93,7 +95,13 @@ pub fn list(
                     for i in all {
                         // Enter picks the first one that fits.
                         let on = if typed { Some(*i) == first } else { marked(*i) };
-                        if ui.add(egui::Button::selectable(on, &entries[*i].name).min_size(vec2(ui.available_width(), 0.0))).clicked() {
+                        let dot = entries[*i].tag.map(|tag| egui::Atom::paint(vec2(13.0, 10.0), move |ui, args| crate::tags::paint_dot(ui.painter(), args.rect.center(), 4.6, crate::tags::color(tag))));
+                        let name = &*entries[*i].name;
+                        let button = match dot {
+                            Some(dot) => egui::Button::selectable(on, (dot, name)),
+                            None => egui::Button::selectable(on, name),
+                        };
+                        if ui.add(button.min_size(vec2(ui.available_width(), 0.0))).clicked() {
                             picked = Some(*i);
                         }
                     }

@@ -82,9 +82,9 @@ Inside a scene, everything is a flat table of records. Records refer to each oth
 
 | Record | Holds |
 |---|---|
-| Node | Its name, if someone gave it one, type and version, parameters, keyframes, `own` and `tagged` (see below), and `alwaysActive`. Without that, only nodes that aren't on the timeline are active on every frame |
+| Node | Its name, if someone gave it one, type and version, parameters, keyframes, `own`, `tagged` and `tagColor` (see below), and `alwaysActive`. Without that, only nodes that aren't on the timeline are active on every frame |
 | Wire | From and to, which are nodes or groups and never layers, output and input name, and whether it is automatic. Without an output name it carries the image. Order comes from the timeline rows, unless the composite has its own |
-| Group | Child rows, depth (z), exposed sockets and parameters, looping, and `tagged` |
+| Group | Child rows, depth (z), exposed sockets and parameters, looping, `tagged` and `tagColor` |
 | Layer | Its blocks, depth (z), the preset for its new drawings, if it isn't the usual one, other `parts` that its drawings have, or `node`, if each drawing is a single node of that type without a group, and parts of the preset that they go `without`, `onionSkin: false` if it is left out of the onion skin, and its sounds |
 | Block | Node or node group placed, start, content length, visible length, looping, cel list |
 | Drawing | Its cels. Used by the Brush node, whose type is still called `core.stroke`, and the other parts, such as fills and pegs |
@@ -158,7 +158,7 @@ A group shows whatever is wired to its own ID, normally a composite node inside 
 
 **Art of its own.** The nodes of a drawing share the art in its cels. A node with `own` uses other art instead, which each cel has under that name in `more`: `"own": "stroke2"` goes with `"more": {"stroke2": {"strokes": [...]}}`. So a drawing can have several nodes of a type. A node with `own` but without a `drawing` is only in the graph. It uses the cels of the drawing that it gets its `timing` from. In `parts` and `without`, such a node is written as `core.stroke#stroke2`.
 
-**Tags.** `"tagged": true` on a node or a group keeps it on the timeline while the group around it is closed there. The first tagged node in a drawing stands for it, and is what selecting the drawing selects.
+**Tags.** `"tagged": true` on a node or a group keeps it on the timeline while the group around it is closed there. The first tagged node in a drawing stands for it, and is what selecting the drawing selects. `tagColor` is the color of the tag: `orange`, `lemon`, `lime`, `mint`, `blueberry`, `grape` or `vanilla`. Without it, or with one that a version doesn't know, the tag is strawberry. Versions from before the colors keep the field and show a plain tag.
 
 **Timing.** A wire to the input `timing` of a node with a drawing hands the choice of cels to another node. That one saves `timing` in its `params`: a list of `[frame, name]` in frame order, counted from the start of the scene, where each name is that of a cel and stays until the next. The block's own list of cels is kept, but not used. A name without a cel shows nothing, and drawing there makes the cel. The Brush node has an output `timing`, which goes to the same input of the drawing's other parts. It only passes on which cel shows, so it never counts as what decides that. Nodes outside of a drawing can get the same from its group, by a wire from the output `timing` of the group. Each drawing on the layer has such a wire. A node of the type `core.timingMarks` has moments without drawings. They are the keyframes of its setting `marks`, whose values mean nothing. Before, the wires with the timing carried `strokes`. They are changed when a scene or a preset is opened. A wire to the input `matte` carries a second picture, which only that node uses.
 
@@ -221,6 +221,16 @@ Bitmap Sequence and Video nodes save their files in `params`, under `media`:
 ```
 
 Places on a picture count in pixels from the top left. The two forms from before there were pickers, `model` with `color` and `space` with `rgba`, still work.
+
+The file of a color model with named colors, which the program calls a color group:
+
+```json
+{ "format": "studio.colorModel", "version": 8, "id": "cm-hero", "name": "Hero",
+  "colors": { "k-line": { "name": "Line", "space": "linear-srgb", "rgba": [0.02, 0.01, 0.03, 1.0] } },
+  "order": ["k-line"], "place": 1 }
+```
+
+`order` is how the colors are listed, and `place` is where the group is among the others. Both can be left out. A color keeps its ID when it moves to another group. If it isn't in the `model` that is saved with a shape, the other groups are searched for it.
 
 A node that uses a peg saves `{ "layer": "l-arm", "peg": "hand" }`.
 

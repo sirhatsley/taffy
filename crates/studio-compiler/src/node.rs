@@ -44,6 +44,30 @@ pub struct PegValue {
     pub scale: f32,
 }
 
+/// A movement. It scales and turns around `pivot`, which then goes along.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transformation {
+    pub moved: [f32; 2],
+    /// In degrees, clockwise on the screen.
+    pub angle: f32,
+    pub scale: [f32; 2],
+    pub pivot: [f32; 2],
+}
+
+impl Transformation {
+    /// Does nothing.
+    pub const NONE: Transformation = Transformation { moved: [0.0; 2], angle: 0.0, scale: [1.0; 2], pivot: [0.0; 2] };
+}
+
+/// The drawing that a timing has on a frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shown {
+    pub name: Arc<str>,
+    /// The cel, if there is one yet. Drawings on different layers can have the same
+    /// name.
+    pub cel: Option<Id>,
+}
+
 /// A value on its way through the graph.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Data {
@@ -51,17 +75,23 @@ pub enum Data {
     Point([f32; 2]),
     Color([f32; 4]),
     Peg(PegValue),
+    Transformation(Transformation),
     Shapes(Arc<Vec<Stroke>>),
-    /// The name of the drawing to show.
-    Timing(Arc<str>),
+    /// The drawing to show.
+    Timing(Shown),
+    /// The frame of the last mark, or `Data::NO_MARK` before the first one.
+    Marks(i32),
 }
 
 impl Data {
+    pub const NO_MARK: Data = Data::Marks(i32::MIN);
     /// The value for an input of some type, if that can take it.
     pub fn to(self, kind: ValueType) -> Option<Data> {
         match (self, kind) {
             (Data::Peg(peg), ValueType::Point) => Some(Data::Point(peg.at)),
             (Data::Point(at), ValueType::Peg) => Some(Data::Peg(PegValue { at, angle: 0.0, scale: 1.0 })),
+            // Another drawing counts like another mark. See `Eval::changes`.
+            (data @ Data::Timing(_), ValueType::Marks) => Some(data),
             (data, kind) => (data.kind() == kind).then_some(data),
         }
     }
@@ -72,7 +102,9 @@ impl Data {
             Data::Color(_) => ValueType::Color,
             Data::Peg(_) => ValueType::Peg,
             Data::Shapes(_) => ValueType::Shapes,
+            Data::Transformation(_) => ValueType::Transformation,
             Data::Timing(_) => ValueType::Timing,
+            Data::Marks(_) => ValueType::Marks,
         }
     }
     pub(crate) fn is_valid(&self) -> bool {
@@ -81,7 +113,8 @@ impl Data {
             Data::Point(p) => p.iter().all(|n| n.is_finite()),
             Data::Color(c) => c.iter().all(|n| n.is_finite()),
             Data::Peg(p) => [p.at[0], p.at[1], p.angle, p.scale].iter().all(|n| n.is_finite()),
-            Data::Shapes(_) | Data::Timing(_) => true,
+            Data::Transformation(t) => [t.moved, t.scale, t.pivot].iter().flatten().chain([&t.angle]).all(|n| n.is_finite()),
+            Data::Shapes(_) | Data::Timing(_) | Data::Marks(_) => true,
         }
     }
 }
@@ -973,6 +1006,7 @@ pub struct Eval<'a> {
     /// The length of the content, if it repeats.
     pub(crate) looped: Option<i32>,
     pub(crate) cel: Option<&'a Arc<Cel>>,
+    pub(crate) cel_id: Option<&'a Id>,
     /// Which art of the cel is the node's own, and which that of its Brush node.
     pub(crate) own: Option<&'a str>,
     pub(crate) brush: Option<&'a str>,
@@ -1081,6 +1115,45 @@ impl<'a> Eval<'a> {
             _ => None,
         }
     }
+    pub fn transformation_on(&self, name: &str, frame: i32) -> Option<Transformation> {
+        match self.input_on(name, frame)? {
+            Data::Transformation(t) => Some(t),
+            _ => None,
+        }
+    }
+    /// The frames after `after`, up to `until`, where an input for marks or a timing
+    /// has something new: a mark, or another drawing. Frames without a drawing don't
+    /// count, and neither does the first drawing, which nothing was there before.
+    pub fn changes(&self, name: &str, after: i32, until: i32) -> Vec<i32> {
+        if !self.is_connected(name) || after >= until {
+            return vec![];
+        }
+        let mut last = None;
+        // What came before says what is new. Nothing starts before the scene does.
+        let mut out = vec![];
+        for frame in after.min(0)..=until {
+            let Some(now) = self.input_on(name, frame) else { continue };
+            // A mark on the first frame is one, although nothing was there before.
+            let new = last.as_ref().map_or(matches!(now, Data::Marks(_)) && now != Data::NO_MARK, |last| *last != now);
+            if new && frame > after {
+                out.push(frame);
+            }
+            last = Some(now);
+        }
+        out
+    }
+    /// The frame of the scene with the last keyframe of a setting, up to this one.
+    pub fn last_key(&self, name: &str) -> Option<i32> {
+        let (keys, time) = (self.keys.get(name)?, self.time.floor() as i32);
+        let before = keys.iter().rev().find(|k| k.frame <= time).map(|k| k.frame);
+        // In content that repeats, that can be in the round before.
+        let local = before.or_else(|| Some(keys.last()?.frame.saturating_sub(self.looped?)))?;
+        Some(self.frame.saturating_sub(time.saturating_sub(local)))
+    }
+    /// How many keyframes a setting has.
+    pub fn key_count(&self, name: &str) -> usize {
+        self.keys.get(name).map_or(0, Vec::len)
+    }
     /// A color as linear RGBA, not multiplied by alpha.
     pub fn color(&self, name: &str, default: [f32; 4]) -> [f32; 4] {
         if let Some(Data::Color(c)) = self.input(name) {
@@ -1125,6 +1198,10 @@ impl<'a> Eval<'a> {
     /// the first one in the drawing.
     pub fn brush_strokes(&self) -> &'a [Stroke] {
         self.cel.and_then(|c| c.art.as_ref()).map_or(&[], |a| &a.own(self.brush).strokes)
+    }
+    /// The drawing that this node shows, for its output with the timing.
+    pub fn shown(&self) -> Option<Shown> {
+        Some(Shown { name: self.cel?.name.as_str().into(), cel: self.cel_id.cloned() })
     }
     /// The same, to tell whether it is still the same one.
     pub fn cel(&self) -> Option<&'a Arc<Cel>> {
@@ -1209,6 +1286,7 @@ impl Registry {
             keys: &node.keys,
             looped,
             cel: None,
+            cel_id: None,
             own: None,
             brush: None,
             tool_values: &NONE,

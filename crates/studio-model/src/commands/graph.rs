@@ -857,3 +857,25 @@ pub fn follow_node(scene: &Scene, item: &Id, follower: Node, setting: &str, mut 
     })?;
     Ok((t, id))
 }
+
+/// Applies a transformation to something again and again. `step` is the effect that
+/// does it and `peg` has the transformation. With `marks`, a node like that says when,
+/// and gets a mark on a frame. Otherwise every new drawing on the layer `item` does.
+/// Returns the peg.
+pub fn move_in_steps(scene: &Scene, item: &Id, step: Node, peg: Node, marks: Option<(Node, i32)>) -> Result<(Transaction, Id)> {
+    let (first, peg) = follow_node(scene, item, step, "each", peg, "transformation")?;
+    let label = "Move in steps";
+    let after = scene.with(&first);
+    let step = after.wires.values().find(|w| w.from == peg).map(|w| w.to.clone()).ok_or(Refused::NotHere)?;
+    let t = match marks {
+        Some((node, frame)) => {
+            let home = parent(&after, &step).ok_or(Refused::NotHere)?;
+            let (new, marks) = add_graph_node(&after, &home, node, None)?;
+            let t = new.then(&after, |s| super::add_list_key(s, &marks, super::MARKS, &Arc::default(), frame))?;
+            t.then(&after, |s| super::connect_value(s, &marks, super::MARKS, &step, "when"))?
+        }
+        None => super::connect_value(&after, item, crate::TIMING, &step, "when")?,
+    };
+    let t = first.then(scene, |_| Ok::<_, Refused>(t))?;
+    Ok((Transaction { label: label.into(), ..t }, peg))
+}

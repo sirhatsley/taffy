@@ -20,19 +20,26 @@ pub enum ValueType {
     /// All pegs of a layer's drawings. An input for a peg can take it, and then
     /// the user chooses one of them.
     Pegs,
+    /// A movement with a turn, a size and a point to do that around. A peg isn't one,
+    /// since it is a place.
+    Transformation,
     /// The strokes of a drawing, as curves.
     Shapes,
     /// Which drawing to show on each frame. A node gives this by saving a list
     /// called `timing`, which [`Node::timing`] describes, so that everything else in
     /// the program can follow it too.
     Timing,
+    /// Moments when something happens. An input for these takes a timing as well, and
+    /// then every new drawing is one. It doesn't go the other way round, since marks
+    /// have no drawings to show.
+    Marks,
 }
 
 impl ValueType {
     /// Whether an input of this type can take a value of another type.
     pub fn accepts(self, from: ValueType) -> bool {
-        use ValueType::{Peg, Pegs, Point};
-        self == from || matches!((self, from), (Point, Peg) | (Peg, Point | Pegs))
+        use ValueType::{Marks, Peg, Pegs, Point, Timing};
+        self == from || matches!((self, from), (Point, Peg) | (Peg, Point | Pegs) | (Marks, Timing))
     }
     pub fn label(self) -> &'static str {
         match self {
@@ -42,8 +49,10 @@ impl ValueType {
             ValueType::Color => "color",
             ValueType::Peg => "peg",
             ValueType::Pegs => "list of pegs",
+            ValueType::Transformation => "transformation",
             ValueType::Shapes => "list of strokes",
             ValueType::Timing => "timing",
+            ValueType::Marks => "list of marks",
         }
     }
 }

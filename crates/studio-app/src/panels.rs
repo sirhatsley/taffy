@@ -710,6 +710,6 @@ mod tests {
             drop(open.nodes.ui(ui, kinds));
         };
         let texts = t.draw(vec![], library);
-        assert!(texts.iter().any(|x| x.0 == "DRAWING") && texts.iter().any(|x| x.0 == "Drawing Peg"), "{texts:?}");
+        assert!(texts.iter().any(|x| x.0 == "DRAWING") && texts.iter().any(|x| x.0 == "Drawing Pegs"), "{texts:?}");
     }
 }

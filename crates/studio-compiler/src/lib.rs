@@ -17,6 +17,7 @@ mod geometry;
 mod graph;
 pub mod lipsync;
 mod media;
+mod moving;
 mod pictures;
 mod grid;
 pub mod icons;
@@ -40,5 +41,5 @@ pub use media::{Clip, Found, Media, MediaFile, MediaIs, MediaKind, Picture, Save
 pub use node::{
     Done, Job,
     Action, Changes, Control, Data, Drag, Eval, Field, FieldInput, FieldKind, Gesture, Given, GpuType, GpuValue, Handle, Icon, Input,
-    Line, Look, MapResult, NodeType, Overlay, PegValue, Pointer, Preview, Registry, Resize, Role, Section, Setting, Socket, Style, Tool, ToolPreset, ValueType, ViewOption,
+    Line, Look, MapResult, NodeType, Overlay, PegValue, Pointer, Preview, Registry, Resize, Role, Section, Setting, Shown, Socket, Style, Tool, ToolPreset, Transformation, ValueType, ViewOption,
 };

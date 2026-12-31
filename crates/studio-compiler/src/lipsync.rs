@@ -1,6 +1,6 @@
 //! Choosing mouths for what somebody says.
 
-use crate::node::{Changes, Data, Done, Eval, Field, FieldInput, FieldKind, Job, NodeType, Role, Setting, Socket, ValueType};
+use crate::node::{Changes, Data, Done, Eval, Field, FieldInput, FieldKind, Job, NodeType, Role, Setting, Shown, Socket, ValueType};
 use studio_model::json::Value;
 use studio_model::{TIMING, timing};
 
@@ -88,7 +88,7 @@ impl NodeType for LipSync {
         const { &[Socket::new(TIMING, "Timing", ValueType::Timing)] }
     }
     fn output(&self, eval: &Eval, _name: &str) -> Option<Data> {
-        Some(Data::Timing(eval.timing()?.into()))
+        Some(Data::Timing(Shown { name: eval.timing()?.into(), cel: None }))
     }
 
     fn fields(&self, eval: &Eval) -> Vec<Field> {

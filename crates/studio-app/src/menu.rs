@@ -34,6 +34,9 @@ pub enum Command {
     Follow { kind: &'static str, pegs: Vec<(&'static str, Value)> },
     /// Puts one there that follows a path, which is drawn next.
     FollowPath,
+    /// Puts one there that applies a transformation again and again: at every new
+    /// drawing, or at marks.
+    Step { marks: bool },
     /// Adds a type of node to every drawing on the selected layer, and uses it.
     AddPart(String),
 }
@@ -229,6 +232,16 @@ impl Menu {
         if path.on_hover_text("Adds a Path Peg that what is selected follows from this frame on, and lets you draw its path").clicked() {
             out = Some(Command::FollowPath);
         }
+        let drawn = selected.node.is_none() && selected.row.is_some_and(|r| cmd::gives_timing(scene, r));
+        let any = selected.row.is_some() || selected.node.is_some();
+        for (marks, enabled, name, hint) in [
+            (false, drawn, "Move with each drawing", "Adds a Peg whose movement is applied once more at every new drawing on this layer, from this frame on"),
+            (true, any, "Move at marks", "Adds a Peg whose movement is applied once more at every mark. You set the marks on the timeline"),
+        ] {
+            if ui.add_enabled(enabled, egui::Button::new(name)).on_hover_text(hint).on_disabled_hover_text("Select a layer with drawings first").clicked() {
+                out = Some(Command::Step { marks });
+            }
+        }
         ui.separator();
         if button(ui, draws || selected.row.is_none_or(|r| scene.groups.contains_key(r)), "New drawing", "N") {
             out = Some(Command::NewDrawing);
@@ -274,7 +287,7 @@ mod tests {
             let all = nodes(&scene, &registry, Selected { row, part: "core.stroke", node }, 0);
             all.iter().map(|(e, _)| format!("{}: {}", e.group, e.name)).collect()
         };
-        assert_eq!(names(Some(&legs), None), ["legs-1: Brush", "legs-1: Sketch", "legs-1: Fill", "legs-1: Drawing Peg", "body: legs", "body: Opacity"]);
+        assert_eq!(names(Some(&legs), None), ["legs-1: Brush", "legs-1: Sketch", "legs-1: Fill", "legs-1: Drawing Pegs", "body: legs", "body: Opacity"]);
         assert_eq!(names(Some(&legs), Some(&fade)), ["body: legs", "body: Opacity", "Shot: sky", "Shot: body"]);
         assert_eq!(names(Some(&body), None), ["Shot: sky", "Shot: body"]);
         let all = nodes(&scene, &registry, Selected { row: Some(&legs), part: "core.stroke", node: None }, 0);

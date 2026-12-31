@@ -475,8 +475,8 @@ pub fn check_wire(scene: &Scene, from: &Id, output: &str, to: &Id, socket: &str)
     let info = |node: &Node| scene.catalog.of(node).ok_or_else(|| Refused::NotInstalled(node.kind.clone()));
     let gives = match scene.nodes.get(from) {
         Some(node) => info(node)?.output(output),
-        // What a group shows, and the pegs of a drawing.
-        None => [(IMAGE, ValueType::Image), (PEGS, ValueType::Pegs)].into_iter().find(|o| o.0 == output).map(|o| o.1),
+        // What a group shows, and the pegs and the timing of a drawing.
+        None => [(IMAGE, ValueType::Image), (PEGS, ValueType::Pegs), (TIMING, ValueType::Timing)].into_iter().find(|o| o.0 == output).map(|o| o.1),
     };
     let takes = match scene.nodes.get(to) {
         Some(node) if socket == IMAGE => info(node).map(|_| Some(ValueType::Image))?,
@@ -487,11 +487,32 @@ pub fn check_wire(scene: &Scene, from: &Id, output: &str, to: &Id, socket: &str)
     if takes.accepts(gives) { Ok(()) } else { Err(Refused::WrongType { gives, takes }) }
 }
 
+/// Whether something on the timeline has drawings whose timing it can give.
+pub fn gives_timing(scene: &Scene, id: &Id) -> bool {
+    ends(scene, id).iter().any(|places| match scene.nodes.get(places) {
+        Some(node) => node.drawing.is_some() && scene.gives_timing(&node.kind),
+        None => scene.layer_of(places).is_some() && scene.drawing_of(places).is_some(),
+    })
+}
+
 /// Hands a value from one thing to an input or a setting of another. The picture
 /// that `from` makes goes where it went before. With pegs, `from` can be a drawing
-/// as well, and `to` uses the first of them until another one is chosen.
+/// as well, and `to` uses the first of them until another one is chosen. A drawing can
+/// also give its timing. That stands for every drawing on its layer.
 pub fn connect_value(scene: &Scene, from: &Id, output: &str, to: &Id, socket: &str) -> Result<Transaction> {
-    let (sources, targets) = (ends(scene, from), ends(scene, to));
+    let (mut sources, targets) = (ends(scene, from), ends(scene, to));
+    if output == TIMING && scene.groups.contains_key(from) {
+        let layer = scene.layer_of(from).filter(|_| scene.drawing_of(from).is_some()).ok_or(Refused::NotADrawing)?;
+        sources = ends(scene, layer);
+        // Something that draws needs the node with the drawings.
+        if targets.iter().any(|to| scene.nodes.get(to).is_some_and(|n| n.draws())) {
+            let brush = |g: &Id| scene.nodes_in(g).into_iter().find(|n| scene.nodes.get(n).is_some_and(|n| n.drawing.is_some() && scene.gives_timing(&n.kind))).cloned();
+            sources = sources.iter().filter_map(brush).collect();
+        }
+        if sources.is_empty() {
+            return Err(Refused::NotHere);
+        }
+    }
     if sources.iter().any(|from| targets.iter().any(|to| feeds(scene, to, from))) {
         return Err(Refused::Loop);
     }

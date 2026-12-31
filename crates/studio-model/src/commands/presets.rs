@@ -12,6 +12,14 @@ use std::sync::Arc;
 
 /// The type of the node that makes a layer follow a peg.
 pub const FOLLOW_PEG: &str = "core.followPeg";
+/// The type of the node with a transformation that is set by hand.
+pub const PEG: &str = "core.peg";
+/// The type of the node that applies one at certain moments, and of the one that has
+/// such moments without a drawing.
+pub const TIMED_TRANSFORM: &str = "core.timedTransform";
+pub const TIMING_MARKS: &str = "core.timingMarks";
+/// The output of that node, and the setting whose keyframes are the marks.
+pub const MARKS: &str = "marks";
 
 /// The preset that drawings are made from. The project can replace the usual one.
 pub fn drawing_preset(scene: &Scene, id: Option<&Id>) -> Arc<Preset> {
@@ -197,12 +205,12 @@ pub fn follow_peg(scene: &Scene, item: &Id, mut node: Node, setting: &str, peg: 
     node.params.push((setting.into(), peg));
     b.push(Edit::Node(id.clone(), Some(Arc::new(node))));
     b.edit_group(&home, |g| g.nodes.push(id.clone()))?;
-    let t = b.done("Follow peg");
+    let t = b.done("Follow Peg");
     let t = match to {
         Some(to) => t.then(scene, |s| super::insert(s, &id, item, &to))?,
         None => t.then(scene, |s| Ok(super::connect(s, item, &id, IMAGE)))?,
     };
-    Ok((Transaction { label: "Follow peg".into(), ..t }, id))
+    Ok((Transaction { label: "Follow Peg".into(), ..t }, id))
 }
 
 /// Every cel that the blocks on a layer can show.

@@ -2249,7 +2249,7 @@ mod tests {
         key(&mut t, &drawn, "end", 0);
         key(&mut t, &drawn, "end", 3);
         key(&mut t, &blur, "radius", 7);
-        assert_eq!(names(&t), "a, >Brush, >Draw On, >Sketch, >Fill, >Drawing Peg, b, c, Fast blur");
+        assert_eq!(names(&t), "a, >Brush, >Draw On, >Sketch, >Fill, >Drawing Pegs, b, c, Fast blur");
 
         // They are where the block shows them, and dragging one moves it there.
         t.drag(t.at(7, 2), t.at(9, 2), NONE);
@@ -2273,13 +2273,13 @@ mod tests {
         let (change, other) = cmd::add_part(t.editor.scene(), &group, Node::new("core.drawOn")).unwrap();
         t.editor.apply(change).unwrap();
         key(&mut t, &other, "end", 0);
-        assert_eq!(names(&t), "a, >Brush, >Draw On, >Sketch, >Fill, >Drawing Peg, b, c, Fast blur");
+        assert_eq!(names(&t), "a, >Brush, >Draw On, >Sketch, >Fill, >Drawing Pegs, b, c, Fast blur");
         t.click(t.at(20, 2), NONE);
         assert_eq!((t.player.frame(), &t.inside), (20, &Some(other.clone())));
 
         // A row dropped on them goes below their layer.
         t.drag(t.name(7), t.name(2), NONE);
-        assert_eq!(names(&t), "a, >Brush, >Draw On, >Sketch, >Fill, >Drawing Peg, c, b, Fast blur");
+        assert_eq!(names(&t), "a, >Brush, >Draw On, >Sketch, >Fill, >Drawing Pegs, c, b, Fast blur");
         // The triangle hides them, and so does the menu.
         t.click(pos2(12.0, t.name(0).y), NONE);
         assert_eq!(names(&t), "a, c, b, Fast blur");
@@ -2287,13 +2287,30 @@ mod tests {
         assert_eq!(names(&t), "a, c, b");
         // Any other drawing can be opened too, and stays open.
         t.click(pos2(12.0, t.name(2).y), NONE);
-        assert_eq!(names(&t), "a, c, b, >Brush, >Sketch, >Fill, >Drawing Peg");
+        assert_eq!(names(&t), "a, c, b, >Brush, >Sketch, >Fill, >Drawing Pegs");
         let row = t.name(5);
         t.click(row, NONE);
         let fill = t.inside.clone().unwrap();
         assert_eq!((&*t.editor.scene().nodes[&fill].kind, t.selected.clone()), (cmd::FILL, Some(layer(&t, "b"))));
         t.click(pos2(12.0, t.name(2).y), NONE);
         assert_eq!(names(&t), "a, c, b");
+    }
+
+    #[test]
+    fn timing_marks_have_a_row_and_can_be_dragged() {
+        let mut t = Test::new();
+        let (change, marks) = cmd::add_graph_node(t.editor.scene(), &Id::root(), Node::new(cmd::TIMING_MARKS), None).unwrap();
+        t.editor.apply(change).unwrap();
+        for frame in [4, 10] {
+            t.editor.apply(cmd::add_list_key(t.editor.scene(), &marks, cmd::MARKS, &std::sync::Arc::default(), frame).unwrap()).unwrap();
+        }
+        t.frame(vec![], NONE);
+        let row = t.editor.scene().layers.len();
+        t.drag(t.at(4, row), t.at(7, row), NONE);
+        let on = |t: &Test| t.editor.scene().nodes[&marks].keys[cmd::MARKS].iter().map(|k| k.frame).collect::<Vec<_>>();
+        assert_eq!((on(&t), t.inside.clone()), (vec![7, 10], Some(marks.clone())));
+        t.key(NONE, Key::Delete);
+        assert_eq!(on(&t), [10]);
     }
 
     #[test]

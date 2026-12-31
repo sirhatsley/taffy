@@ -39,6 +39,10 @@ pub fn found<'a>(entries: &'a [Entry], text: &str) -> Vec<(&'a str, Vec<usize>)>
     if !wanted.is_empty() {
         let named = |g: &(&str, Vec<usize>)| !g.1.iter().any(|i| entries[*i].name.to_lowercase().contains(&wanted));
         out.sort_by_key(named);
+        // The very name that was typed comes first of all.
+        let exact = |i: &usize| entries[*i].name.to_lowercase() != wanted;
+        out.iter_mut().for_each(|g| g.1.sort_by_key(exact));
+        out.sort_by_key(|g| !g.1.iter().any(|i| !exact(i)));
     }
     out
 }
@@ -184,5 +188,8 @@ mod tests {
         // A name that fits is more likely what was meant than a heading.
         assert_eq!(found(&all, "deform"), [("Values", vec![3]), ("Deform", vec![0, 2])]);
         assert!(found(&all, "zzz").is_empty());
+        // So "time" is the Time node, and not the first one with a longer name.
+        let all = [Entry::new("Transform", "Timed Transform"), Entry::new("Values", "Timing Marks"), Entry::new("Values", "Time")];
+        assert_eq!(found(&all, "time"), [("Values", vec![2]), ("Transform", vec![0])]);
     }
 }

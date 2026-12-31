@@ -15,15 +15,15 @@ pub fn all() -> Vec<Box<dyn NodeType>> {
     vec![Box::new(GetPeg), Box::new(FollowPeg), Box::new(Spring), Box::new(TwoPoints)]
 }
 
-const REST: Setting = Setting::count("rest", "Rest frame", 1.0, 1.0, 100_000.0)
+pub(crate) const REST: Setting = Setting::count("rest", "Rest frame", 1.0, 1.0, 100_000.0)
     .hint("On this frame, everything stays where it was drawn. On other frames it moves with the peg from there");
 const ACTIVE: Setting = Setting::slider("active", "Active", 100.0, 0.0, 100.0).hint("How much this does, as a percentage");
 
 /// Frames count from 1 for the user, and from 0 everywhere else.
-fn rest_frame(eval: &Eval) -> i32 {
+pub(crate) fn rest_frame(eval: &Eval) -> i32 {
     eval.number("rest", 1.0).round() as i32 - 1
 }
-fn rest_field(eval: &Eval) -> Vec<Field> {
+pub(crate) fn rest_field(eval: &Eval) -> Vec<Field> {
     let here = rest_frame(eval) == eval.frame;
     vec![Field {
         id: "rest".into(),
@@ -32,7 +32,7 @@ fn rest_field(eval: &Eval) -> Vec<Field> {
         kind: FieldKind::Button { enabled: !here, warn: false },
     }]
 }
-fn set_rest(eval: &Eval, id: &str, input: &FieldInput) -> Changes {
+pub(crate) fn set_rest(eval: &Eval, id: &str, input: &FieldInput) -> Changes {
     if id == "rest" && *input == FieldInput::Pressed { Changes::numbers([("rest", (eval.frame + 1) as f32)]) } else { Changes::none() }
 }
 /// From 0 to 1.
@@ -153,7 +153,7 @@ impl NodeType for FollowPeg {
         studio_model::commands::FOLLOW_PEG
     }
     fn label(&self) -> &str {
-        "Follow peg"
+        "Follow Peg"
     }
     fn settings(&self) -> &[Setting] {
         const {
@@ -230,7 +230,7 @@ impl NodeType for Spring {
         "core.spring"
     }
     fn label(&self) -> &str {
-        "Spring constraint"
+        "Spring Constraint"
     }
     fn settings(&self) -> &[Setting] {
         const {
@@ -269,7 +269,7 @@ impl NodeType for TwoPoints {
         "core.twoPoints"
     }
     fn label(&self) -> &str {
-        "Two-point constraint"
+        "Two-Point Constraint"
     }
     fn settings(&self) -> &[Setting] {
         const {

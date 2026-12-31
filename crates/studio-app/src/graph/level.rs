@@ -245,7 +245,10 @@ impl<'a> Level<'a> {
             };
             // A drawing gives its pegs to what is outside of it.
             let gives = on.filter(|l| item.inside.is_some() && !cmd::pegs_on(scene, l).is_empty() && cmd::has_pegs(scene, id));
-            let outputs = gives.map(|_| Port { name: cmd::PEGS, label: "Pegs", kind: ValueType::Pegs, down: 0.0 }).into_iter().collect();
+            let mut outputs: Vec<Port> = gives.map(|_| Port { name: cmd::PEGS, label: "Pegs", kind: ValueType::Pegs, down: 0.0 }).into_iter().collect();
+            if item.inside.is_some() && cmd::gives_timing(scene, id) {
+                outputs.push(Port { name: studio_model::TIMING, label: "Timing", kind: ValueType::Timing, down: 0.0 });
+            }
             level.items.push(Item { layer, active, outputs, tagged: scene.is_tagged(id), ..item });
         }
         let gathers = record.nodes.iter().any(|n| scene.nodes.get(n).is_some_and(|n| scene.has_drawing_pegs(&n.kind)));

@@ -3,7 +3,7 @@
 use crate::compile::{CelShapes, Shapes};
 use crate::color::Swatches;
 use crate::media::{Media, Picture};
-use crate::node::{Data, Eval, GpuValue, Input, MapResult, NodeType, PegValue, Registry, Role, ValueType, checked_output};
+use crate::node::{Data, Eval, GpuValue, Input, MapResult, NodeType, PegValue, Registry, Role, Shown, ValueType, checked_output};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -265,7 +265,11 @@ impl<'a> Walker<'a> {
                 self.problems.insert(Problem::new(id, format!("no node has an input called \"{}\"", wire.socket)));
                 continue;
             };
-            let output = if wire.output == "image" { Some(ValueType::Image) } else { from.iter().find_map(|n| self.registry.output_type(n, &wire.output)) };
+            let output = if wire.output == IMAGE {
+                Some(ValueType::Image)
+            } else if from.is_empty() && wire.output == TIMING {
+                Some(ValueType::Timing)
+            } else { from.iter().find_map(|n| self.registry.output_type(n, &wire.output)) };
             if !output.is_some_and(|o| input.accepts(o)) {
                 self.problems.insert(Problem::new(id, format!("\"{}\" can't be connected to \"{}\"", wire.output, wire.socket)));
             }
@@ -514,7 +518,7 @@ impl<'a> Walker<'a> {
         let tool = view.tool.or(self.tool.filter(|t| t.0 == *id).map(|t| &*t.1));
         // Only tools need these.
         let pegs = tool.zip(place.layer).map_or(vec![], |(_, layer)| cmd::pegs_on(self.scene, layer));
-        let (cel, colors, editing, scene) = (self.cel(node, place).map(|c| c.1), self.colors, self.editing, self.scene);
+        let (shown, colors, editing, scene) = (self.cel(node, place), self.colors, self.editing, self.scene);
         // A fill goes by the strokes of the node that it gets its timing from.
         let brush = self.value_wires(id).filter(|w| w.socket == TIMING && w.output == TIMING).filter_map(|w| scene.nodes.get(&w.from).filter(|n| n.draws()));
         let brush = brush.min_by_key(|n| !(n.drawing.is_some() && place.block.is_some_and(|b| scene.drawing_of(&b.places) == n.drawing.as_ref())));
@@ -537,7 +541,8 @@ impl<'a> Walker<'a> {
             shapes,
             keys: &node.keys,
             looped: place.block.and_then(Block::repeats),
-            cel,
+            cel: shown.map(|c| c.1),
+            cel_id: shown.map(|c| c.0),
             own: node.own.as_deref(),
             brush,
             tool_values: view.tool_values,
@@ -587,10 +592,12 @@ impl<'a> Walker<'a> {
         let kind = self.registry.get(&node.kind, node.kind_version)?;
         let place = match place.layer {
             None => Place::plain(frame),
-            Some(layer) => {
-                let active = scene.active_block(layer, frame)?;
-                Place { block: Some(active.block), layer: Some(layer), local: active.local, frame }
-            }
+            Some(layer) => match scene.active_block(layer, frame) {
+                Some(active) => Place { block: Some(active.block), layer: Some(layer), local: active.local, frame },
+                // What happened before the node's own block still counts for these.
+                None if matches!(self.registry.input_type(node, name), Some(ValueType::Marks | ValueType::Transformation)) => Place::plain(frame),
+                None => return None,
+            },
         };
         let wires: Vec<&Wire> = self.value_wires(id).filter(|w| w.socket == name && w.output != cmd::PEGS).collect();
         if !wires.is_empty() {
@@ -614,11 +621,20 @@ impl<'a> Walker<'a> {
 
     /// The value of a node's output.
     fn value(&mut self, from: &'a Id, output: &str, place: Place<'a>) -> Option<Data> {
+        if self.scene.groups.contains_key(from) {
+            // A drawing gives its timing itself, whatever is in it.
+            let here = self.placed(from, place.frame).filter(|_| output == TIMING)?;
+            let cel = self.scene.cel_of(here.block?, here.local, here.frame)?;
+            return Some(Data::Timing(Shown { name: self.scene.cels.get(cel)?.name.as_str().into(), cel: Some(cel.clone()) }));
+        }
         let beside = place.block.is_some_and(|b| self.within.get(from) == Some(&&b.places));
         let place = if self.layers.contains_key(from) {
             self.placed(from, place.frame)?
         } else if beside {
             place
+        } else if let Some(drawing) = self.within.get(from).copied().filter(|_| self.scene.nodes.get(from).is_some_and(|n| n.draws())) {
+            // Seen from outside of its drawing.
+            self.placed(drawing, place.frame)?
         } else {
             self.free_place(from, place.frame)
         };
@@ -659,7 +675,7 @@ impl<'a> Walker<'a> {
         };
         let group = &active.block.places;
         if !cmd::gives_pegs(scene, group, own, user) {
-            return Err(format!("the drawing with \"{name}\" doesn't give its pegs. Connect its Drawing Peg node to its composite"));
+            return Err(format!("the drawing with \"{name}\" doesn't give its pegs. Connect its Drawing Pegs node to its composite"));
         }
         let Some(node) = self.drawn_in(group) else { return Ok(None) };
         let here = Place { block: Some(active.block), layer: Some(layer), local: active.local, frame };

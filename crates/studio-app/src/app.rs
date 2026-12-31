@@ -827,6 +827,7 @@ impl Open {
             }
             menu::Command::Follow { kind, pegs } => self.follow(kind, pegs),
             menu::Command::FollowPath => self.follow_path(),
+            menu::Command::Step { marks } => self.move_in_steps(marks),
             menu::Command::AddPart(kind) => {
                 if let Some(layer) = self.selected.clone() {
                     self.add_part(&layer, &kind);
@@ -865,6 +866,31 @@ impl Open {
                     self.select_node(id, node.and_then(|n| n.layer));
                     self.moving = false;
                     self.say("Draw the path. Then give Progress keyframes to make it travel");
+                }
+            }
+            Err(e) => self.say(e.to_string()),
+        }
+    }
+
+    /// Moves what is selected by a new peg, again and again.
+    fn move_in_steps(&mut self, marks: bool) {
+        let node = self.effect_node();
+        let Some(item) = node.as_ref().map(|n| n.id.clone()).or(self.selected.clone()) else { return };
+        let now = self.frame();
+        let new = |kind: &str, frame: i32| self.compiler.registry().get(kind, 1).map(|k| crate::search::new_node(k, self.project.resolution, frame));
+        // The mark on this frame counts right away, so that the peg shows what it does.
+        let rest = if marks { (now - 1).max(0) } else { now };
+        let (Some(step), Some(peg), Some(timing)) = (new(cmd::TIMED_TRANSFORM, rest), new(cmd::PEG, now), new(cmd::TIMING_MARKS, now)) else { return };
+        match cmd::move_in_steps(self.editor.scene(), &item, step, peg, marks.then_some((timing, now))) {
+            Ok((change, id)) => {
+                if self.apply(Ok::<_, String>(change)) {
+                    self.select_node(id, node.and_then(|n| n.layer));
+                    self.moving = false;
+                    self.say(if marks {
+                        "Drag the handle to where one mark should move it. Timing Marks has a row on the timeline: select it, and click its diamond on other frames"
+                    } else {
+                        "Go to a frame with a later drawing, and drag the handle to say how far each one moves it"
+                    });
                 }
             }
             Err(e) => self.say(e.to_string()),
@@ -3180,6 +3206,40 @@ mod tests {
             assert!(open.menu.is_some(), "{reports:?}");
             open.menu = None;
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_layer_moves_in_steps_from_the_menu() {
+        let (dir, mut open) = fresh();
+        let layer = open.selected.clone().unwrap();
+        let ctx = egui::Context::default();
+        let count = |open: &Open, kind: &str| open.editor.scene().nodes.values().filter(|n| n.kind == kind).count();
+        let block = open.editor.scene().layers[&layer].blocks[0].clone();
+        assert!(open.apply(cmd::resize_block(open.editor.scene(), &block, 20)));
+        assert!(open.apply(cmd::cel_for_stroke(open.editor.scene(), &layer, 4, true).map(|c| c.0)));
+        open.run(&ctx, menu::Command::Step { marks: false });
+        assert_eq!((count(&open, cmd::TIMED_TRANSFORM), count(&open, cmd::PEG), count(&open, cmd::TIMING_MARKS)), (1, 1, 0));
+        // The peg is selected, and its handles work on what is selected after that.
+        assert_eq!(open.target().unwrap().effect(open.editor.scene(), 0).unwrap().node.kind, cmd::PEG);
+        let peg = open.node.clone().unwrap();
+        assert!(open.apply(cmd::set_param(open.editor.scene(), &peg, "x", Value::float(30.0))));
+        let at = |open: &Open, frame: i32| {
+            let scene = open.editor.scene();
+            open.compiler.to_picture(&open.compiler.route(scene, &layer, frame).unwrap(), [0.0; 2]).unwrap()[0]
+        };
+        assert_eq!([at(&open, 3), at(&open, 4)], [0.0, 30.0]);
+        // One step back takes all of it away.
+        open.editor.undo();
+        open.editor.undo();
+        assert_eq!(count(&open, cmd::TIMED_TRANSFORM), 0);
+        // A mark counts on the frame it is made on, so there is something to see.
+        open.player.seek(6);
+        (open.selected, open.node) = (Some(layer.clone()), None);
+        open.run(&ctx, menu::Command::Step { marks: true });
+        let peg = open.node.clone().unwrap();
+        assert!(open.apply(cmd::set_param(open.editor.scene(), &peg, "x", Value::float(30.0))));
+        assert_eq!([at(&open, 5), at(&open, 6)], [0.0, 30.0]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

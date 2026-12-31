@@ -482,3 +482,205 @@ fn a_path_is_drawn_closed_edited_and_travelled() {
     near(at.at, [0.0, 50.0]);
     assert_eq!(at.angle.round(), -90.0);
 }
+
+/// A Peg that moves 10 to the right, for a Timed Transform on a layer. Returns the
+/// Timed Transform and the Peg.
+fn steps(t: &mut Test, layer: &Id, rest: i32, more: &[(&str, Value)]) -> (Id, Id) {
+    let mut params = vec![("rest", float(rest as f32 + 1.0))];
+    params.extend(more.iter().cloned());
+    let step = t.node(cmd::TIMED_TRANSFORM, &params);
+    let peg = t.node(cmd::PEG, &[("x", float(10.0))]);
+    t.act(|s| Ok(cmd::connect(s, layer, &step, "image")));
+    t.wire(&peg, "transformation", &step, "each");
+    (step, peg)
+}
+fn drawing(t: &Test, layer: &Id) -> Id {
+    t.e.scene().placed_on(layer)[0].clone()
+}
+/// How far to the right a layer is on some frames.
+fn right(t: &Test, layer: &Id, frames: impl IntoIterator<Item = i32>) -> Vec<f32> {
+    frames.into_iter().map(|f| t.shows(layer, [0.0; 2], f)[0].round() + 0.0).collect()
+}
+
+#[test]
+fn each_new_drawing_moves_a_picture_once_more() {
+    let mut t = Test::new();
+    t.e.set_catalog(Arc::new(Registry::builtin().catalog()));
+    let layer = t.drawings("legs", &[(0, &[]), (4, &[]), (8, &[]), (12, &[])]);
+    let (step, _) = steps(&mut t, &layer, 0, &[]);
+    // Nothing says when.
+    assert_eq!(right(&t, &layer, [0, 9]), [0.0, 0.0]);
+    let group = drawing(&t, &layer);
+    t.wire(&group, TIMING, &step, "when");
+    assert_eq!(right(&t, &layer, [0, 3, 4, 7, 8, 12, 30]), [0.0, 0.0, 10.0, 10.0, 20.0, 30.0, 30.0]);
+    assert_eq!(t.problems(9), [""; 0]);
+    // Another rest frame takes back what came before it.
+    let set = |t: &mut Test, name: &str, n: f32| t.act(|s| cmd::set_param(s, &step, name, float(n)));
+    set(&mut t, "rest", 9.0);
+    assert_eq!(right(&t, &layer, [0, 4, 8, 12]), [-20.0, -10.0, 0.0, 10.0]);
+    // An offset only changes when it happens. The rest frame stays as it was drawn.
+    set(&mut t, "rest", 1.0);
+    set(&mut t, "offset", -1.0);
+    assert_eq!(right(&t, &layer, [0, 2, 3, 6, 7, 11]), [0.0, 0.0, 10.0, 10.0, 20.0, 30.0]);
+    set(&mut t, "offset", 2.0);
+    assert_eq!(right(&t, &layer, [0, 5, 6, 9, 10]), [0.0, 0.0, 10.0, 10.0, 20.0]);
+    set(&mut t, "offset", -5.0);
+    assert_eq!(right(&t, &layer, [0, 3, 7]), [0.0, 10.0, 20.0]);
+    // Tools find their way back through it.
+    let route = t.c.route(t.e.scene(), &layer, 7).unwrap();
+    near(t.c.to_drawing(&route, [25.0, 3.0]).unwrap(), [5.0, 3.0]);
+}
+
+#[test]
+fn the_timing_also_comes_from_the_brush_inside_a_drawing() {
+    let mut t = Test::new();
+    let layer = t.drawings("legs", &[(0, &[]), (4, &[])]);
+    let (step, _) = steps(&mut t, &layer, 0, &[]);
+    let brush = t.e.scene().nodes_in(&drawing(&t, &layer)).into_iter().find(|n| t.e.scene().nodes[*n].kind == cmd::STROKE).unwrap().clone();
+    t.wire(&brush, TIMING, &step, "when");
+    assert_eq!(right(&t, &layer, [3, 4]), [0.0, 10.0]);
+}
+
+#[test]
+fn turns_sizes_and_strength_add_up_around_a_pivot_that_goes_along() {
+    let mut t = Test::new();
+    let layer = t.drawings("a", &[(0, &[]), (1, &[]), (2, &[])]);
+    let (step, peg) = steps(&mut t, &layer, 0, &[]);
+    let group = drawing(&t, &layer);
+    t.wire(&group, TIMING, &step, "when");
+    for (name, n) in [("rotation", 45.0), ("scaleX", 2.0), ("scaleY", 2.0), ("pivotX", 100.0), ("pivotY", 50.0)] {
+        t.act(|s| cmd::set_param(s, &peg, name, float(n)));
+    }
+    // The pivot goes straight on, although everything turns.
+    near(t.shows(&layer, [100.0, 50.0], 2), [120.0, 50.0]);
+    near(t.shows(&layer, [101.0, 50.0], 2), [120.0, 54.0]);
+    t.act(|s| cmd::set_param(s, &step, "strength", float(50.0)));
+    near(t.shows(&layer, [100.0, 50.0], 2), [110.0, 50.0]);
+    let half = 2.0 * std::f32::consts::FRAC_1_SQRT_2;
+    near(t.shows(&layer, [101.0, 50.0], 2), [110.0 + half, 50.0 + half]);
+    // With keyframes, it comes and goes.
+    t.act(|s| cmd::add_keys(s, &step, &[("strength", 0.0)], 1));
+    t.act(|s| cmd::add_keys(s, &step, &[("strength", 100.0)], 2));
+    near(t.shows(&layer, [101.0, 50.0], 1), [101.0, 50.0]);
+    near(t.shows(&layer, [101.0, 50.0], 2), [120.0, 54.0]);
+    // A size of nothing shows nothing, and taking it back doesn't break anything.
+    t.act(|s| cmd::set_param(s, &peg, "scaleX", float(0.0)));
+    t.act(|s| cmd::set_param(s, &step, "rest", float(3.0)));
+    for frame in 0..3 {
+        t.problems(frame);
+    }
+}
+
+#[test]
+fn a_peg_with_keyframes_gives_each_step_what_it_has_then() {
+    let mut t = Test::new();
+    let layer = t.drawings("a", &[(0, &[]), (4, &[]), (8, &[])]);
+    let (step, peg) = steps(&mut t, &layer, 0, &[]);
+    let group = drawing(&t, &layer);
+    t.wire(&group, TIMING, &step, "when");
+    t.act(|s| cmd::add_keys(s, &peg, &[("x", 10.0)], 4));
+    t.act(|s| cmd::add_keys(s, &peg, &[("x", 50.0)], 8));
+    assert_eq!(right(&t, &layer, [3, 4, 7, 8]), [0.0, 10.0, 10.0, 60.0]);
+    // It is also a place, so other things can follow it.
+    assert!(matches!(t.output(&peg, "peg", 4), Some(Data::Peg(p)) if p.at == [10.0, 0.0]));
+    // But a place isn't a movement.
+    t.e.set_catalog(Arc::new(Registry::builtin().catalog()));
+    assert!(matches!(cmd::connect_value(t.e.scene(), &peg, "peg", &step, "each"), Err(cmd::Refused::WrongType { .. })));
+}
+
+#[test]
+fn loops_blanks_and_later_drawings_count_as_they_show() {
+    let mut t = Test::new();
+    let layer = t.drawings("a", &[(0, &[]), (2, &[])]);
+    let block = t.e.scene().layers[&layer].blocks[0].clone();
+    t.act(|s| cmd::resize_block(s, &block, 4));
+    let (step, _) = steps(&mut t, &layer, 0, &[]);
+    let group = drawing(&t, &layer);
+    t.wire(&group, TIMING, &step, "when");
+    t.act(|s| cmd::set_looping(s, &block, true));
+    t.act(|s| cmd::resize_block(s, &block, 8));
+    // Each round has two new drawings.
+    let count = |t: &Test, frame| {
+        let scene = t.e.scene();
+        let route = t.c.route(scene, &layer, frame).unwrap();
+        t.c.to_picture(&route, [0.0; 2]).unwrap()[0]
+    };
+    assert_eq!([0, 2, 4, 6, 7].map(|f| count(&t, f)), [0.0, 10.0, 20.0, 30.0, 30.0]);
+    // A new drawing after a gap gives its timing as well, and the gap is no step.
+    let second = t.run(|s| cmd::cel_for_stroke(s, &layer, 12, true));
+    assert!(t.e.scene().cels.contains_key(&second));
+    assert_eq!(count(&t, 12), 40.0);
+    assert_eq!(t.e.scene().wires.values().filter(|w| w.to == step && w.socket == "when").count(), 2);
+    assert!(t.e.problems().is_empty());
+}
+
+#[test]
+fn marks_do_the_same_without_a_drawing() {
+    let mut t = Test::new();
+    let layer = t.drawings("a", &[(0, &[])]);
+    let (step, _) = steps(&mut t, &layer, 0, &[]);
+    let marks = t.node(cmd::TIMING_MARKS, &[]);
+    t.wire(&marks, cmd::MARKS, &step, "when");
+    assert_eq!(right(&t, &layer, [0, 9]), [0.0, 0.0]);
+    for frame in [3, 5, 6] {
+        t.act(|s| cmd::add_list_key(s, &marks, cmd::MARKS, &Arc::default(), frame));
+    }
+    assert_eq!(right(&t, &layer, [0, 2, 3, 4, 5, 6, 30]), [0.0, 0.0, 10.0, 10.0, 20.0, 30.0, 30.0]);
+    // They move like keyframes.
+    t.act(|s| cmd::move_keys(s, &[(marks.clone(), 3)], 1, false));
+    assert_eq!(right(&t, &layer, [3, 4]), [0.0, 10.0]);
+    // Saving keeps them.
+    let node = Node::read(t.e.scene().nodes[&marks].write()).unwrap();
+    assert_eq!(node.keys[cmd::MARKS].iter().map(|k| k.frame).collect::<Vec<_>>(), [4, 5, 6]);
+    // A drawing can't show marks.
+    t.e.set_catalog(Arc::new(Registry::builtin().catalog()));
+    let brush = t.e.scene().nodes.iter().find(|(_, n)| n.kind == cmd::STROKE).unwrap().0.clone();
+    assert!(matches!(cmd::connect_value(t.e.scene(), &marks, cmd::MARKS, &brush, TIMING), Err(cmd::Refused::WrongType { .. })));
+}
+
+#[test]
+fn a_block_of_the_effect_counts_what_came_before_it() {
+    let mut t = Test::new();
+    let layer = t.drawings("a", &[(0, &[]), (4, &[]), (8, &[])]);
+    let effects = t.run(|s| cmd::add_layer(s, &Id::root(), "fx"));
+    let step = Node { params: vec![("rest".into(), float(1.0))], ..Node::new(cmd::TIMED_TRANSFORM) };
+    t.run(|s| cmd::add_node(s, &effects, step, 6, 10).map(|c| (c.0, ())));
+    let step = t.e.scene().placed_on(&effects)[0].clone();
+    let peg = t.node(cmd::PEG, &[("x", float(10.0))]);
+    t.act(|s| cmd::set_always_active(s, &step, false));
+    t.act(|s| Ok(cmd::connect(s, &layer, &step, "image")));
+    t.wire(&peg, "transformation", &step, "each");
+    let group = drawing(&t, &layer);
+    t.wire(&group, TIMING, &step, "when");
+    assert_eq!(right(&t, &layer, [5, 6, 8, 20]), [0.0, 10.0, 20.0, 0.0]);
+}
+
+#[test]
+fn one_command_sets_up_steps() {
+    let mut t = Test::new();
+    let layer = t.drawings("a", &[(0, &[]), (4, &[])]);
+    let node = |kind: &str, name: &str, n: f32| Node { params: vec![(name.into(), float(n))], ..Node::new(kind) };
+    let new = || (node(cmd::TIMED_TRANSFORM, "rest", 1.0), node(cmd::PEG, "x", 10.0));
+    let (step, peg) = new();
+    t.run(|s| cmd::move_in_steps(s, &layer, step, peg, None));
+    assert_eq!(right(&t, &layer, [3, 4]), [0.0, 10.0]);
+    let (step, peg) = new();
+    t.run(|s| cmd::move_in_steps(s, &layer, step, peg, Some((Node::new(cmd::TIMING_MARKS), 2))));
+    assert_eq!(right(&t, &layer, [1, 2, 4]), [0.0, 10.0, 20.0]);
+    assert_eq!(t.problems(4), [""; 0]);
+}
+
+#[test]
+fn steps_add_up_through_a_long_loop() {
+    let mut t = Test::new();
+    let layer = t.drawings("a", &[(0, &[]), (2, &[])]);
+    let block = t.e.scene().layers[&layer].blocks[0].clone();
+    t.act(|s| cmd::resize_block(s, &block, 4));
+    t.act(|s| cmd::set_looping(s, &block, true));
+    t.act(|s| cmd::resize_block(s, &block, 3000));
+    let (step, _) = steps(&mut t, &layer, 0, &[]);
+    let group = drawing(&t, &layer);
+    t.wire(&group, TIMING, &step, "when");
+    let route = t.c.route(t.e.scene(), &layer, 2999).unwrap();
+    assert_eq!(t.c.to_picture(&route, [0.0; 2]).unwrap()[0], 14990.0);
+}

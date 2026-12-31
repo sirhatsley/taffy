@@ -278,7 +278,7 @@ impl NodeType for BrushNode {
         if name == TIMING {
             // The drawing that shows now, whether this node has its frames from
             // the timeline or from another node.
-            return Some(Data::Timing(eval.cel()?.name.as_str().into()));
+            return eval.shown().map(Data::Timing);
         }
         Some(Data::Shapes(Arc::new(eval.art()?.strokes.clone())))
     }

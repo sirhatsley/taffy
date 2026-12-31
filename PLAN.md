@@ -27,7 +27,7 @@ Status: 2026-12-30. The goal is one thin path through the whole program: **draw 
 | 18. Color, Matte and Generate nodes | Patterns, shapes and light from nothing, more ways to change colors, and nodes for where a picture shows | **Built**; to be tried. See `NODES.md` |
 | 19. Movable panels and workspaces | Panels that can be docked anywhere, share tabs or float, and named workspaces. A Color panel, and color models that zoom | **Built**; to be tried. See "Panels and workspaces" and "Colors" |
 | 20. Pictures and videos | Bitmaps on drawings, picture sequences and videos, copied into the project or referred to | **Built**; to be tried. See "Pictures and videos" |
-| 21. Drawing Peg, Path Peg, inputs in any order | Pegs as a node of their own in every drawing, a peg that travels along a path, and composites whose inputs can be dragged into order | **Built**; to be tried. See "Pegs", "Path Peg" and "Graph view" |
+| 21. Drawing Pegs, Path Peg, inputs in any order | Pegs as a node of their own in every drawing, a peg that travels along a path, and composites whose inputs can be dragged into order | **Built**; to be tried. See "Pegs", "Path Peg" and "Graph view" |
 | 22. Function Editor and more panels | Curves with handles, formulas, a Node Library, Node Groups, Properties, an X-Sheet, Drawings, Notes and History | **Built**; to be tried. See "Function Editor" and "The other panels" |
 | 23. Brushes | Flat nibs, stamps, edges, bristles and grain on strokes that stay curves, 73 brushes in a library, a stabilizer, and tools that change strokes | **Built**; to be tried. See "Brushes" |
 | 24. Named colors | Groups of colors that are made, named, changed and arranged in the program, with undo | **Built**; to be tried. See "Colors" |
@@ -80,7 +80,7 @@ cargo run --release -p studio-render --example brushes brushes.png
 | K, Y | Restyle: gives strokes the brush that is chosen now. Pick brush: goes on with that of a stroke |
 | [, ] | Smaller or larger brush or eraser. With a tool that has no size, this changes the Brush |
 | G, L | Fill, and lines that close gaps, which belong to the Fill node. Shift+click removes a fill |
-| P | Peg, which belongs to the Drawing Peg node |
+| P | Peg, which belongs to the Drawing Pegs node |
 | S | Sketch, with any brush |
 | H | Move the view |
 | Right click on the picture, or the side button of a pen. It can slip or take long; the menu opens where you pressed | Select another node, cut and paste, or follow a peg |
@@ -158,7 +158,7 @@ Tools belong to the selected node, and the bar at the top shows them with their 
 
 ## Brushes
 
-The **Brush** node has the strokes of a drawing. It gives its **Timing**, which is what says when each drawing shows, to the Fill, Sketch and Drawing Peg nodes. It also gives the strokes themselves, for nodes such as Draw On. Until December 2026 it was called Stroke.
+The **Brush** node has the strokes of a drawing. It gives its **Timing**, which is what says when each drawing shows, to the Fill, Sketch and Drawing Pegs nodes. It also gives the strokes themselves, for nodes such as Draw On. Until December 2026 it was called Stroke.
 
 The **Brushes** panel has every brush, with a picture of what it draws. It is for the Brush node and the Sketch node, whichever is selected. It is part of the Drawing workspace. In others, open it from the Window menu, or click the name of the brush in the bar at the top.
 
@@ -205,7 +205,7 @@ Sources: [Harmony: Brush Tool Properties](https://docs.toonboom.com/help/harmony
 
 ## Pegs
 
-Pegs belong to the **Drawing Peg** node, which every new drawing has. It gets its timing from the Brush node, like Fill and Sketch, so all of them change on the same frames. On older drawings, P adds it.
+Pegs belong to the **Drawing Pegs** node, which every new drawing has. It gets its timing from the Brush node, like Fill and Sketch, so all of them change on the same frames. On older drawings, P adds it.
 
 1. Select a drawing, press P, and click to place a peg. Drag it to move it. Its name is in the bar at the top.
 2. On the layer's other drawings, the first click places the same peg again.
@@ -213,13 +213,33 @@ Pegs belong to the **Drawing Peg** node, which every new drawing has. It gets it
 
 | Command | Node | Does |
 |---|---|---|
-| Follow a peg | Follow peg | Moves, turns and scales with it |
-| Follow a peg on a spring | Spring constraint | The same, but late, too far, and then settling. **Tension** is how hard it pulls, **Inertia** how much speed it keeps |
-| Stretch between two pegs | Two-point constraint | Keeps both ends on their peg. **Volume** makes it thinner as it gets longer |
+| Follow a peg | Follow Peg | Moves, turns and scales with it |
+| Follow a peg on a spring | Spring Constraint | The same, but late, too far, and then settling. **Tension** is how hard it pulls, **Inertia** how much speed it keeps |
+| Stretch between two pegs | Two-Point Constraint | Keeps both ends on their peg. **Volume** makes it thinner as it gets longer |
 
-**In the graph**, the Drawing Peg node has an output called **Pegs**, which goes into the composite of the drawing. So the pegs leave the drawing together with its picture. The composite has them as an output, too, and as soon as there is a peg, so does the outside of the drawing. Connect it to anything that uses a peg, and choose which one there. It works the other way round, too: choosing a peg in a list connects it, on every drawing of that layer. Taking the wire away leaves nothing to follow. Without the wire into the composite, nothing outside of the drawing gets its pegs.
+**In the graph**, the Drawing Pegs node has an output called **Pegs**, which goes into the composite of the drawing. So the pegs leave the drawing together with its picture. The composite has them as an output, too, and as soon as there is a peg, so does the outside of the drawing. Connect it to anything that uses a peg, and choose which one there. It works the other way round, too: choosing a peg in a list connects it, on every drawing of that layer. Taking the wire away leaves nothing to follow. Without the wire into the composite, nothing outside of the drawing gets its pegs.
 
 "Rest frame" is the frame on which everything stays where it was drawn. The constraints are modeled on the ones in Toon Boom Harmony. **Get Peg** gives a peg's place to any other node, as a point or as numbers.
+
+## Moving in steps
+
+Something can move at the same moments as the drawings change, such as a character whose feet shouldn't slide. Right-click the picture and choose one of these:
+
+| Command | Does |
+|---|---|
+| Move with each drawing | Moves what is selected once more at every new drawing on its layer |
+| Move at marks | The same at marks that you set, so it needs no drawings |
+
+Both add a **Peg**, which is selected: drag its handles to say what happens each time. They work from this frame on, which is the rest frame.
+
+- **Peg** is a movement, turn and scale that you set by hand. Connect its "Transformation" to a Timed Transform. Its "Peg" is a place, for Follow Peg and the constraints. With keyframes, each step uses what the Peg has when it happens.
+- **Timed Transform** puts the steps together. Moves and turns add up and sizes multiply, around a pivot that goes along. Its "Timing" takes that of a drawing, a Brush or Lip-Sync, or the marks of Timing Marks.
+- **Strength** says how much of it all is applied. It can have keyframes, and at 0 the picture is as it was drawn.
+- **Offset** is in frames. At -1, each step comes one frame before its drawing.
+- **Rest frame** is where the picture stays as it was drawn. Before it, the steps are taken back.
+- A new drawing is a step, also when a loop begins again. A held drawing and a gap aren't.
+- **Timing Marks** has a row on the timeline. The diamond beside "Mark" adds or removes one on this frame, and so does the menu of the row. Marks can be moved, copied and deleted there like keyframes, which is what they are saved as.
+- In the graph, a drawing has its **Timing** as an output beside its pegs. Connecting it does so for every drawing on the layer, and for those that are added later.
 
 ## Path Peg
 
@@ -508,9 +528,9 @@ Every node is in the lists of both the graph and the timeline, and can be dragge
 
 - **Brush, Sketch, Fill and Bitmap** get a layer, because they have drawings that need frames. None of them needs another: a Fill can be drawn with its own Line tool, and has a block and drawings of its own. An empty layer that is selected is used.
 - **To share the drawings of a Brush,** connect its Timing to one of them. That one leaves the timeline and shows on the frames of the Brush. If something was drawn with it already, this is refused, so that nothing gets lost. Added on the timeline beside a Brush, they are connected already.
-- **Drawing Peg and Draw On** work with a Brush, and say so while they aren't connected to one.
+- **Drawing Pegs and Draw On** work with a Brush, and say so while they aren't connected to one.
 - **Inside a drawing** there can be any number of each. The first one shares its strokes, sketches, fills and pegs with the others, and a later one, such as "Brush 2", has its own. A preset can go into a drawing, too, and nodes there can be grouped and deleted like anywhere else.
-- **On the timeline, with a layer of drawings selected,** they go into every drawing on that layer. With nothing selected, or no drawing on this frame, they are by themselves. Only a Drawing Peg and Draw On come with a new drawing then.
+- **On the timeline, with a layer of drawings selected,** they go into every drawing on that layer. With nothing selected, or no drawing on this frame, they are by themselves. Only a Drawing Pegs and Draw On come with a new drawing then.
 - **Lip-Sync** decides which drawing shows. It goes into the selected drawing, or is connected to the selected Brush.
 - **Values, pegs and composites** have no block, because they work on every frame. Adding one on the timeline puts it in the graph and selects it there.
 

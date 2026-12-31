@@ -129,11 +129,11 @@ What the user sees over the picture is part of the node type, so plugins have th
 - **Only for editing:** a node with `editor_only()` is left out unless the program calls `Compiler::set_editing`. Exports don't, so they can't include it by mistake.
 - **View options:** `view_options()` lists switches for the View menu, such as "Sketches". `Eval::shows` reads one. They belong to the user, not to the scene, and exports use the defaults.
 
-The brush, eraser, sketch, peg, fill and line tools are part of the Brush, Sketch, Drawing Peg and Fill nodes, in `crates/studio-compiler/src/drawing`. Brush and Sketch share theirs (`tools!` and `On` in `stroke.rs`). The program itself only knows how to move the view.
+The brush, eraser, sketch, peg, fill and line tools are part of the Brush, Sketch, Drawing Pegs and Fill nodes, in `crates/studio-compiler/src/drawing`. Brush and Sketch share theirs (`tools!` and `On` in `stroke.rs`). The program itself only knows how to move the view.
 
 ### Values and pegs
 
-`inputs()` and `outputs()` list sockets for values, and `output(eval, name)` works one out. In `Eval`, `number`, `point`, `color` and `peg` return what is connected, or the node's own value. `number_on` and `peg_on` do so on any frame of the scene. Values are only worked out when something asks, and are kept until the scene changes, together with any problems on the way. An output must give the type that the node lists for it: anything else counts as nothing, and is reported. `pegs.rs`, `path.rs` and `values.rs` have examples. A node in a drawing can also give only values, as Drawing Peg does. Its output has the type `Pegs`, which only a setting for a peg and a composite take. The compiler finds the place of the one that is chosen itself, so such a node has nothing to work out.
+`inputs()` and `outputs()` list sockets for values, and `output(eval, name)` works one out. In `Eval`, `number`, `point`, `color` and `peg` return what is connected, or the node's own value. `number_on` and `peg_on` do so on any frame of the scene. Values are only worked out when something asks, and are kept until the scene changes, together with any problems on the way. An output must give the type that the node lists for it: anything else counts as nothing, and is reported. `pegs.rs`, `path.rs` and `values.rs` have examples. A node in a drawing can also give only values, as Drawing Pegs does. Its output has the type `Pegs`, which only a setting for a peg and a composite take. The compiler finds the place of the one that is chosen itself, so such a node has nothing to work out.
 
 ### The catalog
 
@@ -173,7 +173,9 @@ A node asks for a file, one of a sequence, or a frame of a video with `Eval::pic
 
 ### Choosing drawings
 
-A value of the type `Timing` decides which cel of a drawing shows. The node saves a list called `timing`, and every part of the program reads that directly (`DATA_MODEL.md`), without asking the node. `lipsync.rs` is the example. The Brush node only passes the timing on.
+A value of the type `Timing` decides which cel of a drawing shows. The node saves a list called `timing`, and every part of the program reads that directly (`DATA_MODEL.md`), without asking the node. `lipsync.rs` is the example. The Brush node only passes the timing on. A drawing gives it as well, on a wire that starts at its group.
+
+An input of the type `Marks` is for nodes that do something at certain moments. It takes a timing, or marks that have no drawings, as Timing Marks gives them. `Eval::changes(name, after, until)` lists the frames where there is a new drawing or mark. A `Transformation` is a movement with a turn, a size and a pivot, which `Eval::transformation_on` reads. A peg isn't one, because it is a place. `moving.rs` uses all of these.
 
 **Authors don't handle depth.** Every node so far has a constant z, so the compiler takes care of it. Nodes whose z varies by position will get a second form of `sample` with the `limit` argument.
 

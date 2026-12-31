@@ -21,6 +21,7 @@ pub fn about(id: &str) -> &'static str {
         "blend" => "Mixes two pictures, such as by multiplying or adding them",
         // Transform
         "transform" => "Moves, turns and scales",
+        "timedTransform" => "Moves, turns and scales once more at each new drawing or mark",
         "flip" => "Mirrors from left to right, or from top to bottom",
         "crop" => "Cuts off what is outside a frame",
         "cornerPin" => "Pulls the four corners to any place",
@@ -104,6 +105,7 @@ pub fn about(id: &str) -> &'static str {
         "lensFlare" => "The spots of a bright light in a lens",
         // Pegs and constraints
         "getPeg" => "Gives the place of a drawing's peg to other nodes",
+        "peg" => "A movement, turn and scale that you set by hand, for other nodes to use",
         "pathPeg" => "A peg that travels along a path that you draw",
         "followPeg" => "Moves, turns and scales together with a peg",
         "spring" => "Follows a peg late, goes too far, and settles",
@@ -112,6 +114,7 @@ pub fn about(id: &str) -> &'static str {
         "number" => "A number that several settings can share",
         "point" => "A place, from two numbers",
         "color" => "A color that several settings can share",
+        "timingMarks" => "Moments that you set on the timeline, for what needs a timing without a drawing",
         "time" => "The number of the frame",
         "math" => "Calculates with two numbers",
         "mixColors" => "A color between two others",

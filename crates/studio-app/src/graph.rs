@@ -51,7 +51,9 @@ fn color_of(kind: ValueType) -> Color32 {
         ValueType::Color => Color32::from_rgb(204, 120, 236),
         ValueType::Peg | ValueType::Pegs => Color32::from_rgb(255, 146, 72),
         ValueType::Shapes => Color32::from_rgb(64, 204, 178),
+        ValueType::Transformation => Color32::from_rgb(255, 112, 128),
         ValueType::Timing => Color32::from_rgb(96, 190, 255),
+        ValueType::Marks => Color32::from_rgb(150, 220, 120),
     }
 }
 
@@ -2442,7 +2444,8 @@ mod tests {
         let on = |title: &str, layer: &str, active| (title.to_string(), Some(layer.to_string()), active);
         assert_eq!(all[1..7], [on("Fast blur", "effects", true), on("Opacity", "effects", false), on("a-1", "a", true), on("a-2", "a", false), on("b-1", "b", true), on("c-1", "c", true)]);
 
-        // Each has its own wires.
+        // Each has its own wires. The bar at the top is in front of what is under it.
+        t.drag(pos2(800.0, 300.0), pos2(800.0, 340.0), PointerButton::Middle, NONE);
         let (from, to) = (t.at("b", 'o'), t.at("Opacity", 'i'));
         t.drag(from, to, LEFT, NONE);
         assert!(t.wires().contains("Opacity=b") && !t.wires().contains("blur=b"), "{}", t.wires());
@@ -2717,7 +2720,7 @@ mod tests {
                 all.join(", ")
             })
         };
-        assert_eq!(wires(&mut t), "Composite > Get Peg, Drawing Peg > Composite");
+        assert_eq!(wires(&mut t), "Composite > Get Peg, Drawing Pegs > Composite");
         // Without that, nothing gets them, until they are connected again.
         let end = |t: &mut Test, title: &str, out: bool| {
             t.look(|graph, level| {
@@ -2729,10 +2732,10 @@ mod tests {
         let composite = end(&mut t, "Composite", false);
         t.drag(composite, pos2(composite.x, 590.0), LEFT, NONE);
         assert_eq!((wires(&mut t), uses(&t).is_some()), (String::new(), true));
-        let (peg, composite) = (end(&mut t, "Drawing Peg", true), end(&mut t, "Composite", false));
+        let (peg, composite) = (end(&mut t, "Drawing Pegs", true), end(&mut t, "Composite", false));
         t.drag(peg, composite, LEFT, NONE);
         assert_eq!(t.said.take(), None);
-        assert_eq!(wires(&mut t), "Composite > Get Peg, Drawing Peg > Composite");
+        assert_eq!(wires(&mut t), "Composite > Get Peg, Drawing Pegs > Composite");
         // Taking it away from what uses it leaves nothing to follow.
         let wire = t.editor.scene().wires.iter().find(|(_, w)| w.output == cmd::PEGS && w.socket == "peg").unwrap().0.clone();
         t.editor.apply(cmd::disconnect(t.editor.scene(), &wire).unwrap()).unwrap();

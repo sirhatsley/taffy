@@ -33,7 +33,7 @@ impl NodeType for DrawingPeg {
         DRAWING_PEG
     }
     fn label(&self) -> &str {
-        "Drawing Peg"
+        "Drawing Pegs"
     }
     fn group(&self) -> &str {
         "Drawing"

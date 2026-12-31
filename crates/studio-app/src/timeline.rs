@@ -12,7 +12,7 @@ use crate::sounds::Sounds;
 use crate::tags;
 use crate::theme;
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, CursorIcon, Event, FontId, Key, Modifiers, Painter, PointerButton, Pos2, Rect, Sense, Shape, Stroke,
+    self, Align2, Color32, CornerRadius, CursorIcon, Event, FontId, Key, KeyboardShortcut, Modifiers, Painter, PointerButton, Pos2, Rect, Sense, Shape, Stroke,
     StrokeKind, Ui, Vec2, pos2, vec2,
 };
 use std::borrow::Cow;
@@ -45,9 +45,50 @@ pub enum Action {
     Refer(bool),
     /// Selects a node inside a drawing on a layer, or one in the graph.
     Inside { layer: Option<Id>, node: Id },
-    /// Adds an empty layer above a row, or at the front.
-    NewLayer { above: Option<Id> },
+    /// Adds an empty layer or group above a row, or at the front.
+    New { what: NewRow, above: Option<Id> },
     Say(String),
+}
+
+/// An empty row to add.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NewRow {
+    Layer,
+    Group,
+}
+
+impl NewRow {
+    pub fn label(self) -> &'static str {
+        match self {
+            NewRow::Layer => "New layer",
+            NewRow::Group => "New group",
+        }
+    }
+    pub fn icon(self) -> &'static Icon {
+        match self {
+            NewRow::Layer => &theme::icons::LAYER,
+            NewRow::Group => &theme::icons::NEW_GROUP,
+        }
+    }
+    /// These work everywhere in the program.
+    pub fn keys(self) -> KeyboardShortcut {
+        let key = match self {
+            NewRow::Layer => Key::N,
+            NewRow::Group => Key::G,
+        };
+        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), key)
+    }
+}
+
+/// Entries of a menu that add an empty layer or group.
+fn new_rows(ui: &mut Ui, above: Option<&Id>, actions: &mut Vec<Action>) {
+    for what in [NewRow::Layer, NewRow::Group] {
+        let keys = ui.ctx().format_shortcut(&what.keys());
+        if ui.add(egui::Button::new(what.label()).shortcut_text(keys)).clicked() {
+            actions.push(Action::New { what, above: above.cloned() });
+            ui.close();
+        }
+    }
 }
 
 /// What the timeline shows.
@@ -538,6 +579,11 @@ impl Timeline {
         self.fit = true;
     }
 
+    /// Shows what is in a group.
+    pub fn open_group(&mut self, id: &Id) {
+        self.closed.remove(id);
+    }
+
     fn select_blocks(&mut self, ids: impl IntoIterator<Item = Id>) {
         self.blocks = ids.into_iter().collect();
         self.keys.clear();
@@ -601,7 +647,7 @@ impl Timeline {
         if rates > 0.0 {
             self.rates(ui, across(ruler.bottom(), rates), frames, scene, player, &mut actions);
         }
-        self.corner(ui, Rect::from_min_max(rect.min, split));
+        self.corner(ui, Rect::from_min_max(rect.min, split), look.selected, &mut actions);
         // Dragging on the ruler shouldn't make it jump.
         if !player.playing() {
             self.frame = player.frame();
@@ -1213,9 +1259,7 @@ impl Timeline {
         }
         let any = !blocks.is_empty() || !keys.is_empty();
         let sounds = !self.sounds.ids.is_empty();
-        if entry(ui, true, "New layer", "") {
-            actions.push(Action::NewLayer { above: row.clone() });
-        }
+        new_rows(ui, row.as_ref(), actions);
         ui.menu_button("Import", |ui| {
             let mut refers = look.refers;
             if let Some(what) = crate::imports::menu(ui, &mut refers) {
@@ -1675,10 +1719,7 @@ impl Timeline {
             }
             sense.context_menu(|ui| {
                 ui.set_min_width(210.0);
-                if ui.button("New layer").clicked() {
-                    actions.push(Action::NewLayer { above: Some(row.id.clone()) });
-                    ui.close();
-                }
+                new_rows(ui, Some(row.id), actions);
                 for (name, keys, command) in [
                     ("Add...", "Shift+A", Command::Add),
                     ("Place a node...", "Shift+P", Command::Place),
@@ -1738,10 +1779,7 @@ impl Timeline {
             let empty = ui.interact(below, ui.scope_id().with("below the rows"), Sense::click());
             empty.context_menu(|ui| {
                 ui.set_min_width(210.0);
-                if ui.button("New layer").clicked() {
-                    actions.push(Action::NewLayer { above: None });
-                    ui.close();
-                }
+                new_rows(ui, None, actions);
                 if ui.add(egui::Button::new("Add...").shortcut_text("Shift+A")).clicked() {
                     commands.push(Command::Add);
                     ui.close();
@@ -1961,6 +1999,7 @@ mod tests {
         selected: Option<Id>,
         inside: Option<Id>,
         said: Option<String>,
+        new: Option<(NewRow, Option<Id>)>,
         sounds: Sounds,
         time: f64,
         /// Where each text was painted last.
@@ -1992,7 +2031,7 @@ mod tests {
                 editor.apply(t).unwrap();
             }
             let (ctx, timeline, player) = (egui::Context::default(), Timeline::new(), Player::new(48, [24, 1]));
-            let mut t = Test { ctx, timeline, player, editor, registry: Registry::builtin(), selected: None, inside: None, said: None, sounds: Sounds::default(), time: 0.0, texts: vec![] };
+            let mut t = Test { ctx, timeline, player, editor, registry: Registry::builtin(), selected: None, inside: None, said: None, new: None, sounds: Sounds::default(), time: 0.0, texts: vec![] };
             t.frame(vec![Event::PointerMoved(pos2(1000.0, 390.0))], NONE);
             t.frame(vec![], NONE);
             t
@@ -2023,7 +2062,8 @@ mod tests {
                     Action::Part { layer, kind, add: true } => {
                         self.editor.apply(cmd::add_part_to_layer(self.editor.scene(), &layer, &Node::new(&kind)).unwrap()).unwrap();
                     }
-                    Action::Part { .. } | Action::Import { .. } | Action::Refer(_) | Action::NewLayer { .. } => {}
+                    Action::Part { .. } | Action::Import { .. } | Action::Refer(_) => {}
+                    Action::New { what, above } => self.new = Some((what, above)),
                 }
             }
         }
@@ -2668,6 +2708,17 @@ mod tests {
         t.timeline.shows.layer_onion = false;
         t.click(button(&t, 1), NONE);
         assert!(on(&t) == [true; 3] && t.selected.is_some());
+    }
+
+    #[test]
+    fn the_corner_has_buttons_for_new_layers_and_groups() {
+        let mut t = Test::new();
+        t.click(t.name(1), NONE);
+        let selected = t.selected.clone();
+        for (x, what) in [(NAMES - 38.0, NewRow::Layer), (NAMES - 15.0, NewRow::Group)] {
+            t.click(pos2(x, RULER / 2.0), NONE);
+            assert_eq!(t.new.take(), Some((what, selected.clone())));
+        }
     }
 
     #[test]

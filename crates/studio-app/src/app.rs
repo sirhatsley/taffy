@@ -18,7 +18,7 @@ use crate::render::Render;
 use crate::scenes::Scenes;
 use crate::sounds::{KINDS, Sounds};
 use crate::speech::Listening;
-use crate::timeline::{self, Action, Timeline};
+use crate::timeline::{self, Action, NewRow, Timeline};
 use crate::viewport::{Gpu, PenEvent, Source, Viewport};
 use crate::presets;
 use crate::start::Start;
@@ -450,17 +450,24 @@ impl Open {
         }
     }
 
-    /// Adds an empty layer above a row, or else at the front.
-    fn new_layer(&mut self, row: Option<Id>) {
+    /// Adds an empty layer or group above a row, or into it if it's a group. Without
+    /// one, it goes to the front.
+    fn new_row(&mut self, what: NewRow, row: Option<Id>) {
         let scene = self.editor.scene();
         let (parent, place) = timeline::above(scene, row.as_ref());
-        let name = graph::layer_name(scene);
         self.player.pause();
-        let added = cmd::add_layer(scene, &parent, &name);
+        let added = match what {
+            NewRow::Layer => cmd::add_layer(scene, &parent, &graph::layer_name(scene)),
+            NewRow::Group => cmd::add_group(scene, &parent, &timeline::free_name(scene, "group")),
+        };
         match added.and_then(|new| timeline::placed(scene, new, place)) {
-            Ok((change, layer)) => {
+            Ok((change, new)) => {
                 if self.apply(Ok::<_, String>(change)) {
-                    self.selected = Some(layer);
+                    self.timeline.open_group(&parent);
+                    match what {
+                        NewRow::Layer => self.selected = Some(new),
+                        NewRow::Group => self.select_row(new),
+                    }
                 }
             }
             Err(e) => self.say(e.to_string()),
@@ -1533,6 +1540,12 @@ impl Open {
         } else if shortcut(&UNDO) && !self.presets.undo(false) {
             self.undo(false);
         }
+        // These come before the graph's Ctrl+G, which is part of one.
+        for what in [NewRow::Layer, NewRow::Group] {
+            if shortcut(&what.keys()) {
+                self.new_row(what, self.selected.clone());
+            }
+        }
         let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
         // Holding a key repeats it, which only counts for sizes.
         let first = |key| ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: k, pressed: true, repeat: false, .. } if *k == key)));
@@ -1787,7 +1800,7 @@ impl Open {
                 Action::Inside { layer, node } => {
                     self.go_inside(layer, node);
                 }
-                Action::NewLayer { above } => self.new_layer(above),
+                Action::New { what, above } => self.new_row(what, above),
                 Action::Import { what, layer, frame } => self.import(what, layer, frame),
                 Action::Refer(on) => self.imports.refer = on,
                 Action::Say(text) => self.say(text),
@@ -1973,8 +1986,11 @@ impl Open {
             theme::divider(ui);
             self.onion_controls(ui);
             theme::divider(ui);
-            if theme::button(ui, &theme::icons::LAYER, word("New layer"), false).on_hover_text("Add an empty layer above the selected one").clicked() {
-                self.new_layer(self.selected.clone());
+            for (what, hint) in [(NewRow::Layer, "Add an empty layer above the selected one"), (NewRow::Group, "Add an empty group above the selected layer, or in the selected group")] {
+                let hint = format!("{} ({})\n{hint}", what.label(), ui.ctx().format_shortcut(&what.keys()));
+                if theme::button(ui, what.icon(), word(what.label()), false).on_hover_text(hint).clicked() {
+                    self.new_row(what, self.selected.clone());
+                }
             }
             let place = theme::button(ui, &theme::icons::PLACE, word("Place node"), false).on_hover_text("Place node\nPut a block on this frame with a node or drawing that is already there (Shift+P)");
             if place.clicked() {
@@ -3183,7 +3199,7 @@ mod tests {
         // The tool stays for the next layer with drawings.
         open.pick(Pick::Row(layer));
         assert!(open.tool_key('E'));
-        open.new_layer(open.selected.clone());
+        open.new_row(NewRow::Layer, open.selected.clone());
         open.new_drawing();
         open.choose_tool();
         assert_eq!((kind(&open), open.controls.tool().unwrap().name), (STROKE.into(), "eraser"));
@@ -3280,10 +3296,38 @@ mod tests {
         assert_eq!([press(&mut open, Key::L), press(&mut open, Key::E), press(&mut open, Key::E)], [fill("line"), stroke("eraser"), fill("line")]);
         // But not to another layer.
         press(&mut open, Key::E);
-        open.new_layer(open.selected.clone());
+        open.new_row(NewRow::Layer, open.selected.clone());
         open.new_drawing();
         assert_ne!(open.selected.as_ref(), Some(&layer));
         assert_eq!(press(&mut open, Key::E), stroke("brush"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn layers_and_groups_have_shortcuts() {
+        let (dir, mut open) = fresh();
+        let mut screen = Screen { ctx: egui::Context::default(), time: 0.0 };
+        let mut press = |open: &mut Open, key| {
+            let modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
+            let event = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+            screen.redraw(open, vec![egui::Event::ModifiersChanged(modifiers), event(true)]);
+            screen.redraw(open, vec![event(false), egui::Event::ModifiersChanged(Modifiers::NONE)]);
+            open.selected.clone().unwrap()
+        };
+        let rows = |open: &Open, group: &Id| open.editor.scene().groups[group].rows.clone();
+        let old = rows(&open, &Id::root());
+        // Above what is selected, and into a group.
+        let group = press(&mut open, Key::G);
+        assert_eq!(rows(&open, &Id::root()), [vec![group.clone()], old.clone()].concat());
+        let first = press(&mut open, Key::N);
+        let second = press(&mut open, Key::N);
+        let inner = press(&mut open, Key::G);
+        assert_eq!(rows(&open, &group), [inner.clone(), second, first]);
+        assert!(open.editor.scene().groups.contains_key(&inner));
+        for _ in 0..4 {
+            open.undo(false);
+        }
+        assert_eq!(rows(&open, &Id::root()), old);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -3406,7 +3450,7 @@ mod tests {
         let pegs = |open: &Open| current_cel(open).unwrap().art.as_ref().unwrap().pegs.clone();
         assert_eq!((pegs(&open).len(), pegs(&open)[0].at), (1, [120.0, 90.0]));
         // Pressing on it takes it along instead of making another one.
-        open.new_layer(open.selected.clone());
+        open.new_row(NewRow::Layer, open.selected.clone());
         open.new_drawing();
         let sword = open.selected.clone().unwrap();
         assert_eq!(crate::fields::pegs(open.editor.scene())[0].0, "layer 1 / peg-1");
@@ -3462,7 +3506,7 @@ mod tests {
         open.player.seek(9);
         draw(&mut open, STROKE, "brush", &LINE, false);
         assert_eq!(parts(&open).len(), 6);
-        open.new_layer(open.selected.clone());
+        open.new_row(NewRow::Layer, open.selected.clone());
         open.new_drawing();
         assert_eq!(parts(&open).len(), 5);
         // Changing the usual drawing. It is there after opening the project again.
@@ -3474,7 +3518,7 @@ mod tests {
         assert!(!open.presets.is_open() && open.editor.scene().presets.len() == 2);
         open.save().unwrap();
         let mut again = Open::load(&dir, 0).unwrap();
-        again.new_layer(again.selected.clone());
+        again.new_row(NewRow::Layer, again.selected.clone());
         again.new_drawing();
         assert_eq!(parts(&again).len(), 6);
         std::fs::remove_dir_all(&dir).unwrap();

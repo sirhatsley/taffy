@@ -407,7 +407,7 @@ These keys work while the pointer is over the timeline:
 |---|---|
 | Shift+A, or right-click an empty place | Add a drawing, any node, a layer, a group or a sound. A drawing or an effect goes on the selected layer if there is room and it holds the same kind, and otherwise gets a new layer in front. A right click adds at the frame that was clicked. See "Adding nodes" |
 | Shift+P, or "Place node" | Put a block on this frame with something that exists: an effect that is only in the graph, or a drawing or effect that has blocks already. It always goes on the layer it is on, since nothing can be on two |
-| Right-click a block or a name, then "Connect to..." | Connect it to a node in the same group without opening the graph: a drawing to a deformer, or a deformer to a certain composite. The list has every input that fits, with a search box. The block of a drawing connects the whole drawing, not only its Brush. The name of a layer connects everything on it |
+| Right-click a block or a name, then "Connect to..." | Connect it to a node in the same group without opening the graph: a drawing to a deformer, or a deformer to a certain composite. An effect that is picked moves to right after what is connected to it, before whatever came next. The list has every input that fits, with a search box. The block of a drawing connects the whole drawing, not only its Brush. The name of a layer connects everything on it |
 | Drag a block | Move it, also to another layer. With Ctrl, copy it |
 | Drag its start or end | Trim it, or hold it for longer |
 | Drag the line between two drawings | Change when the second one starts |
@@ -582,7 +582,7 @@ Tag a node, a drawing or a group with one of eight colors: Strawberry, Orange, L
 - Duplicating something that is on a layer makes a new layer for the copy.
 - Only composites take several wires. Every other input takes one, or several from nodes that share a layer. Connecting something else replaces it, and what was there goes back to the group's composite. F with several things selected joins them with a new composite.
 - Older scenes get composite nodes when opened, for groups and wherever an effect had several wires. Once saved again, older versions of the program can't open them.
-- An effect that isn't connected to anything shows nothing. Its first input brings it into the picture, in that input's place.
+- A new effect goes after the composite, so it changes the whole group. Connecting a drawing to it moves it to right after that drawing, and dropping it on a wire puts it there. One that isn't connected to anything shows nothing.
 - Effects added here work on every frame, unless they get blocks on the timeline.
 - Copied layers show the same drawings as the originals, so drawing on one changes both. Their nodes are separate, with their own settings and wires.
 - Bypassing is not saved, and has no effect on `render`.

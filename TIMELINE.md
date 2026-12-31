@@ -102,7 +102,10 @@ A scene can change its rate at any frame. "On twos" from frame 9 means that fram
 An animator should see their drawing without opening the graph.
 
 - Every group has a pass-through composite node, and shows its result.
-- The first node on a layer is wired to its group's composite automatically, even if there are effects between the composite and the output.
+- The first drawing on a layer is wired to its group's composite automatically, even if there are effects between the composite and the output.
+- An effect goes between the composite and the output of its group, so at first it changes everything in the group. A second one comes after the first.
+- "Connect to..." moves an effect to where it changes only what was connected: right after that, and before what came next. If a drawing went to the composite, the effect is now between the two. What was on either side of the effect before is connected.
+- Deleting an effect after the composite never takes the rest of the group with it.
 - An automatic wire is removed when the node's output is wired somewhere else. Otherwise the torso would be drawn twice: once deformed and once not.
 - Automatic wires are darker than manual ones in the graph. A manual wire is never removed automatically.
 
@@ -157,8 +160,8 @@ Character composite
 | 3 | `legs-1` is wired to the character composite, and one frame long |
 | 4-5 | `legs-1` grows to 8 frames and gains cels; fills use the same cel names |
 | 6-7 | The torso, arms and legs all show without opening the graph |
-| 8 | The deformers exist but have no input, so they output nothing |
-| 9 | Each new wire replaces an automatic one. Arms bend with their own deformer, then follow the torso's |
+| 8 | Each deformer comes after its group's composite, so for now it bends the whole group |
+| 9 | Connecting something to a deformer moves it there. Arms bend with their own deformer, then follow the torso's |
 
 ## 12. Effect on the compiler
 

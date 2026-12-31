@@ -108,7 +108,7 @@ impl Builder {
 
     /// Wires something that just got its first block. It starts out like what the
     /// layer has before it, or else after it. On an empty layer, it goes to the
-    /// group's composite.
+    /// group's composite, or after that if it is an effect.
     pub(super) fn wire_new(&mut self, id: &Id, layer: &Id, start: i32) -> Result<()> {
         let blocks = self.scene.layers.get(layer).into_iter().flat_map(|l| &l.blocks).filter_map(|b| self.scene.blocks.get(b)).filter(|b| b.places != *id);
         let near = blocks.min_by_key(|b| if b.start <= start { (0, i64::from(start) - i64::from(b.start)) } else { (1, i64::from(b.start)) });
@@ -118,6 +118,9 @@ impl Builder {
         }
         // A layer that isn't part of anything yet.
         let Some(home) = parent(&self.scene, layer) else { return Ok(()) };
+        if self.scene.is_effect(id) {
+            return self.put_last(id, &home);
+        }
         let composite = match self.composite(&home) {
             Some(id) => id,
             None => self.add_composite(&home, false)?,
@@ -144,6 +147,8 @@ impl Builder {
     /// Otherwise it goes back to its group's composite.
     pub(super) fn take_out(&mut self, id: &Id, layer: Option<&Id>, reconnect: bool) {
         let beside: Vec<Id> = layer.into_iter().flat_map(|l| self.scene.placed_on(l)).filter(|o| *o != id).cloned().collect();
+        // Nothing else would bring the group back.
+        let reconnect = reconnect || self.is_after_composite(id);
         let all: Vec<Arc<Wire>> = self.scene.wires.values().filter(|w| self.is_outer(w, id)).cloned().collect();
         self.unwire(|w| all.iter().any(|a| **a == *w));
         let (outputs, inputs): (Vec<_>, Vec<_>) = all.iter().partition(|w| w.from == *id);

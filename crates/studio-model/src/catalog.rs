@@ -3,7 +3,7 @@
 //! like a node that comes with the program.
 
 use crate::commands::{DRAWING_PEG, PEGS, STROKE};
-use crate::{IMAGE, Node, Scene, TIMING};
+use crate::{IMAGE, Id, Node, Scene, TIMING};
 use std::collections::BTreeMap;
 
 /// What a wire carries. Apart from images, everything is worked out on the CPU
@@ -65,6 +65,8 @@ pub struct NodeInfo {
     pub inputs: Vec<(String, ValueType)>,
     /// Everything besides the picture.
     pub outputs: Vec<(String, ValueType)>,
+    /// Whether it changes a picture, or puts several together.
+    pub takes_picture: bool,
     pub makes_picture: bool,
     /// Whether it has drawings, or shows those of another node.
     pub in_drawing: bool,
@@ -113,6 +115,11 @@ impl Scene {
     /// Whether a type of node has the pegs of drawings.
     pub fn has_drawing_pegs(&self, kind: &str) -> bool {
         self.catalog.newest(kind).map_or(kind == DRAWING_PEG, |i| i.in_drawing && i.output(PEGS) == Some(ValueType::Pegs))
+    }
+    /// Whether something is an effect, which changes the picture that it gets.
+    pub fn is_effect(&self, id: &Id) -> bool {
+        let node = self.nodes.get(id).filter(|n| !n.draws() && n.kind != crate::commands::COMPOSITE);
+        node.is_some_and(|n| self.catalog.newest(&n.kind).is_some_and(|i| i.takes_picture))
     }
     /// Whether a type of node makes a picture. If it isn't known, the nodes that are
     /// there already tell.

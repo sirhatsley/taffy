@@ -151,11 +151,83 @@ pub fn upgrade(scene: &Scene, version: u32) -> Transaction {
     b.done("Upgrade")
 }
 
+/// Puts an effect right after something, before whatever that went to. So it changes
+/// that and nothing else. The effect leaves the place where it was, and what was on
+/// either side of it there is connected. A layer stands for everything on it.
+pub fn apply(scene: &Scene, effect: &Id, from: &Id) -> Result<Transaction> {
+    let from = super::ends(scene, from);
+    if from.iter().any(|id| feeds(scene, effect, id)) {
+        return Err(Refused::Loop);
+    }
+    let mut b = Builder::new(scene);
+    let mut next = b.lift(effect, &from);
+    next.extend(b.unwire(|w| w.is_image() && w.to != *effect && from.contains(&w.from)));
+    from.iter().for_each(|id| b.wire_once(id, effect, IMAGE, false));
+    for w in next {
+        // What else goes there needs a composite, if it can't take several.
+        let others = b.wires(|o| o.is_image() && o.to == w.to && o.from != *effect);
+        if !others.is_empty() && !takes_several(&b.scene, &w.to) {
+            let home = parent(scene, effect).ok_or(Refused::NotHere)?;
+            let both = Id::new("n");
+            b.push(Edit::Node(both.clone(), Some(Arc::new(Node::new(super::COMPOSITE)))));
+            b.edit_group(&home, |g| g.nodes.push(both.clone()))?;
+            for (id, other) in others {
+                b.push(Edit::Wire(id, Some(Arc::new(Wire { to: both.clone(), ..Wire::clone(&other) }))));
+            }
+            b.wire(effect, &both, IMAGE, false);
+            b.wire(&both, &w.to, IMAGE, false);
+        } else {
+            b.wire_once(effect, &w.to, IMAGE, w.automatic);
+        }
+    }
+    b.restore_automatic(effect);
+    Ok(b.done("Connect"))
+}
+
 const OFFSET: f32 = 30.0;
 /// How far apart things that follow each other are in the graph.
 const STEP: f32 = 214.0;
 
 impl Builder {
+    /// Puts an effect after everything else that a group shows, right before its output.
+    pub(super) fn put_last(&mut self, id: &Id, home: &Id) -> Result<()> {
+        if self.scene.wires.values().any(|w| w.is_image() && (w.from == *id || w.to == *id)) {
+            return Ok(());
+        }
+        let composite = match self.composite(home) {
+            Some(id) => id,
+            None => self.add_composite(home, false)?,
+        };
+        let before: Vec<Id> = self.unwire(|w| w.is_image() && w.to == *home).into_iter().map(|w| w.from.clone()).collect();
+        // Without anything there, the output was disconnected.
+        for from in if before.is_empty() { vec![composite] } else { before } {
+            self.wire(&from, id, IMAGE, true);
+        }
+        self.wire(id, home, IMAGE, true);
+        Ok(())
+    }
+
+    /// Whether an effect changes the whole group that it is in.
+    pub(super) fn is_after_composite(&self, id: &Id) -> bool {
+        let composite = parent(&self.scene, id).and_then(|home| self.composite(&home));
+        composite.is_some_and(|c| c != *id && feeds(&self.scene, &c, id))
+    }
+
+    /// Takes an effect out of the picture, and connects what was on either side of it.
+    /// If it changes one of `from` already, or something that shares a layer with one,
+    /// it keeps that, and this returns the wires that went on from there.
+    pub(super) fn lift(&mut self, id: &Id, from: &[Id]) -> Vec<Arc<Wire>> {
+        let outputs = self.unwire(|w| w.is_image() && w.from == *id);
+        let scene = self.scene.clone();
+        if scene.wires.values().any(|w| w.is_image() && w.to == *id && from.iter().any(|f| w.from == *f || super::beside(&scene, &w.from, f))) {
+            return outputs;
+        }
+        for input in self.unwire(|w| w.is_image() && w.to == *id) {
+            outputs.iter().for_each(|o| self.wire_once(&input.from, &o.to, &o.socket, input.automatic && o.automatic));
+        }
+        vec![]
+    }
+
     /// Hands the wires and the place of each layer to what is on it.
     fn split_layers(&mut self) {
         // An empty layer let everything through.
@@ -477,12 +549,16 @@ pub fn add_graph_node(scene: &Scene, group: &Id, mut node: Node, position: impl 
     Ok((b.done("Add node"), id))
 }
 
-/// Sends something that makes a picture by itself to its group's composite, where
-/// it is behind everything that has a row. Does nothing if it goes somewhere already.
+/// Brings something new into the picture. An effect goes between its group's
+/// composite and output, so that it changes the whole group. What makes a picture by
+/// itself goes to the composite, where it is behind everything that has a row. Does
+/// nothing if it goes somewhere already.
 pub fn show(scene: &Scene, id: &Id) -> Result<Transaction> {
     let home = parent(scene, id).ok_or(Refused::NotHere)?;
     let mut b = Builder::new(scene);
-    if !scene.wires.values().any(|w| w.is_picture() && w.from == *id) {
+    if scene.is_effect(id) {
+        b.put_last(id, &home)?;
+    } else if !scene.wires.values().any(|w| w.is_picture() && w.from == *id) {
         let composite = match b.composite(&home) {
             Some(id) => id,
             None => b.add_composite(&home, false)?,
@@ -522,6 +598,9 @@ pub fn rename(scene: &Scene, id: &Id, name: &str) -> Result<Transaction> {
 /// on it.
 pub fn insert(scene: &Scene, node: &Id, from: &Id, to: &Id) -> Result<Transaction> {
     let mut b = Builder::new(scene);
+    if b.is_after_composite(node) {
+        b.lift(node, &[]);
+    }
     b.unwire(|w| w.is_image() && w.from == *node && w.automatic);
     let from = super::ends(scene, from);
     let before = b.unwire(|w| from.contains(&w.from) && w.to == *to && w.is_image());

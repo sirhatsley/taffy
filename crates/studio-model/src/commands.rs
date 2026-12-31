@@ -598,6 +598,10 @@ pub fn connect(scene: &Scene, from: &Id, to: &Id, socket: &str) -> Transaction {
 
 impl Builder {
     fn connect(&mut self, from: &Id, to: &Id, socket: &str) {
+        // An effect on the whole group makes way, or the rest of the group would be gone.
+        if self.scene.is_effect(to) && self.is_after_composite(to) && !self.is_after_composite(from) && parent(&self.scene, from).and_then(|home| self.composite(&home)).as_ref() != Some(from) {
+            self.lift(to, &[]);
+        }
         let scene = self.scene.clone();
         let places = self.unwire(|w| w.is_image() && w.from == *from && w.automatic);
         let is_output = scene.groups.contains_key(to);

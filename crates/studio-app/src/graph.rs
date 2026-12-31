@@ -1038,13 +1038,15 @@ impl Graph {
         let i = level.find(id).filter(|i| *i != 0)?;
         let item = &level.items[i];
         let unused = |l: &level::Link| l.from != i || l.automatic || l.value.is_some();
-        if !item.takes_input || !item.links.is_empty() || !level.links.iter().all(unused) {
+        // One that was only added changes the whole group, and can still go anywhere.
+        let new = item.links.is_empty() || item.kind == Kind::Effect && item.links.iter().all(|l| level.links[*l].automatic);
+        if !item.takes_input || !new || !level.links.iter().all(unused) {
             return None;
         }
         // Close is enough.
         let rect = self.item_rect(item).expand(REACH);
         let mut best = None;
-        for (l, _) in level.links.iter().enumerate().filter(|(_, l)| l.from != i && !l.crossing && !l.through && l.value.is_none()) {
+        for (l, _) in level.links.iter().enumerate().filter(|(_, l)| l.from != i && l.to != i && !l.crossing && !l.through && l.value.is_none()) {
             let near = self.link_curve(level, l).into_iter().filter(|p| rect.contains(*p)).map(|p| p.distance(pointer));
             if let Some(d) = near.reduce(f32::min).filter(|d| best.is_none_or(|(b, _)| *d < b)) {
                 best = Some((d, l));
@@ -1920,9 +1922,10 @@ impl Graph {
                     // The others draw on the frames of the Brush they are connected to.
                     let own = drawn(node).then(|| Id::new("a").to_string());
                     let (t, id) = cmd::add_graph_node(s, level.group, Node { own, ..node.clone() }, at)?;
-                    // Something that needs no input shows right away.
+                    // Something that needs no input shows right away. An effect changes the
+                    // whole group, until it is connected to something in it.
                     let makes = registry.get(&node.kind, node.kind_version).is_some_and(|t| t.role() == Role::Source);
-                    let shows = makes && level.has_rows && adding.wire.is_none();
+                    let shows = adding.wire.is_none() && (makes && level.has_rows || s.with(&t).is_effect(&id));
                     (if shows { t.then(s, |s| cmd::show(s, &id))? } else { t }, id)
                 }
                 New::Drawing if !level.has_rows => placed(cmd::add_preset(s, level.group, &Preset::drawing_id(), "drawing", frame)?)?,
@@ -2302,7 +2305,7 @@ mod tests {
         let mut t = Test::new();
         assert_eq!(t.wires(), "Output=a+b+c");
         t.add(pos2(120.0, 520.0), "opa");
-        assert_eq!(t.wires(), "Output=a+b+c", "a new effect shows nothing yet");
+        assert_eq!(t.wires(), "Output=Opacity Output=a+b+c", "a new effect changes everything");
         t.key(NONE, Key::Home);
 
         let (from, to) = (t.at("b", 'o'), t.at("Opacity", 'i'));
@@ -2469,6 +2472,7 @@ mod tests {
         t.drag(from, to, LEFT, NONE);
         assert!(t.wires().contains("Opacity=b") && !t.wires().contains("blur=b"), "{}", t.wires());
         // Selecting one selects its layer, and tells which node it is.
+        t.key(NONE, Key::Home);
         let at = t.at("Opacity", 't');
         t.click(at, NONE);
         let opacity = t.editor.scene().placed_on(&fx)[1].clone();
@@ -2817,7 +2821,7 @@ mod tests {
         t.drag(from, pos2(870.0, 40.0), LEFT, NONE);
         t.frame(vec![Event::Text("gradient".into())], NONE);
         t.key(NONE, Key::Enter);
-        assert_eq!(t.wires(), "Output=a+b+c+Clouds");
+        assert_eq!(t.wires(), "Output=Set Opacity Output=a+b+c+Clouds");
         assert!(t.editor.scene().wires.values().any(|w| w.socket == studio_model::MATTE));
     }
 

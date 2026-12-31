@@ -1314,6 +1314,7 @@ impl Registry {
             let info = NodeInfo {
                 inputs: node.inputs().iter().map(|s| (s.name.to_string(), s.kind)).chain(settings).collect(),
                 outputs: node.outputs().iter().map(|s| (s.name.to_string(), s.kind)).collect(),
+                takes_picture: !matches!(node.role(), Role::Source | Role::Value),
                 makes_picture: node.role() != Role::Value,
                 in_drawing: node.in_drawing(),
             };

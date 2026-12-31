@@ -48,8 +48,12 @@ pub fn targets(scene: &Scene, registry: &Registry, from: &Id, frame: i32) -> Vec
     out
 }
 
-/// Connects something to one of its [`targets`].
+/// Connects something to one of its [`targets`]. An effect moves to where it changes
+/// only that: right after it, and before what came next.
 pub fn connect_to(scene: &Scene, from: &Id, target: &Target) -> Result<Transaction, String> {
+    if target.ends == (PICTURE, PICTURE) && scene.is_effect(&target.to) {
+        return cmd::apply(scene, &target.to, from).map_err(|e| e.to_string());
+    }
     connect(scene, from, &target.to, target.ends).map_err(|e| e.to_string())
 }
 
@@ -114,7 +118,9 @@ mod tests {
     }
 
     fn test() -> Test {
-        Test { editor: Editor::new(Scene::new("Shot", 48)), registry: Registry::builtin() }
+        let (mut editor, registry) = (Editor::new(Scene::new("Shot", 48)), Registry::builtin());
+        editor.set_catalog(registry.catalog().into());
+        Test { editor, registry }
     }
 
     #[test]
@@ -130,6 +136,87 @@ mod tests {
         t.pick(&curve, &other, "Composite");
         assert!(t.wired(&curve, &other, "image"));
         assert!(!t.names(&other).iter().any(|n| n.starts_with("Picture/Curve")), "{:?}", t.names(&other));
+    }
+
+    /// Everything that the picture goes through from something on, with what else
+    /// feeds each.
+    fn way(t: &Test, from: &Id) -> Vec<Id> {
+        let scene = t.editor.scene();
+        let mut out = vec![from.clone()];
+        while let Some(w) = scene.wires.values().find(|w| w.is_image() && w.from == *out.last().unwrap()) {
+            assert_eq!(scene.wires.values().filter(|o| o.is_image() && o.from == w.from).count(), 1);
+            out.push(w.to.clone());
+        }
+        out
+    }
+
+    #[test]
+    fn an_effect_changes_the_group_until_it_is_connected_to_something_in_it() {
+        let mut t = test();
+        let root = Id::root();
+        let [a, b] = ["a", "b"].map(|n| t.drawings(n));
+        let [a1, b1] = [&a, &b].map(|l| t.editor.scene().placed_on(l)[0].clone());
+        let main = cmd::composite(t.editor.scene(), &root).unwrap();
+        // From the graph and from the timeline.
+        let one = t.node("core.transform");
+        t.act(|s| cmd::show(s, &one).map(|t| (t, ())));
+        let layer = t.act(|s| cmd::add_layer(s, &root, "blur"));
+        t.act(|s| cmd::add_effect(s, &layer, Node::new("core.blur"), 0));
+        let two = t.editor.scene().placed_on(&layer)[0].clone();
+        let all = [&main, &one, &two, &root].map(Id::clone);
+        assert_eq!((way(&t, &a1)[1..].to_vec(), way(&t, &b1)[1..].to_vec()), (all.to_vec(), all.to_vec()));
+        // Drawings that come later still go to the composite.
+        let c = t.drawings("c");
+        let c1 = t.editor.scene().placed_on(&c)[0].clone();
+        assert_eq!(way(&t, &c1)[1..], all);
+
+        // Deleting one leaves everything else in the picture.
+        let before = t.editor.scene().clone();
+        for reconnect in [false, true] {
+            t.act(|s| cmd::remove_items(s, std::slice::from_ref(&one), reconnect).map(|t| (t, ())));
+            assert_eq!(way(&t, &a1)[1..], [main.clone(), two.clone(), root.clone()]);
+            t.editor.undo();
+        }
+        assert_eq!(*t.editor.scene(), before);
+
+        // Connected, it only changes that.
+        t.pick(&a, &one, "Transform");
+        assert_eq!(way(&t, &a1)[1..], [one.clone(), main.clone(), two.clone(), root.clone()]);
+        assert_eq!(way(&t, &b1)[1..], [main.clone(), two.clone(), root.clone()]);
+        // The next one goes right after the drawing, before what is there.
+        t.pick(&a1, &two, "blur");
+        assert_eq!(way(&t, &a1)[1..], [two.clone(), one.clone(), main.clone(), root.clone()]);
+        // Going back to the first swaps them.
+        t.pick(&a1, &one, "Transform");
+        assert_eq!(way(&t, &a1)[1..], [one.clone(), two.clone(), main.clone(), root.clone()]);
+        // For another drawing, it leaves this one.
+        t.pick(&b, &one, "Transform");
+        assert_eq!((way(&t, &a1)[1..].to_vec(), way(&t, &b1)[1..].to_vec()), (vec![two.clone(), main.clone(), root.clone()], vec![one.clone(), main.clone(), root.clone()]));
+        // Pulling a wire does the same with one that changes the group.
+        let tint = t.node("core.tint");
+        t.act(|s| cmd::show(s, &tint).map(|t| (t, ())));
+        assert_eq!(way(&t, &b1)[1..], [one.clone(), main.clone(), tint.clone(), root.clone()]);
+        t.act(|s| Ok((cmd::connect(s, &c1, &tint, "image"), ())));
+        assert_eq!((way(&t, &c1)[1..].to_vec(), way(&t, &b1)[1..].to_vec()), (vec![tint, main.clone(), root.clone()], vec![one, main, root]));
+    }
+
+    #[test]
+    fn one_of_several_drawings_on_a_layer_can_have_an_effect_of_its_own() {
+        let mut t = test();
+        let layer = t.drawings("a");
+        t.act(|s| cmd::add_drawing(s, &layer, 10));
+        let [first, second]: [Id; 2] = t.editor.scene().placed_on(&layer).into_iter().cloned().collect::<Vec<_>>().try_into().unwrap();
+        let [curve, blur] = ["core.curve", "core.blur"].map(|k| t.node(k));
+        t.pick(&layer, &curve, "Curve");
+        t.pick(&first, &blur, "blur");
+        // The curve takes one picture, so a composite brings them together again.
+        let (one, two) = (way(&t, &first), way(&t, &second));
+        assert_eq!((&one[1], one[2..].to_vec()), (&blur, two[1..].to_vec()));
+        assert!(cmd::is_composite(t.editor.scene(), &two[1]) && two[2] == curve);
+        // The other drawing joins in without a change for the first.
+        t.pick(&second, &blur, "blur");
+        assert_eq!(way(&t, &first)[1..], way(&t, &second)[1..]);
+        assert_eq!(way(&t, &first)[1], blur);
     }
 
     #[test]

@@ -1889,8 +1889,9 @@ impl Graph {
                     let shows = kind(node).is_some_and(|t| t.role() != Role::Value);
                     placed(cmd::add_part(s, level.group, node.clone(), shows)?)?
                 }
-                // It is what has drawings, so it gets a layer.
-                New::Node(node) if node.kind == cmd::STROKE => {
+                // What can have drawings gets a layer. At the end of a wire, it follows
+                // what is there instead.
+                New::Node(node) if level.has_rows && kind(node).is_some_and(stands_alone) && (adding.wire.is_none() || times_others(registry, node)) => {
                     let (t, [_, id]) = cmd::add_drawn_node(s, level.group, &layer_name(s), frame, node.clone())?;
                     placed((t, id))?
                 }
@@ -1957,6 +1958,18 @@ enum New {
 pub fn times(registry: &Registry, node: &Node) -> bool {
     let part = registry.get(&node.kind, node.kind_version).is_some_and(|t| t.in_drawing());
     !part && registry.output_type(node, studio_model::TIMING) == Some(ValueType::Timing)
+}
+
+/// Whether a node with drawings passes their timing on, as a Brush does.
+pub fn times_others(registry: &Registry, node: &Node) -> bool {
+    registry.get(&node.kind, node.kind_version).is_some_and(|t| t.in_drawing()) && registry.output_type(node, studio_model::TIMING) == Some(ValueType::Timing)
+}
+
+/// Whether a type of node can be on a layer by itself, with drawings and a timing of
+/// its own. One that works with the strokes of another can't, and neither can one
+/// without a picture.
+pub fn stands_alone(kind: &dyn NodeType) -> bool {
+    kind.in_drawing() && kind.role() != Role::Value && kind.inputs().iter().all(|s| s.kind != ValueType::Shapes)
 }
 
 /// A name for what is made from a preset.
@@ -2561,7 +2574,7 @@ mod tests {
         t.frame(vec![], NONE);
         t.frame(vec![], NONE);
         // A Fill is a node like any other.
-        assert_eq!((t.wires(), t.said.take()), ("Output=layer 1+a+b+c+Clouds+Fill".into(), None));
+        assert_eq!((t.wires(), t.said.take()), ("Output=Fill+layer 1+a+b+c+Clouds".into(), None));
         assert_eq!(t.editor.scene().nodes[t.node.as_ref().unwrap()].kind, "core.fill");
     }
 
@@ -2587,12 +2600,16 @@ mod tests {
         assert_eq!(t.wires(), "Output=Brush+a+b+c");
         let brush = t.node.clone().unwrap();
         assert!(t.editor.scene().layer_of(&brush).is_some() && t.editor.scene().nodes[&brush].drawing.is_some());
-        // A Fill can be there without one, and shows its drawings once connected.
+        // So does a Fill, which can have drawings of its own. It shows those of a Brush
+        // once it is connected to one, and then it needs no layer.
         t.add(pos2(120.0, 540.0), "fill");
         let fill = t.node.clone().unwrap();
-        assert!(t.editor.scene().follows(&fill, 0).is_none());
+        assert!(t.editor.scene().layer_of(&fill).is_some() && t.editor.scene().follows(&fill, 0).is_none());
         t.editor.apply(cmd::connect_value(t.editor.scene(), &brush, studio_model::TIMING, &fill, studio_model::TIMING).unwrap()).unwrap();
         assert_eq!(t.editor.scene().follows(&fill, 0).map(|f| f.0), t.editor.scene().layer_of(&brush));
+        assert_eq!(t.editor.scene().layer_of(&fill), None);
+        t.frame(vec![], NONE);
+        assert_eq!(t.wires(), "Output=Brush+a+b+c+Fill");
         // Inside a drawing, there can be more of each, with strokes of their own.
         let inside = t.at("a", 't');
         t.click(inside, NONE);

@@ -56,6 +56,8 @@ pub enum Refused {
     NotDrawn(String),
     /// Another node picks the drawings, so they can't be placed by hand.
     Timed,
+    /// Something was drawn with a node that should follow another one.
+    OwnDrawings,
     /// An animated setting, on a frame where its node isn't active.
     NotActive,
     /// A formula decides a setting on this frame.
@@ -70,6 +72,7 @@ impl fmt::Display for Refused {
             Refused::MissingArt => write!(f, "This drawing's file is missing or unreadable"),
             Refused::NotDrawn(name) => write!(f, "The drawing \"{name}\" doesn't exist yet. Press N to make it"),
             Refused::Timed => write!(f, "Something in the graph picks the drawings here. Disconnect its Timing to place them by hand"),
+            Refused::OwnDrawings => write!(f, "This node has drawings of its own, so it can't follow another one. Add a new node for that"),
             Refused::CelExists => write!(f, "This frame already starts a new drawing"),
             Refused::NotFound(id) => write!(f, "{id} does not exist"),
             Refused::NotHere => write!(f, "This can't be done here"),
@@ -466,6 +469,9 @@ pub fn connect_value(scene: &Scene, from: &Id, output: &str, to: &Id, socket: &s
         return Err(Refused::Loop);
     }
     let mut b = Builder::new(scene);
+    if output == TIMING && socket == TIMING && sources.iter().any(|from| scene.nodes.get(from).is_some_and(|n| n.draws())) {
+        targets.iter().try_for_each(|to| b.follow_instead(to))?;
+    }
     let before = b.unwire(|w| targets.contains(&w.to) && w.socket == socket);
     let own_layer = |id: &Id| scene.follows(id, 0).map(|f| f.0).or_else(|| scene.drawings_for(id).into_iter().find_map(|d| scene.layers.keys().find(|l| scene.placed_on(l).into_iter().any(|p| scene.drawing_of(p) == Some(d)))));
     if output == PEGS && targets.iter().any(|to| is_composite(scene, to)) {

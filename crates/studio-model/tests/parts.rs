@@ -382,6 +382,29 @@ fn a_fill_beside_a_brush_follows_its_timing() {
 }
 
 #[test]
+fn an_empty_fill_can_give_up_its_own_drawings() {
+    let mut e = Editor::new(Scene::new("Shot", 48));
+    let one = |s: &Scene, name: &str, kind: &str| cmd::add_drawn_node(s, &Id::root(), name, 2, Node::new(kind)).map(|(t, [l, n])| (t, (l, n)));
+    let (ink, brush) = run(&mut e, |s| one(s, "ink", cmd::STROKE));
+    let (colors, fill) = run(&mut e, |s| one(s, "colors", cmd::FILL));
+    let before = e.scene().clone();
+    act(&mut e, |s| cmd::connect_value(s, &brush, TIMING, &fill, TIMING));
+    let s = e.scene();
+    assert_eq!((s.layers.contains_key(&colors), s.follows(&fill, 2).map(|f| f.0), s.blocks.len()), (false, Some(&ink), 1));
+    assert_eq!(s.effect_at(&fill, 2).unwrap().cel, s.cel_at(&ink, 2));
+    assert!(s.wires.values().any(|w| w.is_image() && w.from == fill) && e.problems().is_empty());
+    e.undo();
+    assert_eq!(*e.scene(), before);
+    // In a drawing they share the cels already, so nothing changes.
+    let layer = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "a", 0));
+    let group = e.scene().placed_on(&layer)[0].clone();
+    let find = |kind: &str| e.scene().nodes_in(&group).into_iter().find(|n| e.scene().nodes[*n].kind == kind).unwrap().clone();
+    let (brush, fill) = (find(cmd::STROKE), find(cmd::FILL));
+    act(&mut e, |s| cmd::connect_value(s, &brush, TIMING, &fill, TIMING));
+    assert!(e.scene().nodes[&fill].drawing.is_some());
+}
+
+#[test]
 fn a_tag_decides_which_node_stands_for_a_drawing() {
     let mut e = Editor::new(Scene::new("Shot", 48));
     let layer = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "a", 0));

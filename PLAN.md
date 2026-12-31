@@ -492,10 +492,11 @@ The output itself has one input, so connecting something else replaces what was 
 
 Every node is in the lists of both the graph and the timeline, and can be dragged to both from the Node Library. Where it goes depends on what it is for:
 
-- **Brush** gets a layer, because it has drawings that need frames.
-- **Fill, Sketch, Drawing Peg and Draw On** can be anywhere in the graph. They show the drawings of the Brush whose Timing they are connected to, and say so while they aren't. Added on the timeline beside a Brush, they are connected already.
+- **Brush, Sketch, Fill and Bitmap** get a layer, because they have drawings that need frames. None of them needs another: a Fill can be drawn with its own Line tool, and has a block and drawings of its own. An empty layer that is selected is used.
+- **To share the drawings of a Brush,** connect its Timing to one of them. That one leaves the timeline and shows on the frames of the Brush. If something was drawn with it already, this is refused, so that nothing gets lost. Added on the timeline beside a Brush, they are connected already.
+- **Drawing Peg and Draw On** work with a Brush, and say so while they aren't connected to one.
 - **Inside a drawing** there can be any number of each. The first one shares its strokes, sketches, fills and pegs with the others, and a later one, such as "Brush 2", has its own. A preset can go into a drawing, too, and nodes there can be grouped and deleted like anywhere else.
-- **On the timeline, with a layer of drawings selected,** they go into every drawing on that layer. With nothing selected, they come with a new drawing.
+- **On the timeline, with a layer of drawings selected,** they go into every drawing on that layer. With nothing selected, or no drawing on this frame, they are by themselves. Only a Drawing Peg and Draw On come with a new drawing then.
 - **Lip-Sync** decides which drawing shows. It goes into the selected drawing, or is connected to the selected Brush.
 - **Values, pegs and composites** have no block, because they work on every frame. Adding one on the timeline puts it in the graph and selects it there.
 
@@ -504,7 +505,8 @@ Every node is in the lists of both the graph and the timeline, and can be dragge
 Press T in the graph, or use the menu of a row on the timeline, to tag a node, a drawing or a group. Tagged things have a small mark on their header.
 
 - When a group is closed on the timeline, what is tagged in it still has a row. That includes nodes without a block, and things in untagged groups further in. A tagged group inside shows its own row instead.
-- A drawing works the same way. The row of its layer stands for the first tagged node, which gets selected with it. (A "Brush 2" comes after a "Brush".) That is the Brush, or in a bitmap the picture, unless you change the tags. Any more tagged nodes have rows below, also while the layer is closed.
+- A drawing opens like any other group: the triangle on the row of its layer shows every node in it. Drawings start closed, and one with keyframes starts open. The nodes of the same type in all drawings on the layer share a row.
+- Tags work the same way there. The row of its layer stands for the first tagged node, which gets selected with it. (A "Brush 2" comes after a "Brush".) That is the Brush, or in a bitmap the picture, unless you change the tags. Any more tagged nodes have rows below, also while the layer is closed.
 - Selecting a group selects the first tagged node that is only in its graph.
 - A tag on a node in a drawing goes for the same node in all drawings on the layer, and for new ones.
 

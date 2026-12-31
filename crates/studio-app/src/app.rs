@@ -2240,6 +2240,29 @@ mod tests {
     }
 
     #[test]
+    fn a_fill_works_without_a_brush() {
+        let (dir, mut open) = fresh();
+        let (change, [layer, fill]) = cmd::add_drawn_node(open.editor.scene(), &Id::root(), "colors", 0, Node::new(FILL)).unwrap();
+        assert!(open.apply(Ok::<_, String>(change)));
+        open.go_inside(Some(layer.clone()), fill.clone());
+        draw(&mut open, FILL, "fill", &[([50.0, 50.0], None)], false);
+        assert!(open.hint.take().unwrap().0.contains("Line tool"));
+        for path in [[[10.0, 10.0], [90.0, 10.0]], [[90.0, 10.0], [90.0, 90.0]], [[90.0, 90.0], [10.0, 90.0]], [[10.0, 90.0], [10.0, 10.0]]] {
+            draw(&mut open, FILL, "line", &path.map(|p| (p, None)), false);
+        }
+        draw(&mut open, FILL, "fill", &[([50.0, 50.0], None)], false);
+        assert_eq!(current_cel(&open).unwrap().art.as_ref().unwrap().fills.len(), 1, "{:?}", open.hint);
+        let frame = open.compiler.compile(open.editor.scene(), &BTreeMap::new(), 0);
+        assert_eq!((frame.shapes.len(), frame.problems), (1, vec![]));
+        // It isn't thrown away for the drawings of a Brush.
+        let (change, [_, brush]) = cmd::add_drawn_node(open.editor.scene(), &Id::root(), "ink", 0, Node::new(STROKE)).unwrap();
+        assert!(open.apply(Ok::<_, String>(change)));
+        let timing = studio_model::TIMING;
+        assert_eq!(cmd::connect_value(open.editor.scene(), &brush, timing, &fill, timing), Err(cmd::Refused::OwnDrawings));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_new_project_can_be_drawn_in_saved_and_opened_again() {
         let dir = std::env::temp_dir().join(format!("studio-app-{}", Id::new("t")));
         std::fs::create_dir(&dir).unwrap();

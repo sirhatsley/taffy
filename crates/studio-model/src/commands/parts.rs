@@ -244,7 +244,42 @@ pub fn add_drawn_node(scene: &Scene, parent: &Id, name: &str, frame: i32, node: 
     Ok((b.done("Add node"), [layer, id]))
 }
 
+/// The same on a layer that has nothing yet. Returns the node.
+pub fn draw_on_layer(scene: &Scene, layer: &Id, frame: i32, node: Node) -> Result<(Transaction, Id)> {
+    if !get(&scene.layers, layer)?.blocks.is_empty() {
+        return Err(Refused::Overlap);
+    }
+    let mut b = Builder::new(scene);
+    b.edit_layer(layer, |l| l.node = Some(node.kind.clone()))?;
+    let id = b.add_single(layer, node, frame)?.1;
+    Ok((b.done("Add node"), id))
+}
+
 impl Builder {
+    /// Makes a node that is on a layer by itself give up its own drawings, so that it
+    /// can use those of a node that it gets its timing from. It leaves the timeline.
+    /// Nothing that was drawn is lost: then this is refused.
+    pub(super) fn follow_instead(&mut self, id: &Id) -> Result<()> {
+        let scene = self.scene.clone();
+        let Some((layer, drawing)) = scene.layer_of(id).zip(scene.nodes.get(id).and_then(|n| n.drawing.as_ref())) else { return Ok(()) };
+        let cels = scene.drawings.get(drawing).into_iter().flat_map(|d| &d.cels).filter_map(|c| scene.cels.get(c));
+        // The art of a missing file isn't known, so it counts as something.
+        if cels.into_iter().any(|c| c.art.as_ref() != Some(&Art::default())) {
+            return Err(Refused::OwnDrawings);
+        }
+        let home = parent(&scene, id).ok_or(Refused::NotHere)?;
+        let mine: Vec<Id> = scene.layers[layer].blocks.iter().filter(|b| scene.blocks.get(b).is_some_and(|b| b.places == *id)).cloned().collect();
+        self.edit_layer(layer, |l| l.blocks.retain(|b| !mine.contains(b)))?;
+        mine.into_iter().for_each(|b| self.push(Edit::Block(b, None)));
+        let left = &self.scene.layers[layer];
+        if left.blocks.is_empty() && left.sounds.is_empty() {
+            self.edit_group(&home, |g| g.rows.retain(|r| r != layer))?;
+            self.push(Edit::Layer(layer.clone(), None));
+        }
+        self.edit_group(&home, |g| g.nodes.push(id.clone()))?;
+        self.edit_node(id, |n| (n.drawing, n.own, n.always_active) = (None, Some(Id::new("a").to_string()), Some(true)))
+    }
+
     /// Adds a block with a node that has a new drawing. Returns both.
     pub(super) fn add_single(&mut self, layer: &Id, mut node: Node, frame: i32) -> Result<(Id, Id)> {
         let (id, drawing, block) = (Id::new("n"), Id::new("d"), Id::new("b"));

@@ -120,6 +120,9 @@ pub struct Timeline {
     scroll: Vec2,
     /// Groups whose rows are hidden.
     closed: HashSet<Id>,
+    /// Layers whose groups were opened, to show every node in them. Until someone
+    /// says so, a layer is only open if something in its groups has keyframes.
+    opened: HashSet<Id>,
     /// The frame when the panel was last drawn, to notice when it changes.
     frame: i32,
     /// Make the whole scene fit the next time the panel is drawn.
@@ -210,7 +213,7 @@ struct Row<'a> {
     depth: usize,
     /// For a group, whether it is open.
     group: Option<bool>,
-    /// The same for a layer that has rows with keyframes.
+    /// The same for a layer with groups on it, such as drawings.
     opens: Option<bool>,
     /// If this is a row with keyframes, the nodes they belong to.
     nodes: Vec<Animated<'a>>,
@@ -479,6 +482,7 @@ impl Timeline {
             width: 12.0,
             scroll: Vec2::ZERO,
             closed: HashSet::new(),
+            opened: HashSet::new(),
             frame: 0,
             fit: true,
             mode: Mode::Nothing,
@@ -1261,26 +1265,32 @@ impl Timeline {
                 if kind.in_drawing() || times {
                     let part = kind.in_drawing();
                     // Without a drawing on this frame, the layer can still get one.
+                    let own = crate::graph::stands_alone(kind);
                     let free = layer.filter(|l| drawn.is_none() && cmd::layer_holds(scene, l) != Some(Holds::Effects) && scene.active_block(l, frame).is_none());
                     let lacks = |l: &&Id| parts(look.registry, scene, l).iter().any(|p| p.part == node.kind && !p.on);
-                    if let Some(layer) = layer.filter(|l| part && (drawn.is_some() || free.is_some() && lacks(l))) {
+                    if let Some(layer) = layer.filter(|l| part && (drawn.is_some() || !own && free.is_some() && lacks(l))) {
                         return actions.push(Action::Part { layer: layer.clone(), kind: node.kind, add: true });
                     }
                     let shows = part.then(|| kind.role() != Role::Value);
                     // A Brush that is on a layer by itself.
-                    let alone = layer.filter(|l| scene.placed_on(l).iter().any(|p| scene.nodes.get(*p).is_some_and(|n| n.kind == cmd::STROKE)));
+                    let alone = layer.filter(|l| scene.placed_on(l).iter().any(|p| scene.nodes.get(*p).is_some_and(|n| crate::graph::times_others(look.registry, n))));
                     let timed = alone.and_then(|l| crate::graph::shown(scene, l, frame)).or(drawn).filter(|p| times && scene.timed_by(p).is_none());
-                    let new_brush = || {
+                    // It gets frames of its own.
+                    let by_itself = || {
+                        if let Some(empty) = layer.filter(|l| scene.layers[*l].blocks.is_empty()) {
+                            let (t, id) = cmd::draw_on_layer(scene, empty, frame, node.clone())?;
+                            return Ok((t, Some(empty.clone()), id));
+                        }
                         let (t, [id, node]) = cmd::add_drawn_node(scene, &parent, &layer_name(scene), frame, node.clone())?;
                         Ok((placed(scene, (t, id.clone()), place.clone())?.0, Some(id), node))
                     };
                     let made = match (timed, free) {
                         (Some(place), _) => cmd::add_timing(scene, place, node).map(|(t, node)| (t, layer.filter(|_| alone.is_none()).cloned(), node)),
-                        _ if alone.is_some() && part && node.kind != cmd::STROKE => {
+                        _ if alone.is_some() && part && !crate::graph::times_others(look.registry, &node) => {
                             cmd::add_follower(scene, alone.expect("there is one"), node, shows == Some(true)).map(|(t, node)| (t, None, node))
                         }
+                        _ if own => by_itself(),
                         (None, Some(layer)) if alone.is_none() => drawing_here(scene, layer, frame, &node, times),
-                        _ if node.kind == cmd::STROKE => new_brush(),
                         _ => cmd::add_drawing_with(scene, &parent, &layer_name(scene), frame, node, shows)
                             .and_then(|(t, [id, node])| Ok((placed(scene, (t, id.clone()), place)?.0, Some(id), node))),
                     };
@@ -1591,8 +1601,12 @@ impl Timeline {
             }
             let on_triangle = sense.interact_pointer_pos().is_some_and(|p| row.group.or(row.opens).is_some() && p.x < left + 14.0);
             if sense.clicked() && on_triangle {
-                if !self.closed.remove(row.id) {
+                if row.group.or(row.opens) == Some(true) {
+                    self.opened.remove(row.id);
                     self.closed.insert(row.id.clone());
+                } else {
+                    self.closed.remove(row.id);
+                    self.opened.insert(row.id.clone());
                 }
             } else if sense.clicked() || sense.secondary_clicked() || sense.drag_started() {
                 self.select_blocks([]);
@@ -1644,9 +1658,9 @@ impl Timeline {
             if let Some(open) = row.group.or(row.opens) {
                 painter.add(triangle(pos2(left + 4.0, rect.center().y), open, color));
             }
-            let (icon, tint) = row_icon(look.scene, row.id);
+            let (icon, tint) = row_icon(look, row.id);
             let faint = if look.bypassed.contains(row.id) { 0.4 } else { 1.0 };
-            paint_icon(&painter, pos2(left + 21.0, rect.center().y), 0.6, icon, if chosen { Color32::WHITE } else { tint.gamma_multiply(faint) });
+            paint_icon(&painter, pos2(left + 21.0, rect.center().y), 0.6, &icon, if chosen { Color32::WHITE } else { tint.gamma_multiply(faint) });
             let place = Rect::from_min_max(pos2(left + 33.0, rect.top()), pos2(rect.right() - taken.max(6.0), rect.bottom()));
             if self.rename_box(ui, look.scene, row.id, place, area, actions) {
                 continue;
@@ -1788,18 +1802,25 @@ fn shows_files(scene: &Scene, layer: &Id) -> bool {
 }
 
 /// What a row is, at a glance.
-fn row_icon(scene: &Scene, id: &Id) -> (&'static Icon, Color32) {
-    let Some(layer) = scene.layers.get(id) else { return (&theme::icons::FOLDER, theme::GROUP) };
+fn row_icon(look: Look, id: &Id) -> (Icon, Color32) {
+    let scene = look.scene;
+    let Some(layer) = scene.layers.get(id) else { return (theme::icons::FOLDER, theme::GROUP) };
     match cmd::layer_holds(scene, id) {
         Some(holds) if shows_files(scene, id) => {
             let color = if holds == Holds::Drawings { theme::DRAWING } else { theme::EFFECT };
-            (&theme::icons::PICTURE, color.lerp_to_gamma(Color32::WHITE, 0.25))
+            (theme::icons::PICTURE, color.lerp_to_gamma(Color32::WHITE, 0.25))
         }
-        Some(Holds::Drawings) => (&studio_compiler::icons::BRUSH, theme::DRAWING.lerp_to_gamma(Color32::WHITE, 0.25)),
-        Some(Holds::Effects) => (&theme::icons::EFFECT, theme::EFFECT.lerp_to_gamma(Color32::WHITE, 0.25)),
-        None if !layer.sounds.is_empty() => (&theme::icons::SOUND, theme::SOUND),
-        None => (&theme::icons::EMPTY, theme::WEAK),
+        Some(Holds::Drawings) => (node_icon(look, scene.placed_on(id)[0]).unwrap_or(studio_compiler::icons::BRUSH), theme::DRAWING.lerp_to_gamma(Color32::WHITE, 0.25)),
+        Some(Holds::Effects) => (theme::icons::EFFECT, theme::EFFECT.lerp_to_gamma(Color32::WHITE, 0.25)),
+        None if !layer.sounds.is_empty() => (theme::icons::SOUND, theme::SOUND),
+        None => (theme::icons::EMPTY, theme::WEAK),
     }
+}
+
+/// The icon of a node with tools, which is that of the first one.
+fn node_icon(look: Look, id: &Id) -> Option<Icon> {
+    let node = look.scene.nodes.get(id)?;
+    Some(look.registry.get(&node.kind, node.kind_version)?.tools().first()?.icon)
 }
 
 /// Points down when open and right when closed.
@@ -2032,6 +2053,34 @@ mod tests {
     }
 
     #[test]
+    fn a_fill_gets_frames_of_its_own() {
+        for (name, kind) in [("fill", cmd::FILL), ("sketch", cmd::SKETCH)] {
+            let mut t = Test::new();
+            let before = t.editor.scene().nodes.len();
+            // Also where the selected layer has no drawing on this frame.
+            t.selected = t.editor.scene().groups[&Id::root()].rows.first().cloned();
+            t.add(name);
+            let (scene, node) = (t.editor.scene(), t.inside.clone().unwrap());
+            assert_eq!((t.rows(), scene.nodes.len()), ("layer 1 0-1, a 4-10, b 4-10, c 4-10".into(), before + 1));
+            let layer = scene.layer_of(&node).unwrap().clone();
+            assert_eq!((&*scene.nodes[&node].kind, scene.cel_at(&layer, 0).is_some(), t.said.take()), (kind, true, None));
+            // Its block works like any other. A later drawing is the same type of node.
+            t.drag(t.at(0, 0) + vec2(t.timeline.width / 2.0 - 1.0, 0.0), t.at(5, 0) + vec2(t.timeline.width / 2.0, 0.0), NONE);
+            assert_eq!(t.rows(), "layer 1 0-6, a 4-10, b 4-10, c 4-10");
+            t.editor.apply(cmd::add_drawing(t.editor.scene(), &layer, 8).unwrap().0).unwrap();
+            assert!(t.editor.scene().placed_on(&layer).iter().all(|p| t.editor.scene().nodes[*p].kind == kind));
+            assert!(t.editor.problems().is_empty());
+        }
+        // An empty layer that is selected is used.
+        let mut t = Test::new();
+        let (change, layer) = cmd::add_layer(t.editor.scene(), &Id::root(), "colors").unwrap();
+        t.editor.apply(change).unwrap();
+        t.selected = Some(layer);
+        t.add("fill");
+        assert_eq!(t.rows(), "colors 0-1, a 4-10, b 4-10, c 4-10");
+    }
+
+    #[test]
     fn what_is_tagged_stays_when_its_group_is_closed() {
         let mut t = Test::new();
         let root = Id::root();
@@ -2201,20 +2250,20 @@ mod tests {
         key(&mut t, &drawn, "end", 0);
         key(&mut t, &drawn, "end", 3);
         key(&mut t, &blur, "radius", 7);
-        assert_eq!(names(&t), "a, >Draw On, b, c, Fast blur");
+        assert_eq!(names(&t), "a, >Brush, >Draw On, >Sketch, >Fill, >Drawing Peg, b, c, Fast blur");
 
         // They are where the block shows them, and dragging one moves it there.
-        t.drag(t.at(7, 1), t.at(9, 1), NONE);
+        t.drag(t.at(7, 2), t.at(9, 2), NONE);
         assert_eq!((frames(&t, &drawn), &t.selected, &t.inside), (vec![0, 5], &Some(a.clone()), &Some(drawn.clone())));
-        t.drag(t.at(7, 4), t.at(12, 4), NONE);
+        t.drag(t.at(7, 8), t.at(12, 8), NONE);
         assert_eq!((frames(&t, &blur), &t.selected, &t.inside), (vec![12], &None, &Some(blur.clone())));
-        t.click(t.name(1), NONE);
+        t.click(t.name(2), NONE);
         assert_eq!((&t.selected, &t.inside), (&Some(a.clone()), &Some(drawn.clone())));
         // Trimming the block leaves the rest on the same frames of the scene.
         t.drag(t.at(4, 0) - vec2(t.timeline.width / 2.0 - 1.0, 0.0), t.at(6, 0) - vec2(t.timeline.width / 2.0 - 1.0, 0.0), NONE);
         assert_eq!((t.editor.scene().blocks[&block].start, frames(&t, &drawn)), (6, vec![-2, 3]));
         // A box selects them, and Delete takes them away.
-        t.drag(t.at(8, 1), t.at(10, 1), Modifiers::SHIFT);
+        t.drag(t.at(8, 2), t.at(10, 2), Modifiers::SHIFT);
         t.key(NONE, Key::X);
         assert_eq!(frames(&t, &drawn), [-2]);
 
@@ -2225,17 +2274,26 @@ mod tests {
         let (change, other) = cmd::add_part(t.editor.scene(), &group, Node::new("core.drawOn"), true).unwrap();
         t.editor.apply(change).unwrap();
         key(&mut t, &other, "end", 0);
-        assert_eq!(names(&t), "a, >Draw On, b, c, Fast blur");
-        t.click(t.at(20, 1), NONE);
+        assert_eq!(names(&t), "a, >Brush, >Draw On, >Sketch, >Fill, >Drawing Peg, b, c, Fast blur");
+        t.click(t.at(20, 2), NONE);
         assert_eq!((t.player.frame(), &t.inside), (20, &Some(other.clone())));
 
         // A row dropped on them goes below their layer.
-        t.drag(t.name(3), t.name(1), NONE);
-        assert_eq!(names(&t), "a, >Draw On, c, b, Fast blur");
+        t.drag(t.name(7), t.name(2), NONE);
+        assert_eq!(names(&t), "a, >Brush, >Draw On, >Sketch, >Fill, >Drawing Peg, c, b, Fast blur");
         // The triangle hides them, and so does the menu.
         t.click(pos2(12.0, t.name(0).y), NONE);
         assert_eq!(names(&t), "a, c, b, Fast blur");
         t.timeline.shows.keys = false;
+        assert_eq!(names(&t), "a, c, b");
+        // Any other drawing can be opened too, and stays open.
+        t.click(pos2(12.0, t.name(2).y), NONE);
+        assert_eq!(names(&t), "a, c, b, >Brush, >Sketch, >Fill, >Drawing Peg");
+        let row = t.name(5);
+        t.click(row, NONE);
+        let fill = t.inside.clone().unwrap();
+        assert_eq!((&*t.editor.scene().nodes[&fill].kind, t.selected.clone()), (cmd::FILL, Some(layer(&t, "b"))));
+        t.click(pos2(12.0, t.name(2).y), NONE);
         assert_eq!(names(&t), "a, c, b");
     }
 
@@ -2267,8 +2325,8 @@ mod tests {
             t.frame(vec![Event::Paste("anything".into())], Modifiers::COMMAND);
             t.frame(vec![], NONE);
         });
-        t.click(t.at(4, 1), NONE);
-        t.click(t.at(6, 1), Modifiers::SHIFT);
+        t.click(t.at(4, 2), NONE);
+        t.click(t.at(6, 2), Modifiers::SHIFT);
         copy(&mut t, Event::Copy);
         paste(&mut t, 7);
         let (hold, smooth) = (Ease::Hold, Ease::Smooth);
@@ -2278,18 +2336,18 @@ mod tests {
         assert_eq!(keys(&t, &nodes[0]).len(), 2);
 
         // On another layer, they go to its node of the same type.
-        t.click(t.name(2), NONE);
+        t.click(t.name(6), NONE);
         paste(&mut t, 15);
         assert_eq!((keys(&t, &nodes[1]), keys(&t, &nodes[0]).len()), (vec![(1, 0.0, hold), (3, 80.0, smooth)], 2));
         paste(&mut t, 30);
         assert!(t.said.take().unwrap().contains("Draw On"));
         // A layer without one isn't changed, and neither is the first one.
-        t.click(t.name(4), NONE);
+        t.click(t.name(12), NONE);
         paste(&mut t, 5);
         assert!(t.said.take().unwrap().contains("Draw On"));
         assert_eq!((keys(&t, &nodes[0]).len(), keys(&t, &nodes[1]).len()), (2, 2));
 
-        t.click(t.at(6, 1), NONE);
+        t.click(t.at(6, 2), NONE);
         copy(&mut t, Event::Cut);
         t.frame(vec![], NONE);
         assert_eq!(keys(&t, &nodes[0]), [(0, 0.0, hold)]);

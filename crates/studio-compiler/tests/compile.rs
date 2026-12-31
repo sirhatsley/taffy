@@ -624,6 +624,107 @@ fn a_plugin_returning_the_wrong_values_is_skipped() {
     assert_eq!((frame.slots.len(), frame.problems.len()), (2, 1));
 }
 
+/// A plugin that works until something is being drawn.
+struct Careless;
+impl NodeType for Careless {
+    fn id(&self) -> &str {
+        "acme.careless"
+    }
+    fn role(&self) -> Role {
+        Role::Source
+    }
+    fn params(&self) -> &[(&str, GpuType)] {
+        &[("a", GpuType::Shapes), ("b", GpuType::Shapes)]
+    }
+    fn evaluate(&self, eval: &Eval) -> Vec<GpuValue> {
+        let strokes = GpuValue::Shapes(eval.strokes());
+        if eval.strokes().shapes().is_empty() { vec![strokes; 2] } else { vec![strokes] }
+    }
+    fn kernel(&self) -> &str {
+        "fn sample(p: vec2f, ctx: Ctx) -> vec4f { return vec4f(0.0); }"
+    }
+}
+
+#[test]
+fn wrong_values_for_a_stroke_being_drawn_are_reported() {
+    let mut registry = Registry::builtin();
+    registry.add(Box::new(Careless)).unwrap();
+    let (mut e, mut c) = (editor(), Compiler::new(registry));
+    let layer = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "a", 0));
+    let group = on(&e, &layer);
+    run(&mut e, |s| cmd::add_part(s, &group, Node::new("acme.careless"), true));
+    let cel = e.scene().cel_at(&layer, 0).unwrap().clone();
+    let wrong = |f: &Frame| f.problems.iter().filter(|p| p.message.contains("wrong values")).count();
+    let before = compile(&mut c, &e, 0);
+    let live = c.compile_live(e.scene(), &BTreeMap::new(), 0, &cel, &stroke(1.0));
+    // Everything else still shows, and so does the stroke.
+    assert_eq!((wrong(&before), wrong(&live)), (0, 1));
+    assert_eq!((live.layers.len(), reds(&live)), (before.layers.len(), vec![1.0]));
+}
+
+/// A plugin with these outputs, that gives a point for each of them.
+struct Outputs(&'static [Socket]);
+impl NodeType for Outputs {
+    fn id(&self) -> &str {
+        "acme.outputs"
+    }
+    fn role(&self) -> Role {
+        Role::Value
+    }
+    fn outputs(&self) -> &[Socket] {
+        self.0
+    }
+    fn output(&self, _: &Eval, _: &str) -> Option<Data> {
+        Some(Data::Point([1.0, 2.0]))
+    }
+}
+
+#[test]
+fn an_output_of_the_wrong_type_is_reported_each_time() {
+    let mut registry = Registry::builtin();
+    registry.add(Box::new(Outputs(const { &[Socket::new("n", "N", ValueType::Number)] }))).unwrap();
+    let (mut e, mut c) = (editor(), Compiler::new(registry));
+    let layer = drawing(&mut e, &Id::root(), 1.0);
+    let effect = modifier(&mut e, "core.transform", 0, 10);
+    connect(&mut e, &layer, &effect);
+    let value = run(&mut e, |s| cmd::add_graph_node(s, &Id::root(), Node::new("acme.outputs"), [0.0; 2]));
+    let effect = on(&e, &effect);
+    act(&mut e, |s| cmd::connect_value(s, &value, "n", &effect, "x"));
+    for _ in 0..2 {
+        let problems = compile(&mut c, &e, 0).problems;
+        assert_eq!(problems, [Problem::new(&value, "acme.outputs returned a point for \"n\", which is a number")]);
+    }
+    let on_it = e.scene().effect_at(&value, 0).unwrap();
+    assert_eq!(c.output(&Use::new(e.scene()), &on_it, "n"), None);
+}
+
+#[test]
+fn outputs_need_names_of_their_own() {
+    let add = |outputs| Registry::empty().add(Box::new(Outputs(outputs)));
+    let one = Socket::new("a", "A", ValueType::Point);
+    assert_eq!(add(Box::leak(Box::new([one, Socket { name: "b", ..one }]))), Ok(()));
+    assert!(add(Box::leak(Box::new([one, Socket { label: "Again", ..one }]))).unwrap_err().contains("two outputs"));
+    // That is the picture.
+    assert!(add(Box::leak(Box::new([Socket { name: "image", ..one }]))).is_err());
+}
+
+#[test]
+fn what_is_wrong_with_an_input_is_reported_each_time() {
+    let (mut e, mut c) = (editor(), compiler());
+    let layer = drawing(&mut e, &Id::root(), 1.0);
+    let mut follow = Node::new("core.followPeg");
+    follow.params.push(("peg".into(), cmd::peg_reference(&layer, "nothing")));
+    let follow = run(&mut e, |s| cmd::add_graph_node(s, &Id::root(), follow, [0.0; 2]));
+    connect(&mut e, &layer, &follow);
+    let problems = |c: &mut Compiler| compile(c, &e, 0).problems;
+    // The interface may have asked first.
+    let effect = e.scene().effect_at(&follow, 0).unwrap();
+    assert_eq!(c.input(&Use::new(e.scene()), &effect, "peg"), None);
+    let first = problems(&mut c);
+    assert!(first.len() == 1 && first[0].message.contains("no peg called \"nothing\""), "{first:?}");
+    assert_eq!(problems(&mut c), first);
+}
+
 #[test]
 fn renaming_keeps_operators_and_struct_members() {
     const KERNEL: &str = "

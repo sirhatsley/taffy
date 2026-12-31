@@ -3,7 +3,7 @@
 use crate::compile::{CelShapes, Shapes};
 use crate::color::Swatches;
 use crate::media::{Media, Picture};
-use crate::node::{Data, Eval, GpuValue, Input, MapResult, NodeType, PegValue, Registry, Role, ValueType};
+use crate::node::{Data, Eval, GpuValue, Input, MapResult, NodeType, PegValue, Registry, Role, ValueType, checked_output};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -118,8 +118,13 @@ impl Default for View<'_> {
 /// An input of a node on one frame: the node, the layer that places it, the
 /// name of the input, and the frame.
 type Key = (Id, Option<Id>, String, i32);
-/// Values that were asked for already.
-type Found = HashMap<Key, Option<Data>>;
+/// A value that was asked for already, and what went wrong on the way. Whoever
+/// asks again gets the problems as well, or they would only show once.
+struct Answer {
+    data: Option<Data>,
+    problems: BTreeSet<Problem>,
+}
+type Found = HashMap<Key, Answer>;
 
 /// Values that inputs had in recent scenes. A spring asks for every frame before
 /// this one, so they are kept for as long as the scene doesn't change.
@@ -410,6 +415,11 @@ impl<'a> Walker<'a> {
             return vec![];
         }
         let Some((kind, values, live)) = self.evaluate(id, place) else { return input };
+        for value in &values {
+            if let GpuValue::Picture(Picture { problem: Some(problem), .. }) = value {
+                self.problems.insert(Problem::new(id, problem.clone()));
+            }
+        }
         let matte = self.registry.types[kind].takes_matte().then(|| Box::new(self.matte(id, place, depth)));
         let with = |values, input| Expr::Node { kind, values, live: live.clone(), input, matte: matte.clone() };
         match self.registry.types[kind].node.role() {
@@ -468,15 +478,12 @@ impl<'a> Walker<'a> {
         let cel = self.cel(node, place);
         let shapes = cel.map(|(id, cel)| self.shapes.of(id, cel, node.own.as_deref())).unwrap_or_default();
         let registered = &self.registry.types[kind];
+        let fits = |values: &[GpuValue]| values.iter().map(GpuValue::kind).eq(registered.node.params().iter().map(|p| p.1));
+        let wrong = || Problem::new(id, format!("{} returned the wrong values", node.kind));
         let values = self.eval(id, place, View::default(), &shapes, |node, eval| node.evaluate(eval))?;
-        if !values.iter().map(GpuValue::kind).eq(registered.node.params().iter().map(|p| p.1)) {
-            self.problems.insert(Problem::new(id, format!("{} returned the wrong values", node.kind)));
+        if !fits(&values) {
+            self.problems.insert(wrong());
             return None;
-        }
-        for value in &values {
-            if let GpuValue::Picture(Picture { problem: Some(problem), .. }) = value {
-                self.problems.insert(Problem::new(id, problem.clone()));
-            }
         }
         let live = match (&self.live, cel) {
             (Some(live), Some((id, _))) if live.cel == *id && live.own == node.own => Some(live.shapes.clone()),
@@ -484,6 +491,11 @@ impl<'a> Walker<'a> {
         };
         let shown = |v: &GpuValue| matches!(v, GpuValue::Shapes(set) if !set.shapes().is_empty());
         let live = live.and_then(|shapes| self.eval(id, place, View::default(), &shapes, |node, eval| node.evaluate(eval)));
+        // The finished strokes still show.
+        if live.as_ref().is_some_and(|values| !fits(values)) {
+            self.problems.insert(wrong());
+            return Some((kind, values, None));
+        }
         Some((kind, values, live.filter(|values| values.iter().any(shown))))
     }
 
@@ -549,20 +561,24 @@ impl<'a> Walker<'a> {
     fn input(&mut self, id: &'a Id, place: Place<'a>, name: &str, frame: i32) -> Option<Data> {
         let key = (id.clone(), place.layer.cloned(), name.to_string(), frame);
         if let Some(found) = self.known.get(&key) {
-            return found.clone();
+            self.problems.extend(found.problems.iter().cloned());
+            return found.data.clone();
         }
         if self.asking.contains(&key) || self.asking.len() > MAX_DEPTH as usize {
             self.problems.insert(Problem::new(id, format!("\"{name}\" depends on itself")));
             return None;
         }
         self.asking.push(key.clone());
-        let found = self.find_input(id, place, name, frame).filter(Data::is_valid);
+        let before = std::mem::take(&mut self.problems);
+        let data = self.find_input(id, place, name, frame).filter(Data::is_valid);
+        let problems = std::mem::replace(&mut self.problems, before);
+        self.problems.extend(problems.iter().cloned());
         self.asking.pop();
         // Colors can change without the scene changing.
-        if !matches!(found, Some(Data::Color(_))) {
-            self.known.insert(key, found.clone());
+        if !matches!(data, Some(Data::Color(_))) {
+            self.known.insert(key, Answer { data: data.clone(), problems });
         }
-        found
+        data
     }
 
     fn find_input(&mut self, id: &'a Id, place: Place<'a>, name: &str, frame: i32) -> Option<Data> {
@@ -606,7 +622,13 @@ impl<'a> Walker<'a> {
         } else {
             self.free_place(from, place.frame)
         };
-        self.eval(from, place, View::default(), CelShapes::none(), |node, eval| node.output(eval, output))?
+        match self.eval(from, place, View::default(), CelShapes::none(), |node, eval| checked_output(node, eval, output))? {
+            Ok(data) => data,
+            Err(e) => {
+                self.problems.insert(Problem::new(from, e));
+                None
+            }
+        }
     }
 
     /// Where a layer's peg shows on a frame: in the output of `until`, or else

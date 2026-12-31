@@ -2515,6 +2515,50 @@ mod tests {
     }
 
     #[test]
+    fn the_block_of_a_drawing_connects_the_whole_drawing() {
+        let mut t = Test::new();
+        t.selected = None;
+        t.add("curve");
+        let scene = t.editor.scene();
+        let curve = scene.nodes.iter().find(|(_, n)| n.kind == "core.curve").unwrap().0.clone();
+        let layer = scene.groups[&Id::root()].rows[1].clone();
+        let drawing = scene.placed_on(&layer)[0].clone();
+        assert!(scene.groups.contains_key(&drawing));
+        let before = scene.clone();
+        let right = |t: &mut Test, at: Pos2| {
+            for pressed in [true, false] {
+                let press = Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: NONE };
+                t.frame(vec![Event::PointerMoved(at), press], NONE);
+            }
+            t.frame(vec![], NONE);
+            t.frame(vec![], NONE);
+        };
+        // Closed, opened, and after its Brush was selected on the row below.
+        for step in 0..3 {
+            if step == 1 {
+                t.click(pos2(12.0, t.name(1).y), NONE);
+            }
+            if step == 2 {
+                let at = t.at(6, 2);
+                t.click(at, NONE);
+                assert_eq!(t.editor.scene().nodes[t.inside.as_ref().unwrap()].kind, cmd::STROKE);
+                right(&mut t, at);
+            }
+            let at = t.at(6, 1);
+            right(&mut t, at);
+            let button = t.texts.iter().find(|s| s.0 == "Connect to...").unwrap_or_else(|| panic!("{step} {:?}", t.texts)).1;
+            t.click(button, NONE);
+            t.frame(vec![Event::Text("curve".into())], NONE);
+            t.key(NONE, Key::Enter);
+            let from: Vec<&Id> = t.editor.scene().wires.values().filter(|w| w.to == curve && w.is_picture()).map(|w| &w.from).collect();
+            assert_eq!(from, [&drawing], "{step} {:?}", t.said);
+            t.editor.undo();
+            assert_eq!(*t.editor.scene(), before);
+            t.time += 1.0;
+        }
+    }
+
+    #[test]
     fn a_right_click_on_an_empty_place_lists_things_to_add() {
         let mut t = Test::new();
         let right = |t: &mut Test, at: Pos2| {

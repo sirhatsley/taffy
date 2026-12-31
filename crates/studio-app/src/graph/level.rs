@@ -136,6 +136,7 @@ fn shown_block<'a>(scene: &'a Scene, layer: &Id, frame: i32) -> Option<(&'a stud
         return Some((active.block, true));
     }
     let blocks = scene.layers.get(layer)?.blocks.iter().filter_map(|b| scene.blocks.get(b));
+    let frame = scene.frame_on(layer, frame);
     let block = blocks.min_by_key(|b| if b.start <= frame { (0, i64::from(frame) - i64::from(b.start)) } else { (1, i64::from(b.start)) });
     block.map(|b| (&**b, false))
 }
@@ -208,8 +209,6 @@ impl<'a> Level<'a> {
             size: [WIDTH, 0.0],
             collapsed: options.collapsed.contains(id),
         };
-        // The parts of a drawing follow the block that shows it.
-        let inner = scene.placed_with(group).and_then(|p| scene.layer_of(p)).filter(|_| !has_rows);
         let type_of = |node: &Node| registry.get(&node.kind, node.kind_version);
         level.items.push(Item { takes_input: true, ..blank(group, Kind::Output, "Output") });
         for id in cmd::members(scene, group) {
@@ -233,7 +232,7 @@ impl<'a> Level<'a> {
                 let timed = || scene.wires.values().any(|w| w.to == *id && [studio_model::TIMING, cmd::STROKES].contains(&&*w.socket));
                 let lost = node.own.is_some() && node.drawing.is_none() && node.draws() && !timed();
                 let note = if kind.is_none() { "Not installed" } else if lost { "Not connected to a Brush" } else if idle { "Not on the timeline" } else { "" };
-                let now = if has_rows { scene.effect_at(id, frame) } else { inner.and_then(|layer| scene.effect_inside(layer, id, frame)) };
+                let now = scene.effect_at(id, frame);
                 let settings = kind.map(|t: &dyn NodeType| Settings { id, node, list: t.settings(), now });
                 let look = match kind.map(|t| t.role()) {
                     Some(Role::Composite) => Kind::Composite,

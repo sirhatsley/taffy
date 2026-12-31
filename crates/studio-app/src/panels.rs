@@ -629,8 +629,8 @@ mod tests {
         t.open.move_preset(&id, "People");
         assert_eq!(own(&t)[0].1, "People");
         // An update keeps the name and the folder.
-        let layer = t.open.selected.clone().unwrap();
-        let change = cmd::remove_part_from_layer(t.open.editor.scene(), &layer, "core.fill");
+        let fill = t.open.editor.scene().nodes.iter().find(|(_, n)| n.kind == "core.fill").unwrap().0.clone();
+        let change = cmd::remove_items(t.open.editor.scene(), &[fill], false);
         assert!(t.open.apply(change));
         t.click("Villain", RIGHT, panel);
         t.click("Update from selected", LEFT, panel);

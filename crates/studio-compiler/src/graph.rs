@@ -161,6 +161,8 @@ pub(crate) struct Walker<'a> {
     layers: BTreeMap<&'a Id, &'a Id>,
     /// What a block places that something is in, also in a group inside of that.
     within: BTreeMap<&'a Id, &'a Id>,
+    /// The layers in a group that a block places, which go by its time.
+    inner: BTreeSet<&'a Id>,
     /// The other wires that end at each thing.
     values: BTreeMap<&'a Id, Vec<&'a Wire>>,
     colors: Swatches<'a>,
@@ -209,11 +211,14 @@ impl<'a> Walker<'a> {
             values.entry(&wire.to).or_default().push(wire);
         }
         let layers = layers(scene);
-        let mut within = BTreeMap::new();
+        let (mut within, mut inner) = (BTreeMap::new(), BTreeSet::new());
         for places in layers.keys().filter(|id| scene.groups.contains_key(**id)) {
             let mut stack = vec![*places];
             while let Some(group) = stack.pop().and_then(|id| scene.groups.get(id)) {
                 for id in group.nodes.iter().chain(&group.rows).filter(|id| !layers.contains_key(*id)) {
+                    if scene.layers.contains_key(id) {
+                        inner.insert(id);
+                    }
                     if within.insert(id, *places).is_none() && scene.groups.contains_key(id) {
                         stack.push(id);
                     }
@@ -227,6 +232,7 @@ impl<'a> Walker<'a> {
             inputs: inputs(scene),
             layers,
             within,
+            inner,
             values,
             colors,
             known: known.of(scene),
@@ -345,7 +351,8 @@ impl<'a> Walker<'a> {
     /// Where something with a block is on a frame, if it is active there.
     fn placed(&self, id: &Id, frame: i32) -> Option<Place<'a>> {
         let (_, layer) = self.layers.get_key_value(id)?;
-        let active = self.scene.active_place(id, frame)?;
+        // This is asked for everything on every frame, so it doesn't look for the layer.
+        let active = if self.inner.contains(layer) { self.scene.active_place(id, frame) } else { self.scene.place_at(layer, id, frame) }?;
         Some(Place { block: Some(active.block), layer: Some(layer), local: active.local, frame })
     }
 

@@ -20,11 +20,13 @@ pub struct Shows {
     pub layer_onion: bool,
     /// Rows with the keyframes of nodes that have no block.
     pub keys: bool,
+    /// An open layer keeps room for its drawing with the most rows.
+    pub reserve: bool,
 }
 
 impl Default for Shows {
     fn default() -> Shows {
-        Shows { rates: false, markers: true, layer_onion: true, keys: true }
+        Shows { rates: false, markers: true, layer_onion: true, keys: true, reserve: false }
     }
 }
 
@@ -35,6 +37,7 @@ impl Shows {
         ui.checkbox(&mut self.markers, "Onion skin markers").on_hover_text("Which other frames show. They are above the frame numbers while the onion skin is on");
         ui.checkbox(&mut self.layer_onion, "Onion skin button on layers").on_hover_text("Includes a layer in the onion skin, or leaves it out");
         ui.checkbox(&mut self.keys, "Keyframes of other nodes").on_hover_text("A row for each animated node inside a drawing, or only in the graph");
+        ui.checkbox(&mut self.reserve, "Keep room for open drawings").on_hover_text("The rows below an open layer stay where they are, however many rows its drawings have");
     }
 }
 

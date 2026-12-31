@@ -201,16 +201,30 @@ impl Scene {
     /// there: in its own block, or around that if it is always active.
     pub fn active_place(&self, places: &Id, frame: i32) -> Option<Active<'_>> {
         let layer = self.layer_of(places)?;
-        let frame = self.time_on(layer, frame, 0)?;
+        self.place_at(layer, places, self.time_on(layer, frame, 0)?)
+    }
+
+    /// The same for something whose layer is known, and a frame as that counts it.
+    pub fn place_at(&self, layer: &Id, places: &Id, frame: i32) -> Option<Active<'_>> {
         let shown = self.active_at(layer, frame).filter(|a| a.block.places == *places);
         shown.or_else(|| self.is_always_active(places).then(|| self.carried(layer, frame, |p| p == places))?)
     }
 
     /// The group around a layer that a block places, if there is one.
     pub fn group_around(&self, layer: &Id) -> Option<&Id> {
-        // Most layers are only in groups that are always there.
-        let home = self.group_of(layer).filter(|g| **g != Id::root())?;
-        self.placed_with(home)
+        // Something with a block isn't in another group itself, so there is no need to
+        // look at any blocks for the rest. This is asked all the time.
+        let mut at = self.group_of(layer)?;
+        for _ in 0..=self.groups.len() {
+            if *at == Id::root() {
+                return None;
+            }
+            match self.group_of(at) {
+                Some(up) => at = up,
+                None => return self.layer_of(at).map(|_| at),
+            }
+        }
+        None
     }
 
     /// A frame of the scene as a layer counts it: from the start of the group that it

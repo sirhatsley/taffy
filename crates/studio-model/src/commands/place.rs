@@ -138,6 +138,10 @@ pub fn place(scene: &Scene, item: &Id, layer: Option<&Id>, name: &str, frame: i3
         b.edit_layer(&on, |l| (l.node, l.preset) = (kind, if bitmap { Some(Preset::bitmap_id()) } else { l.preset.take() }))?;
     }
     b.attach(&id, block, &on)?;
+    // On the timeline, a drawing shows without a look at the graph.
+    if drawn.is_some() {
+        b.restore_automatic(item);
+    }
     Ok((b.done("Place node"), on))
 }
 

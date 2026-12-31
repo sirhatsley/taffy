@@ -125,10 +125,10 @@ fn drawings_from_the_graph_show_everywhere_until_they_are_placed() {
     let root = Id::root();
     let brush = run(&mut e, |s| cmd::add_free_drawing(s, &root, Node::new(cmd::STROKE), None));
     let group = run(&mut e, |s| cmd::add_free_preset(s, &root, &Preset::drawing_id(), "legs", None));
-    // They aren't on the timeline, but in the picture.
+    // They aren't on the timeline, and aren't connected yet.
     assert!(e.scene().layers.is_empty() && e.scene().groups[&root].rows.is_empty());
     let composite = cmd::composite(e.scene(), &root).unwrap();
-    assert_eq!((next(&e, &brush), next(&e, &group)), (vec![composite.clone()], vec![composite.clone()]));
+    assert!(next(&e, &brush).is_empty() && next(&e, &group).is_empty());
     let inner = e.scene().main_node(&group).unwrap().clone();
     let fill = e.scene().nodes_in(&group).into_iter().find(|n| e.scene().nodes[*n].kind == cmd::FILL).unwrap().clone();
     let cel = |e: &Editor, id: &Id, frame| e.scene().effect_at(id, frame).and_then(|f| f.cel.cloned());
@@ -143,7 +143,7 @@ fn drawings_from_the_graph_show_everywhere_until_they_are_placed() {
         let before = cel(&e, &node, 0);
         act(&mut e, |s| cmd::add_keys(s, &node, &[("x", 1.0)], 20));
         let layer = run(&mut e, |s| cmd::place(s, item, None, "ink", 10, 5));
-        assert_eq!(blocks(&e, &layer), [(10, 15)]);
+        assert_eq!((blocks(&e, &layer), next(&e, item)), (vec![(10, 15)], vec![composite.clone()]));
         assert_eq!([9, 10, 14, 15].map(|f| e.scene().cel_at(&layer, f).cloned()), [None, before.clone(), before.clone(), None]);
         assert_eq!(e.scene().nodes[&node].keys["x"][0].frame, 10);
         // More drawings follow as on any layer, and are made in the same way.

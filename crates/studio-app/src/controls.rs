@@ -179,7 +179,7 @@ impl Target {
 
 /// How long the pointer has to rest on a handle to show what it does, in seconds.
 const LABEL_DELAY: f64 = 0.8;
-const UNCONNECTED: &str = "This effect isn't connected to the picture yet. Connect it in the graph first";
+const UNCONNECTED: &str = "This isn't connected to the picture yet. Select it in the graph and press F, or pull a wire out of it";
 
 const NOTHING: &str = "There is nothing to draw on here. Press N for a new drawing, or select a layer with drawings";
 const NO_TIMING: &str = "This node has no drawings yet. Connect the Timing of a Brush node to it in the graph";

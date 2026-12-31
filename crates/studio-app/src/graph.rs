@@ -1843,7 +1843,7 @@ impl Graph {
                 let adding = self.adding.take().expect("the menu is open");
                 let new = choices.swap_remove(i).1;
                 let pointer = ui.input(|i| i.pointer.latest_pos()).filter(|p| self.rect.contains(*p)).unwrap_or(adding.search.screen);
-                actions.push(Action::Change(self.add(scene, registry, level, adding, new, pointer, frame)));
+                actions.push(Action::Change(self.add(scene, registry, level, adding, new, pointer)));
             }
             Answer::Closed { click } => (self.adding, self.ignore) = (None, click),
         }
@@ -1863,7 +1863,7 @@ impl Graph {
         };
         let place = at.unwrap_or(self.rect.center());
         let adding = Adding { search: Search::new(place), at: self.to_graph(place), wire: None };
-        let change = self.add(scene, registry, level, adding, new, place, frame)?;
+        let change = self.add(scene, registry, level, adding, new, place)?;
         // It is where it belongs already. One that was dropped on a wire still
         // goes into that, as at the end of any other move.
         match &mut self.mode {
@@ -1882,7 +1882,7 @@ impl Graph {
     }
 
     #[expect(clippy::too_many_arguments)]
-    fn add(&mut self, scene: &Scene, registry: &Registry, level: &Level, adding: Adding, new: New, pointer: Pos2, frame: i32) -> Result<Transaction, String> {
+    fn add(&mut self, scene: &Scene, registry: &Registry, level: &Level, adding: Adding, new: New, pointer: Pos2) -> Result<Transaction, String> {
         // Without a wire, it is at the pointer and moves with it.
         let at = match &adding.wire {
             Some((_, back, _)) => on_top(adding.at, vec2(if *back { -WIDTH } else { 0.0 }, -HEADER * 1.5)),
@@ -1908,24 +1908,17 @@ impl Graph {
                 New::Node(node) if level.has_rows && kind(node).is_some_and(stands_alone) && (adding.wire.is_none() || times_others(registry, node)) => {
                     cmd::add_free_drawing(s, level.group, node.clone(), at)?
                 }
-                // In a drawing, there is only one thing that it can be for.
-                New::Node(node) if times(registry, node) && adding.wire.is_none() && !level.has_rows && s.drawing_of(level.group).is_some() => {
-                    placed(cmd::add_timing(s, level.group, node.clone())?)?
-                }
                 New::Node(node) => {
                     // The others draw on the frames of the Brush they are connected to.
                     let own = drawn(node).then(|| Id::new("a").to_string());
-                    let (t, id) = cmd::add_graph_node(s, level.group, Node { own, ..node.clone() }, at)?;
-                    // Something that needs no input shows right away. An effect changes the
-                    // whole group, until it is connected to something in it.
-                    let makes = registry.get(&node.kind, node.kind_version).is_some_and(|t| t.role() == Role::Source);
-                    let shows = adding.wire.is_none() && (makes && level.has_rows || s.with(&t).is_effect(&id));
-                    (if shows { t.then(s, |s| cmd::show(s, &id))? } else { t }, id)
+                    cmd::add_graph_node(s, level.group, Node { own, ..node.clone() }, at)?
                 }
                 // Nothing gets a place on the timeline here. "Place node" does that.
                 New::Drawing => placed(cmd::add_free_preset(s, level.group, &Preset::drawing_id(), &group_name(s, "drawing"), Some(at))?)?,
                 New::Preset(preset) => placed(cmd::add_free_preset(s, level.group, preset, &preset_name(s, preset), Some(at))?)?,
             };
+            // Nothing is connected until someone does so.
+            let t = t.then(s, |s| Ok(cmd::disconnect_all(s, &id)))?;
             let t = match (&adding.wire, ends) {
                 (Some((other, true, end)), Some(own)) => t.then(s, |s| connect(s, &id, other, (own, *end)))?,
                 (Some((other, false, end)), Some(own)) => t.then(s, |s| connect(s, other, &id, (*end, own)))?,
@@ -2300,7 +2293,7 @@ mod tests {
         let mut t = Test::new();
         assert_eq!(t.wires(), "Output=a+b+c");
         t.add(pos2(120.0, 520.0), "opa");
-        assert_eq!(t.wires(), "Output=Opacity Output=a+b+c", "a new effect changes everything");
+        assert_eq!(t.wires(), "Output=a+b+c", "a new effect shows nothing yet");
         t.key(NONE, Key::Home);
 
         let (from, to) = (t.at("b", 'o'), t.at("Opacity", 'i'));
@@ -2572,6 +2565,7 @@ mod tests {
         t.drag(from, to, LEFT, NONE);
         assert_eq!((t.wires(), rows(&t)), ("Output=c+b+a".into(), "cba".into()));
         t.add(pos2(120.0, 540.0), "clouds");
+        t.key(NONE, Key::F);
         assert_eq!(t.wires(), "Output=c+b+a+Clouds");
         t.key(NONE, Key::Home);
         let (from, to) = (row(&mut t, 3, 0.4), row(&mut t, 1, 0.4) + vec2(0.0, 8.0));
@@ -2602,17 +2596,17 @@ mod tests {
         assert_eq!(*t.editor.scene(), before);
         t.frame(vec![], NONE);
         drop(&mut t, Item::Preset(Preset::drawing_id()), pos2(120.0, 500.0));
-        assert_eq!(t.wires(), "Output=drawing+a+b+c");
+        assert_eq!(t.wires(), "Output=a+b+c", "nothing is connected at first");
         // Without a place, it goes where there is room.
         t.graph.want(Item::Kind("core.clouds".into()));
         t.frame(vec![], NONE);
         t.frame(vec![], NONE);
-        assert_eq!(t.wires(), "Output=drawing+a+b+c+Clouds");
+        assert_eq!(t.wires(), "Output=a+b+c");
         t.graph.want(Item::Kind("core.fill".into()));
         t.frame(vec![], NONE);
         t.frame(vec![], NONE);
         // A Fill is a node like any other.
-        assert_eq!((t.wires(), t.said.take()), ("Output=Fill+drawing+a+b+c+Clouds".into(), None));
+        assert_eq!((t.wires(), t.said.take()), ("Output=a+b+c".into(), None));
         assert_eq!(t.editor.scene().nodes[t.node.as_ref().unwrap()].kind, "core.fill");
     }
 
@@ -2635,6 +2629,9 @@ mod tests {
         let mut t = Test::new();
         // A Brush has a drawing of its own, but no place on the timeline.
         t.add(pos2(120.0, 520.0), "brush");
+        assert_eq!(t.wires(), "Output=a+b+c");
+        // F connects it, in front of the rest.
+        t.key(NONE, Key::F);
         assert_eq!(t.wires(), "Output=Brush+a+b+c");
         let brush = t.node.clone().unwrap();
         let rows = |t: &Test| t.editor.scene().groups[&Id::root()].rows.len();
@@ -2647,7 +2644,7 @@ mod tests {
         t.editor.apply(cmd::connect_value(t.editor.scene(), &brush, studio_model::TIMING, &fill, studio_model::TIMING).unwrap()).unwrap();
         assert_eq!((t.editor.scene().free_cel(&fill, 0), rows(&t)), (t.editor.scene().free_cel(&brush, 0), 3));
         t.frame(vec![], NONE);
-        assert_eq!(t.wires(), "Output=Brush+a+b+c+Fill");
+        assert_eq!(t.wires(), "Output=Brush+a+b+c");
         // Inside a drawing, there can be more of each, with strokes of their own.
         let inside = t.at("a", 't');
         t.click(inside, NONE);
@@ -2804,6 +2801,8 @@ mod tests {
     fn something_that_needs_no_input_shows_behind_the_rest() {
         let mut t = Test::new();
         t.add(pos2(120.0, 520.0), "clouds");
+        assert_eq!(t.wires(), "Output=a+b+c");
+        t.key(NONE, Key::F);
         assert_eq!(t.wires(), "Output=a+b+c+Clouds");
         // Pulled out of an input, it only goes there.
         t.key(NONE, Key::Home);
@@ -2816,7 +2815,7 @@ mod tests {
         t.drag(from, pos2(870.0, 40.0), LEFT, NONE);
         t.frame(vec![Event::Text("gradient".into())], NONE);
         t.key(NONE, Key::Enter);
-        assert_eq!(t.wires(), "Output=Set Opacity Output=a+b+c+Clouds");
+        assert_eq!(t.wires(), "Output=a+b+c+Clouds");
         assert!(t.editor.scene().wires.values().any(|w| w.socket == studio_model::MATTE));
     }
 

@@ -568,7 +568,8 @@ pub fn add_graph_node(scene: &Scene, group: &Id, mut node: Node, position: impl 
 }
 
 /// Adds a node with a drawing of its own that has no block. So it isn't on the
-/// timeline, and its drawing shows on every frame. Returns the node.
+/// timeline, and its drawing shows on every frame. It isn't connected to anything.
+/// Returns the node.
 pub fn add_free_drawing(scene: &Scene, group: &Id, mut node: Node, position: impl Into<Option<[f32; 2]>>) -> Result<(Transaction, Id)> {
     let mut b = Builder::new(scene);
     let drawing = Id::new("d");
@@ -580,8 +581,14 @@ pub fn add_free_drawing(scene: &Scene, group: &Id, mut node: Node, position: imp
     // In front of what is there.
     b.edit_group(group, |g| g.nodes.rotate_right(1))?;
     b.start_free(&first.1, &name)?;
-    b.restore_automatic(&first.1);
     Ok((b.done("Add node"), first.1))
+}
+
+/// Removes every wire between something and what is outside of it.
+pub fn disconnect_all(scene: &Scene, id: &Id) -> Transaction {
+    let mut b = Builder::new(scene);
+    b.unwire(|w| scene.nodes.contains_key(id) && w.to == *id || w.from == *id);
+    b.done("Disconnect")
 }
 
 /// Brings something new into the picture. An effect goes between its group's

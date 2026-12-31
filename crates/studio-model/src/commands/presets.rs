@@ -44,7 +44,8 @@ pub fn add_preset(scene: &Scene, parent: &Id, id: &Id, name: &str, frame: i32) -
 }
 
 /// Adds what a preset holds to the graph, without a place on the timeline. One with
-/// layers needs a row, and gets it. Returns the group.
+/// layers needs a row, and gets it. The others aren't connected to anything. Returns
+/// the group.
 pub fn add_free_preset(scene: &Scene, parent: &Id, id: &Id, name: &str, position: Option<[f32; 2]>) -> Result<(Transaction, Id)> {
     let preset = find_preset(scene, id)?;
     if !super::holds_rows(scene, parent) || !preset.layers.is_empty() {
@@ -55,7 +56,6 @@ pub fn add_free_preset(scene: &Scene, parent: &Id, id: &Id, name: &str, position
     b.edit_group(&group, |g| g.position = position)?;
     b.edit_group(parent, |g| g.nodes.insert(0, group.clone()))?;
     b.start_free(&group, name)?;
-    b.restore_automatic(&group);
     Ok((b.done("Add preset"), group))
 }
 

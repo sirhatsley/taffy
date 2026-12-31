@@ -159,6 +159,8 @@ pub struct Open {
     version: u64,
     /// The layer that tools work on, or a group.
     pub selected: Option<Id>,
+    /// The drawing whose inside was selected last on the timeline.
+    within: Option<Id>,
     /// Which node of a drawing the tools are for, by its type.
     part: String,
     /// An effect that is selected instead.
@@ -256,6 +258,7 @@ impl Open {
             wants_brushes: false,
             version: 0,
             selected: None,
+            within: None,
             part: STROKE.into(),
             node: None,
             listed: None,
@@ -450,6 +453,12 @@ impl Open {
             Some(false) => {}
             None => self.picker.named.deleting = Some(what),
         }
+    }
+
+    /// Where something new goes: into the drawing whose inside is selected, or else above
+    /// the selected row.
+    fn around(&self) -> Option<Id> {
+        self.within.clone().filter(|g| self.editor.scene().groups.contains_key(g)).or(self.selected.clone())
     }
 
     /// Adds an empty layer or group above a row, or into it if it's a group. Without
@@ -748,8 +757,8 @@ impl Open {
         let found = kinds.into_iter().find_map(|k| Some((k.clone(), find(self, studio_model::split_part(&k).0, 1)?)));
         let Some((kind, tool)) = found else {
             // A tool of a node that the drawings can still get.
-            let more = timeline::parts(self.compiler.registry(), scene, &layer);
-            let kind = more.into_iter().find(|p| !p.on && p.kind.tools().iter().any(|t| t.key == Some(letter))).map(|p| p.part);
+            let more = timeline::parts(self.compiler.registry(), scene, &layer, self.frame());
+            let kind = more.into_iter().find(|p| p.node.is_none() && p.kind.tools().iter().any(|t| t.key == Some(letter))).map(|p| p.part);
             return kind.is_some_and(|kind| self.add_part(&layer, &kind));
         };
         self.pick(Pick::Part(layer, kind.clone()));
@@ -757,21 +766,30 @@ impl Open {
         true
     }
 
-    /// Adds a type of node to the drawings on a layer, and selects it. If they have
+    /// Adds a type of node to the drawing that a layer shows, and selects it. If that has
     /// one, this one gets art of its own.
     fn add_part(&mut self, layer: &Id, kind: &str) -> bool {
         let Some(node) = self.compiler.registry().get(kind, 1) else { return false };
         let label = node.label().to_string();
-        let own = cmd::own_for(self.editor.scene(), layer, kind);
-        let node = Node { own, ..crate::search::new_node(node, self.project.resolution, self.frame()) };
-        let part = node.part();
-        let change = cmd::add_part_to_layer(self.editor.scene(), layer, &node);
+        let node = crate::search::new_node(node, self.project.resolution, self.frame());
+        let scene = self.editor.scene();
+        let Some(group) = scene.active_block(layer, self.frame()).and_then(|a| scene.groups.get_key_value(&a.block.places)) else {
+            self.say(cmd::Refused::NoBlock.to_string());
+            return false;
+        };
+        let (group, name) = (group.0.clone(), group.1.name.clone());
+        let mut added = None;
+        let change = cmd::add_part(scene, &group, node).map(|(t, id)| {
+            added = Some(id);
+            t
+        });
         if !self.apply(change) {
             return false;
         }
+        let Some(part) = added.and_then(|id| Some(self.editor.scene().nodes.get(&id)?.part())) else { return false };
         self.pick(Pick::Part(layer.clone(), part));
         self.moving = false;
-        self.say(format!("Added a {label} node to the drawings on this layer"));
+        self.say(format!("Added a {label} node to \"{name}\""));
         true
     }
 
@@ -1567,7 +1585,7 @@ impl Open {
         // These come before the graph's Ctrl+G, which is part of one.
         for what in [NewRow::Layer, NewRow::Group] {
             if shortcut(&what.keys()) {
-                self.new_row(what, self.selected.clone());
+                self.new_row(what, self.around());
             }
         }
         let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
@@ -1794,6 +1812,7 @@ impl Open {
             scene: &scene,
             registry: self.compiler.registry(),
             selected: self.selected.as_ref(),
+            within: self.within.as_ref().filter(|g| scene.groups.contains_key(*g)),
             node: target.as_ref().map(|t| &t.id),
             bypassed: &bypassed,
             page: self.project.resolution,
@@ -1812,17 +1831,14 @@ impl Open {
                         self.hint = None;
                     }
                 }
-                Action::Part { layer, kind, add: true } => {
+                Action::Part { layer, kind } => {
                     self.add_part(&layer, &kind);
                 }
-                Action::Part { layer, kind, add: false } => {
-                    let change = cmd::remove_part_from_layer(self.editor.scene(), &layer, &kind);
-                    if self.apply(change) && self.part == kind {
-                        self.start_part();
-                    }
-                }
                 Action::Inside { layer, node } => {
+                    let scene = self.editor.scene();
+                    let within = scene.group_of(&node).filter(|g| scene.placed_with(g).is_some()).cloned();
                     self.go_inside(layer, node);
+                    self.within = within;
                 }
                 Action::New { what, above } => self.new_row(what, above),
                 Action::Import { what, layer, frame } => self.import(what, layer, frame),
@@ -1841,6 +1857,7 @@ impl Open {
 
     /// Selects a layer or group, if it exists. An added one won't if adding it failed.
     fn select(&mut self, id: Id) {
+        self.within = None;
         let scene = self.editor.scene();
         if (scene.layers.contains_key(&id) || scene.groups.contains_key(&id)) && self.selected.as_ref() != Some(&id) {
             self.selected = Some(id);
@@ -2013,7 +2030,7 @@ impl Open {
             for (what, hint) in [(NewRow::Layer, "Add an empty layer above the selected one"), (NewRow::Group, "Add an empty group above the selected layer, or in the selected group")] {
                 let hint = format!("{} ({})\n{hint}", what.label(), ui.ctx().format_shortcut(&what.keys()));
                 if theme::button(ui, what.icon(), word(what.label()), false).on_hover_text(hint).clicked() {
-                    self.new_row(what, self.selected.clone());
+                    self.new_row(what, self.around());
                 }
             }
             let place = theme::button(ui, &theme::icons::PLACE, word("Place node"), false).on_hover_text("Place node\nPut a block on this frame with a node or drawing that is already there (Shift+P)");
@@ -3339,6 +3356,14 @@ mod tests {
             let root = Id::root();
             let (change, item) = if preset { cmd::add_free_preset(&scene, &root, &Preset::drawing_id(), "legs", None) } else { cmd::add_free_drawing(&scene, &root, Node::new(STROKE), None) }.unwrap();
             assert!(open.apply(Ok::<_, String>(change)));
+            // It isn't in the picture yet, and says so.
+            if preset { open.select_row(item.clone()) } else { open.select_node(item.clone(), None) }
+            screen.key(&mut open, Key::B);
+            screen.redraw(&mut open, vec![]);
+            screen.drag(&mut open, &[[400.0, 500.0], [700.0, 600.0]]);
+            assert!(open.hint.take().unwrap().0.contains("connected"));
+            let shown = cmd::show(open.editor.scene(), &item);
+            assert!(open.apply(shown));
             if preset { open.select_row(item.clone()) } else { open.select_node(item.clone(), None) }
             let layers = open.editor.scene().layers.len();
             let brush = open.editor.scene().main_node(&item).unwrap().clone();

@@ -29,6 +29,7 @@ Everything that a layer's blocks place is in the graph all the time, under its o
 - Moving a block to another layer takes the node's wires along.
 - An empty layer has nothing in the graph.
 - Blocks on the same layer cannot overlap.
+- A drawing, or any other group on a layer, can have layers of its own. They belong to that group alone, not to the others beside it. Opening its layer on the timeline shows them while the playhead is in the group's block.
 - Opening a drawing in the graph shows the nodes inside it. While the playhead moves, the graph follows the selected layer from one drawing to the next.
 - Grouping nodes in the graph groups their rows on the timeline, and the other way round. A layer is grouped as a whole.
 - Deleting the last node on a layer deletes the layer, unless it has sounds.
@@ -93,7 +94,7 @@ A copied block refers to the **same nodes and cels** as the original, but its pl
 
 A node can also choose the drawings of a block, as Lip-Sync does from a sound. It goes by the frames of the scene, so moving the block doesn't move the mouths away from the voice.
 
-Keyframes and cel lists are measured from the start of the block, so copies of a node play from their own start. Moving a block moves its animation with it. Keyframes on always-active nodes are relative to the group that contains them. Moving a group moves everything inside it.
+Keyframes, cel lists, and the layers in a group are measured from the start of the block, so copies of a node play from their own start. Moving a block moves its animation with it. Keyframes on always-active nodes are relative to the group that contains them. Moving a group moves everything inside it.
 
 ### Animating on twos
 
@@ -105,9 +106,10 @@ An animator should see their drawing without opening the graph.
 
 - Every group has a pass-through composite node, and shows its result.
 - The first drawing on a layer is wired to its group's composite automatically, even if there are effects between the composite and the output.
-- An effect goes between the composite and the output of its group, so at first it changes everything in the group. A second one comes after the first.
+- An effect that is added on the timeline goes between the composite and the output of its group, so at first it changes everything in the group. A second one comes after the first.
 - "Connect to..." moves an effect to where it changes only what was connected: right after that, and before what came next. If a drawing went to the composite, the effect is now between the two. What was on either side of the effect before is connected.
 - Deleting an effect after the composite never takes the rest of the group with it.
+- What is added in the graph isn't connected to anything at first.
 - An automatic wire is removed when the node's output is wired somewhere else. Otherwise the torso would be drawn twice: once deformed and once not.
 - Automatic wires are darker than manual ones in the graph. A manual wire is never removed automatically.
 

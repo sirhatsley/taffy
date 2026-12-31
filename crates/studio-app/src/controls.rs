@@ -220,7 +220,7 @@ pub struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    fn usage(&self, scene: &'a Scene, scale: f32) -> Use<'a> {
+    pub fn usage(&self, scene: &'a Scene, scale: f32) -> Use<'a> {
         Use { scene, colors: self.models, unit: self.point * scale, scale, pixel: self.pixel, pointer: None, tool_values: self.values, tool: self.tool }
     }
 }
@@ -249,6 +249,8 @@ pub struct Out {
     pub new_drawing: bool,
     /// Work that a node asked for.
     pub job: Option<(Target, Job)>,
+    /// A layer that was added with a drawing on it, and the part to go on with.
+    pub added: Option<(Id, String)>,
     /// New values for settings of tools, and the type of node they are for.
     pub settings: Option<(String, Object)>,
 }
@@ -538,7 +540,7 @@ impl Controls {
             if let Some(input) = input {
                 let changes = cx.compiler.field(&with, effect, &field.id, &input);
                 let (mut scene, mut new) = (cx.scene.clone(), None);
-                self.take(target, cx.frame, &mut scene, &mut new, changes, &step, out);
+                self.take(cx.compiler, target, cx.frame, &mut scene, &mut new, changes, &step, out);
             }
         }
     }
@@ -784,7 +786,7 @@ impl Controls {
             Err(e) => return out.say = Some(e),
         };
         let Some(changes) = target.effect(&scene, cx.frame).map(|e| change(&cx.usage(&scene, 1.0), &e)) else { return };
-        self.take(&target, cx.frame, &mut scene, &mut new, changes, &Id::new("step"), out);
+        self.take(cx.compiler, &target, cx.frame, &mut scene, &mut new, changes, &Id::new("step"), out);
     }
 
     /// Starts something at a point in the picture, or explains why it can't.
@@ -865,7 +867,7 @@ impl Controls {
         let Some(effect) = target.effect(cx.scene, cx.frame) else { return };
         let pointer = Pointer { action, at: [0.0; 2], pressure: None, shift: keys.shift, ctrl: keys.ctrl };
         let changes = cx.compiler.pointer(&cx.usage(cx.scene, 1.0), &effect, &pointer);
-        self.take(target, cx.frame, &mut scene, &mut None, changes, &Id::new("step"), out);
+        self.take(cx.compiler, target, cx.frame, &mut scene, &mut None, changes, &Id::new("step"), out);
     }
 
     fn press(&mut self, cx: &Context, p: [f32; 2], pressure: Option<f32>, keys: Keys, moving: bool, out: &mut Out) {
@@ -928,7 +930,7 @@ impl Controls {
         let Ok(to) = cx.compiler.to_drawing(&held.route, p) else { return };
         let drag = Drag { handle, to, shift: keys.shift, ctrl: keys.ctrl };
         let changes = held.target.effect(&held.scene, held.frame).map(|e| cx.compiler.drag(&cx.usage(&held.scene, held.scale), &e, &drag));
-        self.held_take(changes, out);
+        self.held_take(cx.compiler, changes, out);
     }
 
     /// Tells the tool about the pen.
@@ -954,7 +956,7 @@ impl Controls {
             What::Gesture(gesture) => cx.compiler.gesture_pen(&with, &effect, &mut **gesture, &[pointer]),
             _ => {
                 let changes = cx.compiler.pointer(&with, &effect, &pointer);
-                self.held_take(Some(changes), out);
+                self.held_take(cx.compiler, Some(changes), out);
             }
         }
     }
@@ -976,19 +978,19 @@ impl Controls {
             let mut scene = held.new.as_ref().map_or_else(|| cx.scene.clone(), |new| cx.scene.with(new));
             let Some(effect) = held.target.effect(&scene, held.frame) else { return };
             let changes = cx.compiler.gesture_finish(&cx.usage(&scene, held.scale), &effect, gesture);
-            self.take(&held.target.clone(), held.frame, &mut scene, &mut held.new, changes, &held.step, out);
+            self.take(cx.compiler, &held.target.clone(), held.frame, &mut scene, &mut held.new, changes, &held.step, out);
         }
     }
 
-    fn held_take(&mut self, changes: Option<NodeChanges>, out: &mut Out) {
+    fn held_take(&mut self, compiler: &Compiler, changes: Option<NodeChanges>, out: &mut Out) {
         let (Some(changes), Some(mut held)) = (changes, self.held.take()) else { return };
-        self.take(&held.target, held.frame, &mut held.scene, &mut held.new, changes, &held.step, out);
+        self.take(compiler, &held.target, held.frame, &mut held.scene, &mut held.new, changes, &held.step, out);
         self.held = Some(held);
     }
 
     /// Turns what a node wants into changes to the scene.
     #[expect(clippy::too_many_arguments)]
-    fn take(&mut self, target: &Target, frame: i32, scene: &mut Scene, new: &mut Option<Transaction>, changes: NodeChanges, step: &Id, out: &mut Out) {
+    fn take(&mut self, compiler: &Compiler, target: &Target, frame: i32, scene: &mut Scene, new: &mut Option<Transaction>, changes: NodeChanges, step: &Id, out: &mut Out) {
         if changes.say.is_some() {
             out.say = changes.say;
         }
@@ -999,8 +1001,15 @@ impl Controls {
             todo.push(cmd::change_node(&base, effect.id, &changes.change, effect.frame));
         }
         if let Some(art) = changes.art {
-            let change = effect.cel.ok_or(cmd::Refused::NotADrawing);
-            todo.push(change.and_then(|cel| cmd::draw(&base, cel, effect.node.own.as_deref(), changes.label.unwrap_or("Change drawing"), art)));
+            let label = changes.label.unwrap_or("Change drawing");
+            let mut change = effect.cel.ok_or(cmd::Refused::NotADrawing).and_then(|cel| cmd::draw(&base, cel, effect.node.own.as_deref(), label, art));
+            // Together with the rest, so that nothing is ever cut without being kept.
+            if let Some(more) = changes.new_layer {
+                change = change.and_then(|t| t.then(&base, |s| on_new_layer(compiler, s, target, frame, more, out))).map(|t| Transaction { label: label.into(), ..t });
+            }
+            todo.push(change);
+        } else if let Some(more) = changes.new_layer {
+            todo.push(on_new_layer(compiler, &base, target, frame, more, out));
         }
         if let Some((from, to)) = changes.rename_peg {
             let layer = effect.layer.ok_or(cmd::Refused::NotADrawing);
@@ -1128,6 +1137,34 @@ impl Controls {
     }
 }
 
+/// Puts art from a node on a new drawing on a layer of its own, where it shows in
+/// the same place in the picture.
+fn on_new_layer(compiler: &Compiler, scene: &Scene, target: &Target, frame: i32, art: studio_model::Art, out: &mut Out) -> Result<Transaction, cmd::Refused> {
+    let effect = target.effect(scene, frame).ok_or(cmd::Refused::NoBlock)?;
+    let (layer, cel) = effect.layer.zip(effect.cel).ok_or(cmd::Refused::NotADrawing)?;
+    let name = crate::graph::layer_name(scene);
+    let (mut change, [added, node]) = cmd::draw_on_new_layer(scene, layer, frame, effect.id, &name, art.clone())?;
+    let after = scene.with(&change);
+    // What comes after the old drawing doesn't change the new one.
+    let to = Target { id: node.clone(), layer: Some(added.clone()) };
+    if let (Ok(from), Ok(route)) = (target.route(compiler, scene, frame), to.route(compiler, &after, frame)) {
+        match compiler.carry(&from, &route, &art) {
+            Some(moved) if moved != art => {
+                let (cel, own) = (after.cel_at(&added, frame).ok_or(cmd::Refused::NoBlock)?, after.nodes[&node].own.as_deref());
+                change = change.then(scene, |s| cmd::draw(s, cel, own, "", moved))?;
+            }
+            Some(_) => {}
+            None => out.say = Some("The new drawing may show in another place, since an effect on the old layer can't be followed".into()),
+        }
+    }
+    let held = scene.held(layer, frame).unwrap_or(frame..frame + 1);
+    if (0..scene.info.length).any(|f| !held.contains(&f) && scene.cel_at(layer, f) == Some(cel)) {
+        out.say = Some("The old drawing also shows on other frames. The strokes are gone there, and the new drawing isn't on them".into());
+    }
+    out.added = Some((added, after.nodes[&node].part()));
+    Ok(change)
+}
+
 /// The changes to the timeline that a node wants, if any.
 fn rest_of(scene: &Scene, target: &Target, frame: i32, changes: &NodeChanges) -> Result<Option<Transaction>, cmd::Refused> {
     let Some(effect) = target.effect(scene, frame) else { return Ok(None) };
@@ -1157,10 +1194,10 @@ fn rest_of(scene: &Scene, target: &Target, frame: i32, changes: &NodeChanges) ->
 }
 
 /// Everything that a node wants to change, as one step.
-pub fn changes_of(scene: &Scene, target: &Target, frame: i32, changes: NodeChanges) -> Result<Transaction, String> {
+pub fn changes_of(compiler: &Compiler, scene: &Scene, target: &Target, frame: i32, changes: NodeChanges) -> Result<Transaction, String> {
     let (mut out, mut now, label) = (Out::default(), scene.clone(), changes.label);
     let say = changes.say.clone();
-    Controls::default().take(target, frame, &mut now, &mut None, changes, &Id::new("step"), &mut out);
+    Controls::default().take(compiler, target, frame, &mut now, &mut None, changes, &Id::new("step"), &mut out);
     let all = out.changes.into_iter().collect::<Result<Vec<_>, _>>()?;
     let first = all.first().map(|t| t.label.clone());
     let edits: Vec<_> = all.into_iter().flat_map(|t| t.edits).collect();

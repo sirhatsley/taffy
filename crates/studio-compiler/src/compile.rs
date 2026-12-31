@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::sync::{Arc, LazyLock};
 use studio_model::json::{Object, Value};
 use studio_model::commands as cmd;
-use studio_model::{Cel, Color, ColorModel, Effect, Id, Problem, Scene, Stroke};
+use studio_model::{Art, Cel, Color, ColorModel, Effect, Id, PathPoint, Problem, Scene, Stroke};
 
 /// One frame, ready to upload. Together with the compiler's [`Geometry`], the
 /// fields match the buffers in `host.wgsl`.
@@ -434,6 +434,41 @@ impl Compiler {
             let node = &self.registry.types[step.kind].node;
             mapped(node.to_output(&step.values, point), node.id())
         })
+    }
+
+    /// Changes art from the drawing at the start of one route so that it shows in
+    /// the same place in the picture from the start of another. `None` if a node on
+    /// the way can't tell where that is.
+    pub fn carry(&self, from: &Route, to: &Route, art: &Art) -> Option<Art> {
+        let map = |p: [f32; 2]| self.to_drawing(to, self.to_picture(from, p).ok()?).ok();
+        let mut same = true;
+        let mut out = art.clone();
+        let mut moved = |point: &mut PathPoint| {
+            let p = point.position;
+            let new = map(p)?;
+            let close = 1e-3 + 1e-5 * p[0].abs().max(p[1].abs());
+            let mut handle = |h: [f32; 2]| {
+                let end = map([p[0] + h[0], p[1] + h[1]])?;
+                same &= (end[0] - p[0] - h[0]).abs().max((end[1] - p[1] - h[1]).abs()) < close;
+                Some([end[0] - new[0], end[1] - new[1]])
+            };
+            // One of no length says whether the point itself has moved.
+            handle([0.0; 2])?;
+            *point = PathPoint { position: new, handle_in: handle(point.handle_in)?, handle_out: handle(point.handle_out)? };
+            Some(())
+        };
+        for stroke in out.strokes.iter_mut().chain(&mut out.sketches).chain(&mut out.lines) {
+            let Some(p) = stroke.points.first().map(|p| p.path.position) else { continue };
+            let [o, x, y] = [map(p)?, map([p[0] + 1.0, p[1]])?, map([p[0], p[1] + 1.0])?];
+            let grown = ((x[0] - o[0]) * (y[1] - o[1]) - (x[1] - o[1]) * (y[0] - o[0])).abs().sqrt();
+            stroke.points.iter_mut().try_for_each(|p| moved(&mut p.path))?;
+            if grown.is_finite() && grown > 0.0 {
+                crate::ink::widen(stroke, grown);
+            }
+        }
+        out.fills.iter_mut().flat_map(|f| &mut f.contours).flatten().try_for_each(moved)?;
+        // Nothing gets lost to rounding if there is nothing to do.
+        Some(if same { art.clone() } else { out })
     }
 
     /// Compiles what shows on a frame, which is the picture of an earlier one

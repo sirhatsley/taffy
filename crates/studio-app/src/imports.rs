@@ -202,7 +202,7 @@ impl Open {
         let effect = target.effect(scene, frame).ok_or("The node that the files were for is gone")?;
         let with = Use { colors: &self.project.color_models, ..Use::new(scene) };
         let changes = self.compiler.done(&with, &effect, &Done::Files { id: id.into(), files });
-        changes_of(scene, target, frame, changes)
+        changes_of(&self.compiler, scene, target, frame, changes)
     }
 
     /// Pictures go on the selected layer if it is for pictures, or else on a new

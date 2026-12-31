@@ -1,6 +1,6 @@
 //! Single drawings: which one shows where, copies of them, and their names.
 
-use super::{Builder, Refused, Result, get, next_name};
+use super::{Builder, Place, Refused, Result, add_part_to_layer, get, move_row, next_name, parent};
 use crate::edit::{Edit, Transaction};
 use crate::record::*;
 use crate::scene::{Note, Scene, SceneInfo};
@@ -58,6 +58,48 @@ pub fn duplicate_cel(scene: &Scene, layer: &Id, frame: i32) -> Result<(Transacti
     b.push(Edit::Drawing(drawing_id.clone(), Some(Arc::new(drawing))));
     b.expose(active.block_id, active.local, &id)?;
     Ok((b.done("Duplicate drawing"), id))
+}
+
+/// Puts art on a new drawing on a layer of its own, just in front of `layer`. It
+/// shows for as long as the cel on this frame does. `node` is what showed the art
+/// until now, and the new drawing shows it with a node of the same type. Returns the
+/// layer and that node.
+pub fn draw_on_new_layer(scene: &Scene, layer: &Id, frame: i32, node: &Id, name: &str, art: Art) -> Result<(Transaction, [Id; 2])> {
+    let (beside, node) = (get(&scene.layers, layer)?, get(&scene.nodes, node)?);
+    let home = parent(scene, layer).ok_or(Refused::NotHere)?;
+    let held = scene.held(layer, frame).ok_or(Refused::NoBlock)?;
+    let mut b = Builder::new(scene);
+    let id = Id::new("l");
+    // New drawings on it are made in the same way.
+    let single = beside.node.filter(|kind| *kind == node.kind);
+    let record = Layer { z: beside.z, preset: beside.preset, node: single, onion_skin: beside.onion_skin, ..Layer::new(name) };
+    b.push(Edit::Layer(id.clone(), Some(Arc::new(record))));
+    b.add_row(&home, &id)?;
+    let block_id = b.add_drawing(&id, held.start)?;
+    let mut block = get(&b.scene.blocks, &block_id)?;
+    (block.content_length, block.visible_length) = (held.end - held.start, held.end - held.start);
+    let (places, cel) = (block.places.clone(), block.cels[0].1.clone());
+    b.push(Edit::Block(block_id, Some(Arc::new(block))));
+    let find = |s: &Scene| {
+        let all = if s.nodes.contains_key(&places) { vec![&places] } else { s.nodes_in(&places) };
+        let fits = all.into_iter().filter(|n| s.nodes.get(n).is_some_and(|n| n.kind == node.kind && n.drawing.is_some()));
+        fits.min_by_key(|n| s.nodes[*n].own.is_some()).cloned()
+    };
+    let to = match find(&b.scene) {
+        Some(to) => to,
+        None => {
+            let new = Node { own: None, drawing: None, position: None, tag: None, ..node.clone() };
+            let added = add_part_to_layer(&b.scene, &id, &new)?;
+            added.edits.into_iter().for_each(|e| b.push(e));
+            find(&b.scene).ok_or(Refused::NotHere)?
+        }
+    };
+    b.edit_node(&to, |n| n.params = node.params.clone())?;
+    let own = b.scene.nodes[&to].own.clone();
+    b.change_art(&cel, |a| a.set_own(own.as_deref(), art))?;
+    let placed = move_row(&b.scene, &id, &Place::Above(layer.clone()))?;
+    placed.edits.into_iter().for_each(|e| b.push(e));
+    Ok((b.done("Add drawing"), [id, to]))
 }
 
 /// Gives a drawing another name, which no other one in the same drawing group has.

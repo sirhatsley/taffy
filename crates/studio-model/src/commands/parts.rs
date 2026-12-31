@@ -3,7 +3,7 @@
 use super::{BITMAP, Builder, Refused, Result, get, parent};
 use crate::edit::{Edit, Transaction};
 use crate::record::*;
-use crate::scene::{Scene, SceneInfo};
+use crate::scene::{Marker, Scene, SceneInfo};
 use crate::{Id, ValueType};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -321,6 +321,31 @@ pub fn set_onion_skin(scene: &Scene, row: &Id, on: bool) -> Result<Transaction> 
         b.push(Edit::Layer(id, Some(Arc::new(layer))));
     }
     Ok(b.done(if on { "Show in onion skin" } else { "Leave out of onion skin" }))
+}
+
+/// Replaces the markers of the onion skin that stay on a frame. Those with a
+/// negative frame are left out.
+pub fn set_onion_markers(scene: &Scene, mut markers: Vec<Marker>) -> Transaction {
+    markers.retain(|m| m.at >= 0);
+    markers.sort_by_key(|m| m.at);
+    markers.dedup_by_key(|m| m.at);
+    let mut info = SceneInfo::clone(&scene.info);
+    info.set_onion_markers(&markers);
+    Transaction::new("Change onion skin markers", vec![Edit::Info(Arc::new(info))])
+}
+
+/// Makes the onion skin always show the picture on a frame, or stops that. A
+/// picture that stays for more frames has one marker, on its first frame.
+pub fn toggle_onion_marker(scene: &Scene, frame: i32) -> Transaction {
+    let picture = scene.shown_frame(frame);
+    let mut markers = scene.info.onion_markers();
+    let count = markers.len();
+    // There can be more than one, if the frame rate changed since.
+    markers.retain(|m| scene.shown_frame(m.at) != picture);
+    if markers.len() == count {
+        markers.push(Marker::new(picture));
+    }
+    set_onion_markers(scene, markers)
 }
 
 fn with_rates(scene: &Scene, label: &str, change: impl FnOnce(&mut Vec<(i32, i32)>)) -> Transaction {

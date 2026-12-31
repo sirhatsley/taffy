@@ -52,8 +52,26 @@ pub struct Note {
     pub done: bool,
 }
 
+/// A marker of the onion skin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Marker {
+    /// The frame that it stays on, or how many pictures it is from the current
+    /// one.
+    pub at: i32,
+    /// From 0 to 1, if it was set for this marker.
+    pub opacity: Option<f32>,
+}
+
+impl Marker {
+    pub fn new(at: i32) -> Marker {
+        Marker { at, opacity: None }
+    }
+}
+
 /// Where notes are saved among the settings of a scene.
 const NOTES: &str = "notes";
+/// The same for markers of the onion skin that stay on a frame.
+const MARKERS: &str = "onionMarkers";
 
 impl SceneInfo {
     /// Anything that isn't a note is left out.
@@ -64,6 +82,31 @@ impl SceneInfo {
             Some(Note { frame: f.read("frame", |v| v.as_int()).ok()?, text: f.string("text").ok()?, done: f.read_or("done", false, |v| v.as_bool()).ok()? })
         };
         saved.iter().filter_map(one).collect()
+    }
+    /// The frames that the onion skin always shows, in order. Anything that isn't
+    /// a marker is left out.
+    pub fn onion_markers(&self) -> Vec<Marker> {
+        let saved = self.settings.iter().find(|(key, _)| key == MARKERS).and_then(|(_, v)| v.as_array().ok()).unwrap_or_default();
+        let one = |v: &Value| {
+            let mut f = Fields::new(v.clone()).ok()?;
+            let opacity = f.read_or("opacity", None, |v| v.as_float().map(|n| Some(n.clamp(0.0, 1.0)))).ok()?;
+            Some(Marker { at: f.read("frame", |v| v.as_int()).ok().filter(|at| *at >= 0)?, opacity })
+        };
+        let mut all: Vec<Marker> = saved.iter().filter_map(one).collect();
+        all.sort_by_key(|m| m.at);
+        all.dedup_by_key(|m| m.at);
+        all
+    }
+    pub(crate) fn set_onion_markers(&mut self, markers: &[Marker]) {
+        let one = |m: &Marker| {
+            let mut out = vec![("frame".to_string(), Value::int(m.at.into()))];
+            out.extend(m.opacity.map(|n| ("opacity".into(), Value::float(n))));
+            Value::Object(out)
+        };
+        self.settings.retain(|(key, _)| key != MARKERS);
+        if !markers.is_empty() {
+            self.settings.push((MARKERS.into(), Value::Array(markers.iter().map(one).collect())));
+        }
     }
     pub(crate) fn set_notes(&mut self, notes: &[Note]) {
         let one = |n: &Note| {

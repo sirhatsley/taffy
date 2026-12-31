@@ -20,11 +20,13 @@ pub struct Shows {
     pub layer_onion: bool,
     /// Rows with the keyframes of nodes that have no block.
     pub keys: bool,
+    /// An open layer keeps room for its drawing with the most rows.
+    pub reserve: bool,
 }
 
 impl Default for Shows {
     fn default() -> Shows {
-        Shows { rates: false, markers: true, layer_onion: true, keys: true }
+        Shows { rates: false, markers: true, layer_onion: true, keys: true, reserve: false }
     }
 }
 
@@ -35,6 +37,7 @@ impl Shows {
         ui.checkbox(&mut self.markers, "Onion skin markers").on_hover_text("Which other frames show. They are above the frame numbers while the onion skin is on");
         ui.checkbox(&mut self.layer_onion, "Onion skin button on layers").on_hover_text("Includes a layer in the onion skin, or leaves it out");
         ui.checkbox(&mut self.keys, "Keyframes of other nodes").on_hover_text("A row for each animated node inside a drawing, or only in the graph");
+        ui.checkbox(&mut self.reserve, "Keep room for open drawings").on_hover_text("The rows below an open layer stay where they are, however many rows its drawings have");
     }
 }
 
@@ -57,7 +60,7 @@ impl Timeline {
     }
 
     /// The corner above the names.
-    pub(super) fn corner(&mut self, ui: &mut Ui, area: Rect) {
+    pub(super) fn corner(&mut self, ui: &mut Ui, area: Rect, selected: Option<&Id>, actions: &mut Vec<Action>) {
         ui.painter().rect_filled(area, 0.0, crate::theme::BAR);
         let [markers, rates] = self.marks_height();
         let weak = ui.visuals().weak_text_color();
@@ -76,6 +79,18 @@ impl Timeline {
         let button = egui::containers::menu::MenuButton::new("Show")
             .config(egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside));
         button.ui(&mut inner, |ui| self.shows.menu(ui)).0.on_hover_text("What the timeline shows");
+        inner.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 1.0;
+            for what in [NewRow::Group, NewRow::Layer] {
+                let (rect, response) = ui.allocate_exact_size(vec2(22.0, 20.0), Sense::click());
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, what.label()));
+                let color = theme::paint_button(ui, rect, &response, false);
+                paint_icon(ui.painter(), rect.center(), 0.62, what.icon(), color);
+                if response.on_hover_text(format!("{} ({})", what.label(), ui.ctx().format_shortcut(&what.keys()))).clicked() {
+                    actions.push(Action::New { what, above: selected.cloned() });
+                }
+            }
+        });
     }
 
     /// The markers of the onion skin.

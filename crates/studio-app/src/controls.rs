@@ -179,7 +179,7 @@ impl Target {
 
 /// How long the pointer has to rest on a handle to show what it does, in seconds.
 const LABEL_DELAY: f64 = 0.8;
-const UNCONNECTED: &str = "This effect isn't connected to the picture yet. Connect it in the graph first";
+const UNCONNECTED: &str = "This isn't connected to the picture yet. Select it in the graph and press F, or pull a wire out of it";
 
 const NOTHING: &str = "There is nothing to draw on here. Press N for a new drawing, or select a layer with drawings";
 const NO_TIMING: &str = "This node has no drawings yet. Connect the Timing of a Brush node to it in the graph";
@@ -464,7 +464,7 @@ impl Controls {
             } else {
                 let key = egui::Id::unique(("tool", kind.id(), setting.name));
                 let value = stored.map(|i| new_values[i].1.clone());
-                fields::show(ui, picker, cx.scene, &swatches, setting, value.as_ref(), key, vec2(34.0, 18.0)).1
+                fields::show(ui, picker, cx.scene, None, &swatches, setting, value.as_ref(), key, vec2(34.0, 18.0)).1
             };
             if !setting.hint.is_empty() {
                 label.on_hover_text(setting.hint);
@@ -633,7 +633,7 @@ impl Controls {
         let text = |e: cmd::Refused| e.to_string();
         let scene = cx.scene;
         let ends = |id: &Id| *id == *effect.id || effect.layer == Some(id);
-        let wired = scene.wires.values().any(|w| w.socket == setting.name && !w.is_image() && w.output != cmd::PEGS && ends(&w.to));
+        let wired = scene.wires.values().any(|w| w.socket == setting.name && !w.is_image() && ![cmd::PEGS, studio_model::IMAGE].contains(&&*w.output) && ends(&w.to));
         let label = |ui: &mut Ui| {
             let label = ui.label(setting.label);
             if !setting.hint.is_empty() {
@@ -663,7 +663,7 @@ impl Controls {
             let stored = effect.node.params.iter().find(|(key, _)| key == setting.name).map(|(_, v)| v);
             let key = egui::Id::unique(("panel", effect.id.as_str(), setting.name));
             let size = if matches!(setting.input, Input::Switch { .. }) { Vec2::splat(18.0) } else { vec2(150.0, 18.0) };
-            let (_, new) = fields::show(ui, picker, scene, &cx.compiler.swatches(cx.models), setting, stored, key, size);
+            let (_, new) = fields::show(ui, picker, scene, Some(effect.id), &cx.compiler.swatches(cx.models), setting, stored, key, size);
             if let Some(new) = new {
                 let step = picker.step(ui);
                 let change = cmd::set_param(scene, effect.id, setting.name, new).map_err(text);
@@ -1179,7 +1179,12 @@ fn rest_of(scene: &Scene, target: &Target, frame: i32, changes: &NodeChanges) ->
         Ok(())
     };
     if !changes.pictures.is_empty() {
-        add(&|s| cmd::place_pictures(s, layer.ok_or(cmd::Refused::NotADrawing)?, frame, &changes.pictures))?;
+        add(&|s| match (layer, effect.cel, &changes.pictures[..]) {
+            (Some(layer), ..) => cmd::place_pictures(s, layer, frame, &changes.pictures),
+            // Without a block, it has one picture for every frame.
+            (None, Some(cel), [one]) => cmd::edit_art(s, cel, "Load picture", |art| art.picture = Some(one.clone())),
+            _ => Err(cmd::Refused::NotPlaced),
+        })?;
     }
     if let Some((block, from)) = block.zip(changes.from) {
         add(&|s| cmd::set_from(s, block, from))?;

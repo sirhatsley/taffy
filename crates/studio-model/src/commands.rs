@@ -4,8 +4,7 @@
 use crate::edit::{Edit, Transaction};
 use crate::record::*;
 use crate::scene::Scene;
-use crate::{Id, Tag, ValueType};
-use std::collections::BTreeMap;
+use crate::{Id, ValueType};
 use std::fmt;
 
 mod cels;
@@ -71,6 +70,10 @@ pub enum Refused {
     Expression,
     /// Two groups have a color with the same ID.
     SameColor,
+    /// Several drawings for something without a block to say when each one shows.
+    NotPlaced,
+    /// A sound on a layer in a group with a block.
+    SoundInside,
 }
 
 impl fmt::Display for Refused {
@@ -98,6 +101,8 @@ impl fmt::Display for Refused {
             Refused::Loop => write!(f, "That would make a loop"),
             Refused::HasLayers => write!(f, "This preset has layers, which need a place on the timeline. Add it outside of the drawing"),
             Refused::NoPreset => write!(f, "This can't be used as a preset"),
+            Refused::SoundInside => write!(f, "Sounds go by the scene, so they can't be on a layer inside of a drawing"),
+            Refused::NotPlaced => write!(f, "Put this on the timeline first, with Place node (Shift+P). Without that, it has one drawing for every frame"),
             Refused::TooShort => write!(f, "A block must be at least one frame long"),
         }
     }
@@ -153,21 +158,21 @@ impl Builder {
         Ok(())
     }
 
-    /// Adds a drawing block one frame long. Returns the block.
+    /// Adds a drawing block one frame long, at a frame of the scene. Returns the block.
     fn add_drawing(&mut self, layer_id: &Id, frame: i32) -> Result<Id> {
+        let now = frame;
+        let frame = self.scene.frame_on(layer_id, frame);
         let mut layer = get(&self.scene.layers, layer_id)?;
         if let Some(kind) = &layer.node {
             // Set up like the one before it.
             let like = self.scene.placed_on(layer_id).into_iter().rev().filter_map(|n| self.scene.nodes.get(n)).find(|n| n.kind == *kind);
             let node = like.map_or(Node::new(kind), |n| Node { position: None, ..Node::clone(n) });
-            return Ok(self.add_single(layer_id, node, frame)?.0);
+            return Ok(self.add_single(layer_id, node, now)?.0);
         }
         let name = next_name(&layer.name, self.scene.groups.values().map(|g| g.name.as_str()));
 
         let preset = drawing_preset(&self.scene, layer.preset.as_ref());
         let group_id = self.use_preset(&preset, &name, frame)?;
-        self.own_parts(&group_id, &layer)?;
-        self.tag_like(&group_id, layer_id)?;
 
         let block_id = Id::new("b");
         self.push(Edit::Block(block_id.clone(), Some(Arc::new(Block::new(group_id.clone(), frame, 1)))));
@@ -176,23 +181,6 @@ impl Builder {
         self.wire_new(&group_id, layer_id, frame)?;
         self.add_cel(&block_id, 0)?;
         Ok(block_id)
-    }
-
-    /// Tags a new drawing and its nodes like the ones on the layer.
-    fn tag_like(&mut self, group: &Id, layer: &Id) -> Result<()> {
-        let scene = self.scene.clone();
-        let Some(like) = scene.placed_on(layer).into_iter().last().filter(|p| scene.groups.contains_key(*p)) else { return Ok(()) };
-        let tags: BTreeMap<String, Tag> = scene.nodes_in(like).into_iter().filter_map(|n| scene.nodes.get(n)).filter_map(|n| Some((n.part(), n.tag?))).collect();
-        for id in scene.nodes_in(group) {
-            let tag = tags.get(&scene.nodes[id].part()).copied();
-            if tag != scene.nodes[id].tag {
-                self.edit_node(id, |n| n.tag = tag)?;
-            }
-        }
-        match scene.groups[like].tag {
-            Some(tag) => self.edit_group(group, |g| g.tag = Some(tag)),
-            None => Ok(()),
-        }
     }
 
     /// Starts an empty cel at a frame within a block. Returns the cel.
@@ -347,6 +335,7 @@ pub fn add_node(scene: &Scene, layer_id: &Id, node: Node, start: i32, length: i3
     }
     let mut b = Builder::new(scene);
     let mut layer = get(&scene.layers, layer_id)?;
+    let start = scene.frame_on(layer_id, start);
     let node_id = Id::new("n");
     b.push(Edit::Node(node_id.clone(), Some(Arc::new(node))));
     let block_id = Id::new("b");
@@ -496,11 +485,16 @@ pub fn check_wire(scene: &Scene, from: &Id, output: &str, to: &Id, socket: &str)
     if takes.accepts(gives) { Ok(()) } else { Err(Refused::WrongType { gives, takes }) }
 }
 
-/// Whether something on the timeline has drawings whose timing it can give.
+/// Whether something is only in the graph, and a block could place it.
+pub fn is_free(scene: &Scene, id: &Id) -> bool {
+    scene.layer_of(id).is_none() && scene.group_of(id).is_some_and(|home| scene.groups[home].nodes.contains(id) && holds_rows(scene, home))
+}
+
+/// Whether something has drawings whose timing it can give.
 pub fn gives_timing(scene: &Scene, id: &Id) -> bool {
     ends(scene, id).iter().any(|places| match scene.nodes.get(places) {
         Some(node) => node.drawing.is_some() && scene.gives_timing(&node.kind),
-        None => scene.layer_of(places).is_some() && scene.drawing_of(places).is_some(),
+        None => (scene.layer_of(places).is_some() || is_free(scene, places)) && scene.drawing_of(places).is_some(),
     })
 }
 
@@ -511,8 +505,12 @@ pub fn gives_timing(scene: &Scene, id: &Id) -> bool {
 pub fn connect_value(scene: &Scene, from: &Id, output: &str, to: &Id, socket: &str) -> Result<Transaction> {
     let (mut sources, targets) = (ends(scene, from), ends(scene, to));
     if output == TIMING && scene.groups.contains_key(from) {
-        let layer = scene.layer_of(from).filter(|_| scene.drawing_of(from).is_some()).ok_or(Refused::NotADrawing)?;
-        sources = ends(scene, layer);
+        if !gives_timing(scene, from) {
+            return Err(Refused::NotADrawing);
+        }
+        if let Some(layer) = scene.layer_of(from) {
+            sources = ends(scene, layer);
+        }
         // Something that draws needs the node with the drawings.
         if targets.iter().any(|to| scene.nodes.get(to).is_some_and(|n| n.draws())) {
             let brush = |g: &Id| scene.nodes_in(g).into_iter().find(|n| scene.nodes.get(n).is_some_and(|n| n.drawing.is_some() && scene.gives_timing(&n.kind))).cloned();
@@ -521,6 +519,13 @@ pub fn connect_value(scene: &Scene, from: &Id, output: &str, to: &Id, socket: &s
         if sources.is_empty() {
             return Err(Refused::NotHere);
         }
+    }
+    let takes_peg = |to: &Id| scene.nodes.get(to).and_then(|n| scene.catalog.of(n)?.input(socket)) == Some(ValueType::Peg);
+    if output == IMAGE && targets.iter().any(takes_peg)
+        && let Some(layer) = scene.layer_of(from).filter(|_| scene.drawing_of(from).is_some())
+    {
+        // The other drawings on the layer have the same pegs.
+        sources = ends(scene, layer);
     }
     if sources.iter().any(|from| targets.iter().any(|to| feeds(scene, to, from))) {
         return Err(Refused::Loop);
@@ -556,6 +561,9 @@ pub fn connect_value(scene: &Scene, from: &Id, output: &str, to: &Id, socket: &s
         }
         targets.iter().filter(|to| fits.iter().any(|w| w.0 == *from && w.1 == **to)).for_each(|to| b.wire_output(from, output, to, socket, false));
     }
+    if output == IMAGE {
+        targets.iter().filter(|to| takes_peg(to)).try_for_each(|to| b.use_pegs_in(to, socket))?;
+    }
     before.iter().filter(|w| w.is_picture()).for_each(|w| b.restore_automatic(&w.from));
     Ok(b.done("Connect"))
 }
@@ -588,6 +596,10 @@ pub fn connect(scene: &Scene, from: &Id, to: &Id, socket: &str) -> Transaction {
 
 impl Builder {
     fn connect(&mut self, from: &Id, to: &Id, socket: &str) {
+        // An effect on the whole group makes way, or the rest of the group would be gone.
+        if self.scene.is_effect(to) && self.is_after_composite(to) && !self.is_after_composite(from) && parent(&self.scene, from).and_then(|home| self.composite(&home)).as_ref() != Some(from) {
+            self.lift(to, &[]);
+        }
         let scene = self.scene.clone();
         let places = self.unwire(|w| w.is_image() && w.from == *from && w.automatic);
         let is_output = scene.groups.contains_key(to);
@@ -614,7 +626,8 @@ pub fn disconnect(scene: &Scene, wire_id: &Id) -> Result<Transaction> {
     let mut b = Builder::new(scene);
     let wire = get(&scene.wires, wire_id)?;
     b.push(Edit::Wire(wire_id.clone(), None));
-    if wire.output == PEGS && !is_composite(scene, &wire.to) {
+    let uses_peg = || scene.nodes.get(&wire.to).is_some_and(|n| n.params.iter().any(|(key, v)| *key == wire.socket && read_peg_reference(v).is_some()));
+    if (wire.output == PEGS || wire.output == IMAGE && uses_peg()) && !is_composite(scene, &wire.to) {
         // Without this, it would only be connected again.
         b.edit_node(&wire.to, |n| n.params.retain(|(key, _)| *key != wire.socket))?;
     }

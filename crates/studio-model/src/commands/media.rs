@@ -28,6 +28,7 @@ pub fn place_pictures(scene: &Scene, layer: &Id, frame: i32, files: &[String]) -
         // The first one may start a block of its own.
         if i > 0 && b.scene.active_block(layer, at).is_none() {
             let blocks = get(&b.scene.layers, layer)?.blocks;
+            let at = b.scene.frame_on(layer, at);
             let before = blocks.iter().find_map(|id| Some((id.clone(), b.scene.blocks.get(id)?.clone())).filter(|(_, block)| block.end() == at && !block.looping));
             if let Some((id, block)) = before {
                 let longer = resize_block(&b.scene, &id, block.visible_length + 1)?;

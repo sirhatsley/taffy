@@ -279,7 +279,9 @@ impl Compiler {
     /// When something is missing, programs that the scene no longer uses are
     /// left out, since a long shader takes the graphics driver long to build.
     pub fn prepare(&mut self, scene: &Scene) {
-        let edges: BTreeSet<i32> = scene.blocks.values().flat_map(|b| [b.start, b.end()]).chain([0]).collect();
+        let blocks = |l: &'_ studio_model::Layer| l.blocks.iter().filter_map(|b| scene.blocks.get(b)).flat_map(|b| [b.start, b.end()]).collect::<Vec<_>>();
+        let on = |(id, layer): (&Id, &Arc<studio_model::Layer>)| scene.origins(id).into_iter().flat_map(|o| blocks(layer).into_iter().map(move |f| f.saturating_add(o))).collect::<Vec<_>>();
+        let edges: BTreeSet<i32> = scene.layers.iter().flat_map(on).chain([0]).collect();
         let mut needed = vec![];
         for frame in edges.into_iter().filter(|f| (0..scene.info.length).contains(f)) {
             let colors = Swatches::new(&self.registry, &NO_MODELS, &self.images);

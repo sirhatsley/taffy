@@ -89,6 +89,7 @@ cargo run --release -p studio-render --example brushes brushes.png
 | Space+drag, middle drag, wheel | Move or zoom the view with any tool |
 | F | Fit the page |
 | N | New drawing on this frame |
+| Ctrl+Shift+N, Ctrl+Shift+G | New layer, new group. They go above the selected row, or into the selected group. Buttons for both are above the names on the timeline, and in the playback bar |
 | Click a layer | Choose what to draw on |
 | I | Add a keyframe to the selected effect |
 | Ctrl+Z, Ctrl+Shift+Z, Ctrl+S | Undo, redo, save |
@@ -218,7 +219,9 @@ Pegs belong to the **Drawing Pegs** node, which every new drawing has. It gets i
 | Follow a peg on a spring | Spring Constraint | The same, but late, too far, and then settling. **Tension** is how hard it pulls, **Inertia** how much speed it keeps |
 | Stretch between two pegs | Two-Point Constraint | Keeps both ends on their peg. **Volume** makes it thinner as it gets longer |
 
-**In the graph**, the Drawing Pegs node has an output called **Pegs**, which goes into the composite of the drawing. So the pegs leave the drawing together with its picture. The composite has them as an output, too, and as soon as there is a peg, so does the outside of the drawing. Connect it to anything that uses a peg, and choose which one there. It works the other way round, too: choosing a peg in a list connects it, on every drawing of that layer. Taking the wire away leaves nothing to follow. Without the wire into the composite, nothing outside of the drawing gets its pegs.
+**In the graph**, the Drawing Pegs node has an output called **Pegs**, which goes into the composite of the drawing. From there on, the pegs are part of the picture: they go wherever its yellow wire goes, through every transform, deformer and composite. Connect a yellow output to the **Peg** of anything that uses one, or drop it on a **Get Peg**, and choose a peg from the list. It lists the pegs in that picture. The place is the one at that point, so after a transform it is where the transform puts it. Taking the wire away leaves nothing to follow.
+
+You can also choose a peg from the list without connecting a picture. Then it is where it shows in the finished picture, and an orange wire from its drawing says which one it uses. Without the wire from Drawing Pegs into the composite, nothing outside of the drawing gets its pegs.
 
 "Rest frame" is the frame on which everything stays where it was drawn. The constraints are modeled on the ones in Toon Boom Harmony. **Get Peg** gives a peg's place to any other node, as a point or as numbers.
 
@@ -285,7 +288,7 @@ Saving one as "Drawing" changes what all new drawings are made of. Presets are s
 
 ## Sketches
 
-Press **S** on a layer with drawings to sketch on it. New drawings have a **Sketch** node. On older ones, S adds it to every drawing on the layer. Right-clicking the layer's name adds or removes it too.
+Press **S** on a layer with drawings to sketch on it. New drawings have a **Sketch** node. On older ones, S adds it to the drawing on this frame. Right-clicking the layer's name adds or removes it too, under "In this drawing".
 
 - It has the same brushes and tools as the Brush node, with settings of its own. It starts as "Sketch pencil", in blue. Its tools only change the sketch.
 - The sketch is part of the drawing, so it has the timing of the strokes. It shows under the strokes and over the fills.
@@ -404,7 +407,8 @@ These keys work while the pointer is over the timeline:
 | On the timeline | Does |
 |---|---|
 | Shift+A, or right-click an empty place | Add a drawing, any node, a layer, a group or a sound. A drawing or an effect goes on the selected layer if there is room and it holds the same kind, and otherwise gets a new layer in front. A right click adds at the frame that was clicked. See "Adding nodes" |
-| Shift+P, or "Place node" | Put a block on this frame with something that exists: an effect that is only in the graph, or a drawing or effect that has blocks already. It always goes on the layer it is on, since nothing can be on two |
+| Shift+P, or "Place node" | Put a block on this frame with something that exists: a drawing, effect or group that is only in the graph, or one that has blocks already. It always goes on the layer it is on, since nothing can be on two |
+| Right-click a block or a name, then "Connect to..." | Connect it to a node in the same group without opening the graph: a drawing to a deformer, or a deformer to a certain composite. An effect that is picked moves to right after what is connected to it, before whatever came next. The list has every input that fits, with a search box. The block of a drawing connects the whole drawing, not only its Brush. The name of a layer connects everything on it |
 | Drag a block | Move it, also to another layer. With Ctrl, copy it |
 | Drag its start or end | Trim it, or hold it for longer |
 | Drag the line between two drawings | Change when the second one starts |
@@ -414,11 +418,11 @@ These keys work while the pointer is over the timeline:
 | Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste blocks or keyframes at the current frame. Keyframes go back to their own node, or to another one of the same type if you select that or its layer |
 | Drag a name | Reorder rows, or move them into and out of groups |
 | Double-click a name, or F2 | Rename |
-| Right click | New layer, loop, make unique, remove a drawing, add keyframes, and the type of a keyframe. Below the names, it adds a layer at the front |
+| Right click | New layer, new group, loop, make unique, remove a drawing, add keyframes, and the type of a keyframe. Below the names, it adds a layer at the front |
 
-**Keyframe rows.** Nodes without a block have a row for their keyframes, as soon as they have any: nodes inside drawings, such as Draw On, under their layer, and effects that are only in the graph below the rows of their group. Keyframes there are edited like all others, and a click on the name selects the node. If a layer has several drawings with the same type of node, they share a row. The triangle on the layer hides them, and "Show" → "Keyframes of other nodes" hides all of them. Trimming the start of a drawing leaves its keyframes on the same frames of the scene.
+**Keyframe rows.** Nodes without a block have a row for their keyframes, as soon as they have any: nodes inside drawings, such as Draw On, under their layer, and effects that are only in the graph below the rows of their group. Keyframes there are edited like all others, and a click on the name selects the node. The triangle on the layer hides them, and "Show" → "Keyframes of other nodes" hides all of them. Trimming the start of a drawing leaves its keyframes on the same frames of the scene.
 
-**Always active.** An effect with this switch also works on frames without a block, going on from the block before. Effects made in the graph have it on, and effects made on the timeline have it off. The switch is on the node and in the block's right-click menu, and a thin line on the timeline shows it. Deleting the last block of such an effect puts it back into the graph alone. Drawings don't have this: they only show in their blocks.
+**Always active.** An effect with this switch also works on frames without a block, going on from the block before. That includes frames where its layer has a block with another effect: both apply, and the one with the block comes last. Effects made in the graph have it on, and effects made on the timeline have it off. The switch is on the node and in the block's right-click menu, and a thin line on the timeline shows it. Deleting the last block of such an effect puts it back into the graph alone. Drawings don't have this: once they have a block, they only show in their blocks. One that was made in the graph goes back there with its last block, with everything that was drawn.
 
 **Keyframes.** Any number on any effect can have them. The diamond beside a setting adds or removes one; I does it for the whole effect. Once a setting is animated, changing it on another frame adds a keyframe there. Keyframes count from the start of the block, so they move with it.
 
@@ -527,11 +531,15 @@ The output itself has one input, so connecting something else replaces what was 
 
 Every node is in the lists of both the graph and the timeline, and can be dragged to both from the Node Library. Where it goes depends on what it is for:
 
-- **Brush, Sketch, Fill and Bitmap** get a layer, because they have drawings that need frames. None of them needs another: a Fill can be drawn with its own Line tool, and has a block and drawings of its own. An empty layer that is selected is used.
+- **Brush, Sketch, Fill and Bitmap** have drawings. None of them needs another: a Fill can be drawn with its own Line tool.
+- **In the graph**, they and the Drawing preset are only added there, without a row on the timeline. Such a thing has one drawing, which shows on every frame, and can be drawn on once it is connected. "Place node" gives it a block, starting with that drawing, and N does so as well, since a second drawing needs frames. Its pegs can be used once it is on the timeline.
+- **Nothing that is added in the graph is connected at first.** F connects it to the composite, and dropping an effect on a wire puts it in there.
+- **Layers in a drawing:** with something inside of an open drawing selected, a new layer, group or node goes in there. Its frames count from the start of the drawing's block, so it moves, repeats and is copied along with that. Sounds can't be on such a layer.
+- **On the timeline**, they get a layer, or use an empty one that is selected.
 - **To share the drawings of a Brush,** connect its Timing to one of them. That one leaves the timeline and shows on the frames of the Brush. If something was drawn with it already, this is refused, so that nothing gets lost. Added on the timeline beside a Brush, they are connected already.
 - **Drawing Pegs and Draw On** work with a Brush, and say so while they aren't connected to one.
 - **Inside a drawing** there can be any number of each. The first one shares its strokes, sketches, fills and pegs with the others, and a later one, such as "Brush 2", has its own. A preset can go into a drawing, too, and nodes there can be grouped and deleted like anywhere else.
-- **On the timeline, with a layer of drawings selected,** they go into every drawing on that layer. With nothing selected, or no drawing on this frame, they are by themselves. Only a Drawing Pegs and Draw On come with a new drawing then.
+- **On the timeline, with a layer of drawings selected,** they go into the drawing on this frame, and into no other. With nothing selected, or no drawing on this frame, they are by themselves. Only a Drawing Pegs and Draw On come with a new drawing then. What every new drawing should have belongs in its preset.
 - **Lip-Sync** decides which drawing shows. It goes into the selected drawing, or is connected to the selected Brush.
 - **Values, pegs and composites** have no block, because they work on every frame. Adding one on the timeline puts it in the graph and selects it there.
 
@@ -542,11 +550,11 @@ Tag a node, a drawing or a group with one of eight colors: Strawberry, Orange, L
 - While a group or a drawing is selected, what is tagged in it shows as a list of buttons over the picture, at the top right. A click selects a node, and opens a group or drawing in it. The arrow goes up to the group around it. The list stays while you pick things in it, and goes away when you select something that isn't a group.
 - The menu for the right mouse button over the picture has tagged nodes at the top of its list: first the ones in what is selected, then the ones a level up. Both lists are sorted by color, and then from front to back.
 
-- When a group is closed on the timeline, what is tagged in it still has a row. That includes nodes without a block, and things in untagged groups further in. A tagged group inside shows its own row instead.
-- A drawing opens like any other group: the triangle on the row of its layer shows every node in it. Drawings start closed, and one with keyframes starts open. The nodes of the same type in all drawings on the layer share a row.
-- Tags work the same way there. The row of its layer stands for the first tagged node, which gets selected with it. (A "Brush 2" comes after a "Brush".) That is the Brush, or in a bitmap the picture, unless you change the tags. Any more tagged nodes have rows below, also while the layer is closed.
+- Tags don't add rows to the timeline. A closed group or layer hides everything in it.
+- A drawing opens like any other group: the triangle on the row of its layer shows what is in it, which is every node, and any layers and groups of its own. That is the drawing on the current frame, so another one on the same layer has other rows, and between them there are none. The rows below go to their new places, unless "Show" → "Keep room for open drawings" is on. Playing leaves the rows as they are. Drawings start closed, and one with keyframes starts open.
+- The row of a layer stands for the first tagged node in its drawing, which gets selected with it. (A "Brush 2" comes after a "Brush".) That is the Brush, or in a bitmap the picture, unless you change the tags.
 - Selecting a group selects the first tagged node that is only in its graph.
-- A tag on a node in a drawing goes for the same node in all drawings on the layer, and for new ones.
+- A tag on a node in a drawing goes for that node alone.
 
 **Keys go to the panel under the pointer**, so B, F, G and H keep their meaning over the picture. The "?" button lists all of these:
 
@@ -572,14 +580,14 @@ Tag a node, a drawing or a group with one of eight colors: Strawberry, Orange, L
 **Choices made**
 
 - A level is arranged automatically until something in it is moved by hand. From then on everything stays put, and new things get a free place. Organize goes back to automatic.
-- Grouping here groups the rows on the timeline. Inside a drawing, there are no rows, so it only changes the graph. Rows that weren't next to each other come together at the front one, which can change what is in front of what.
+- Grouping here groups the rows on the timeline. Nodes without a row are only grouped in the graph. Rows that weren't next to each other come together at the front one, which can change what is in front of what.
 - A node whose wire is removed leaves the picture but stays on the timeline.
 - Nodes that share a layer each show, with their own wires. The layer's name is below their own, and the ones that aren't active are fainter. A new one starts with the wires of the one before it.
 - Effects can be renamed. With an empty name, or their type as the name, they go by their type.
 - Duplicating something that is on a layer makes a new layer for the copy.
 - Only composites take several wires. Every other input takes one, or several from nodes that share a layer. Connecting something else replaces it, and what was there goes back to the group's composite. F with several things selected joins them with a new composite.
 - Older scenes get composite nodes when opened, for groups and wherever an effect had several wires. Once saved again, older versions of the program can't open them.
-- An effect that isn't connected to anything shows nothing. Its first input brings it into the picture, in that input's place.
+- An effect that is added on the timeline goes after the composite, so it changes the whole group. Connecting a drawing to it moves it to right after that drawing. One that isn't connected to anything shows nothing, and its first input brings it into the picture, in that input's place.
 - Effects added here work on every frame, unless they get blocks on the timeline.
 - Copied layers show the same drawings as the originals, so drawing on one changes both. Their nodes are separate, with their own settings and wires.
 - Bypassing is not saved, and has no effect on `render`.

@@ -151,11 +151,101 @@ pub fn upgrade(scene: &Scene, version: u32) -> Transaction {
     b.done("Upgrade")
 }
 
+/// Puts an effect right after something, before whatever that went to. So it changes
+/// that and nothing else. The effect leaves the place where it was, and what was on
+/// either side of it there is connected. A layer stands for everything on it.
+pub fn apply(scene: &Scene, effect: &Id, from: &Id) -> Result<Transaction> {
+    let from = super::ends(scene, from);
+    if from.iter().any(|id| feeds(scene, effect, id)) {
+        return Err(Refused::Loop);
+    }
+    let mut b = Builder::new(scene);
+    let mut next = b.lift(effect, &from);
+    next.extend(b.unwire(|w| w.is_image() && w.to != *effect && from.contains(&w.from)));
+    from.iter().for_each(|id| b.wire_once(id, effect, IMAGE, false));
+    for w in next {
+        // What else goes there needs a composite, if it can't take several.
+        let others = b.wires(|o| o.is_image() && o.to == w.to && o.from != *effect);
+        if !others.is_empty() && !takes_several(&b.scene, &w.to) {
+            let home = parent(scene, effect).ok_or(Refused::NotHere)?;
+            let both = Id::new("n");
+            b.push(Edit::Node(both.clone(), Some(Arc::new(Node::new(super::COMPOSITE)))));
+            b.edit_group(&home, |g| g.nodes.push(both.clone()))?;
+            for (id, other) in others {
+                b.push(Edit::Wire(id, Some(Arc::new(Wire { to: both.clone(), ..Wire::clone(&other) }))));
+            }
+            b.wire(effect, &both, IMAGE, false);
+            b.wire(&both, &w.to, IMAGE, false);
+        } else {
+            b.wire_once(effect, &w.to, IMAGE, w.automatic);
+        }
+    }
+    b.restore_automatic(effect);
+    Ok(b.done("Connect"))
+}
+
 const OFFSET: f32 = 30.0;
 /// How far apart things that follow each other are in the graph.
 const STEP: f32 = 214.0;
 
 impl Builder {
+    /// Starts the first drawing of something without a block, if it draws.
+    pub(super) fn start_free(&mut self, id: &Id, name: &str) -> Result<()> {
+        let Some(drawing) = self.scene.drawing_of(id).cloned() else { return Ok(()) };
+        let mut record = get(&self.scene.drawings, &drawing)?;
+        if record.cels.is_empty() {
+            let cel = Id::new("c");
+            self.push(Edit::Cel(cel.clone(), Some(Arc::new(Cel::new(&super::next_name(name, std::iter::empty()))))));
+            record.cels.push(cel);
+            self.push(Edit::Drawing(drawing, Some(Arc::new(record))));
+        }
+        // It goes back to the graph when its last block is deleted.
+        let nodes: Vec<Id> = if self.scene.nodes.contains_key(id) { vec![id.clone()] } else { self.scene.nodes_in(id).into_iter().cloned().collect() };
+        for node in nodes.iter().filter(|n| self.scene.nodes[*n].drawing.is_some()).cloned().collect::<Vec<_>>() {
+            self.edit_node(&node, |n| n.always_active = Some(true))?;
+        }
+        Ok(())
+    }
+
+    /// Puts an effect after everything else that a group shows, right before its output.
+    pub(super) fn put_last(&mut self, id: &Id, home: &Id) -> Result<()> {
+        if self.scene.wires.values().any(|w| w.is_image() && (w.from == *id || w.to == *id)) {
+            return Ok(());
+        }
+        let composite = match self.composite(home) {
+            Some(id) => id,
+            None => self.add_composite(home, false)?,
+        };
+        let before: Vec<Id> = self.unwire(|w| w.is_image() && w.to == *home).into_iter().map(|w| w.from.clone()).collect();
+        // Without anything there, the output was disconnected.
+        for from in if before.is_empty() { vec![composite] } else { before } {
+            self.wire(&from, id, IMAGE, true);
+        }
+        self.wire(id, home, IMAGE, true);
+        Ok(())
+    }
+
+    /// Whether an effect changes the whole group that it is in.
+    pub(super) fn is_after_composite(&self, id: &Id) -> bool {
+        let composite = parent(&self.scene, id).and_then(|home| self.composite(&home));
+        composite.is_some_and(|c| c != *id && feeds(&self.scene, &c, id))
+    }
+
+    /// Takes an effect out of the picture, and connects what was on either side of it.
+    /// If it changes one of `from` already, or something that shares a layer with one,
+    /// it keeps that, and this returns the wires that went on from there.
+    pub(super) fn lift(&mut self, id: &Id, from: &[Id]) -> Vec<Arc<Wire>> {
+        let outputs = self.unwire(|w| w.is_image() && w.from == *id);
+        let scene = self.scene.clone();
+        if scene.wires.values().any(|w| w.is_image() && w.to == *id && from.iter().any(|f| w.from == *f || super::beside(&scene, &w.from, f))) {
+            return outputs;
+        }
+        for input in self.unwire(|w| w.is_image() && w.to == *id) {
+            outputs.iter().for_each(|o| self.wire_once(&input.from, &o.to, &o.socket, input.automatic && o.automatic));
+        }
+        vec![]
+    }
+
     /// Hands the wires and the place of each layer to what is on it.
     fn split_layers(&mut self) {
         // An empty layer let everything through.
@@ -477,12 +567,40 @@ pub fn add_graph_node(scene: &Scene, group: &Id, mut node: Node, position: impl 
     Ok((b.done("Add node"), id))
 }
 
-/// Sends something that makes a picture by itself to its group's composite, where
-/// it is behind everything that has a row. Does nothing if it goes somewhere already.
+/// Adds a node with a drawing of its own that has no block. So it isn't on the
+/// timeline, and its drawing shows on every frame. It isn't connected to anything.
+/// Returns the node.
+pub fn add_free_drawing(scene: &Scene, group: &Id, mut node: Node, position: impl Into<Option<[f32; 2]>>) -> Result<(Transaction, Id)> {
+    let mut b = Builder::new(scene);
+    let drawing = Id::new("d");
+    b.push(Edit::Drawing(drawing.clone(), Some(Arc::default())));
+    node.drawing = Some(drawing);
+    let name = node.kind.rsplit('.').next().unwrap_or("cel").to_string();
+    let first = add_graph_node(&b.scene, group, node, position)?;
+    first.0.edits.into_iter().for_each(|e| b.push(e));
+    // In front of what is there.
+    b.edit_group(group, |g| g.nodes.rotate_right(1))?;
+    b.start_free(&first.1, &name)?;
+    Ok((b.done("Add node"), first.1))
+}
+
+/// Removes every wire between something and what is outside of it.
+pub fn disconnect_all(scene: &Scene, id: &Id) -> Transaction {
+    let mut b = Builder::new(scene);
+    b.unwire(|w| scene.nodes.contains_key(id) && w.to == *id || w.from == *id);
+    b.done("Disconnect")
+}
+
+/// Brings something new into the picture. An effect goes between its group's
+/// composite and output, so that it changes the whole group. What makes a picture by
+/// itself goes to the composite, where it is behind everything that has a row. Does
+/// nothing if it goes somewhere already.
 pub fn show(scene: &Scene, id: &Id) -> Result<Transaction> {
     let home = parent(scene, id).ok_or(Refused::NotHere)?;
     let mut b = Builder::new(scene);
-    if !scene.wires.values().any(|w| w.is_picture() && w.from == *id) {
+    if scene.is_effect(id) {
+        b.put_last(id, &home)?;
+    } else if !scene.wires.values().any(|w| w.is_picture() && w.from == *id) {
         let composite = match b.composite(&home) {
             Some(id) => id,
             None => b.add_composite(&home, false)?,
@@ -522,6 +640,9 @@ pub fn rename(scene: &Scene, id: &Id, name: &str) -> Result<Transaction> {
 /// on it.
 pub fn insert(scene: &Scene, node: &Id, from: &Id, to: &Id) -> Result<Transaction> {
     let mut b = Builder::new(scene);
+    if b.is_after_composite(node) {
+        b.lift(node, &[]);
+    }
     b.unwire(|w| w.is_image() && w.from == *node && w.automatic);
     let from = super::ends(scene, from);
     let before = b.unwire(|w| from.contains(&w.from) && w.to == *to && w.is_image());
@@ -593,7 +714,10 @@ pub fn duplicate(scene: &Scene, ids: &[Id]) -> Result<(Transaction, Vec<Id>)> {
             // Just in front of the original.
             match g.rows.iter().position(|r| r == id) {
                 Some(i) => g.rows.insert(i, new.clone()),
-                None => g.nodes.push(new.clone()),
+                None => {
+                    let at = g.nodes.iter().position(|n| n == id).unwrap_or(g.nodes.len());
+                    g.nodes.insert(at, new.clone());
+                }
             }
         })?;
         out.push(new);
@@ -626,6 +750,8 @@ pub fn group_items(scene: &Scene, ids: &[Id], name: &str) -> Result<(Transaction
     let mut group = Group::new(name);
     group.rows = old.rows.iter().filter(|r| picked.contains(r)).cloned().collect();
     group.nodes = old.nodes.iter().filter(|n| chosen.contains(n)).cloned().collect();
+    // Without a row in it, it is only in the graph as well.
+    let has_row = !group.rows.is_empty() || !holds_rows(scene, &home);
     b.push(Edit::Group(id.clone(), Some(Arc::new(group))));
     // In a drawing, the order of the nodes says what is in front.
     let order = composite(scene, &home).filter(|_| !holds_rows(scene, &home)).map(|c| {
@@ -651,7 +777,7 @@ pub fn group_items(scene: &Scene, ids: &[Id], name: &str) -> Result<(Transaction
         let front = chosen_row.or_else(|| g.rows.iter().position(feeds)).unwrap_or(g.rows.len());
         g.rows.retain(|r| !picked.contains(r));
         g.nodes.retain(|n| !chosen.contains(n));
-        g.rows.insert(front, id.clone());
+        if has_row { g.rows.insert(front, id.clone()) } else { g.nodes.insert(0, id.clone()) }
     })?;
 
     // If everything that leaves goes to the same place, it can go through the
@@ -702,8 +828,11 @@ pub fn ungroup(scene: &Scene, id: &Id) -> Result<(Transaction, Vec<Id>)> {
     group.nodes.retain(|n| Some(n) != shown.as_ref());
     let inside: Vec<Id> = members(scene, id).into_iter().filter(|n| Some(*n) != shown.as_ref()).cloned().collect();
     b.edit_group(&home, |g| {
-        let at = g.rows.iter().position(|r| r == id).unwrap_or(0);
-        g.rows.splice(at..=at, group.rows.iter().cloned());
+        // One that is only in the graph has no row.
+        let row = g.rows.iter().position(|r| r == id);
+        let at = row.unwrap_or(0);
+        g.rows.splice(at..at + usize::from(row.is_some()), group.rows.iter().cloned());
+        g.nodes.retain(|n| n != id);
         g.nodes.extend(group.nodes.iter().cloned());
     })?;
     // The group's depth passes to its rows. Nodes have none of their own.

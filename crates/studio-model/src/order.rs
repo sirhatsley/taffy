@@ -5,6 +5,7 @@ use crate::json;
 use crate::record::*;
 use crate::scene::Scene;
 use crate::Id;
+use crate::commands::holds_rows;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -18,7 +19,12 @@ pub fn timeline_order(scene: &Scene) -> BTreeMap<&Id, usize> {
             continue;
         }
         if let Some(group) = scene.groups.get(id) {
-            stack.extend(group.rows.iter().chain(&group.nodes).rev().filter(|i| !order.contains_key(i)));
+            // Drawings that are only in the graph are in front, and other nodes behind.
+            // In a drawing, the nodes have their own order.
+            let outer = holds_rows(scene, id);
+            let front = |n: &&Id| outer && (scene.groups.contains_key(*n) || scene.nodes.get(*n).is_some_and(|n| n.drawing.is_some()));
+            let (front, rest): (Vec<&Id>, Vec<&Id>) = group.nodes.iter().partition(front);
+            stack.extend(front.into_iter().chain(&group.rows).chain(rest).rev().filter(|i| !order.contains_key(i)));
         } else if let Some(layer) = scene.layers.get(id) {
             // The parts of a drawing also have an order.
             let blocks = layer.blocks.iter().filter_map(|b| scene.blocks.get(b));

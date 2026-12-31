@@ -29,7 +29,7 @@ pub fn drawing_preset(scene: &Scene, id: Option<&Id>) -> Arc<Preset> {
 
 /// Adds what a preset holds: a layer with a drawing, or a group. Returns the row.
 pub fn add_preset(scene: &Scene, parent: &Id, id: &Id, name: &str, frame: i32) -> Result<(Transaction, Id)> {
-    let preset = scene.presets.get(id).cloned().or_else(|| Preset::builtin(id).map(Arc::new)).ok_or_else(|| Refused::NotFound(id.clone()))?;
+    let preset = find_preset(scene, id)?;
     if !super::holds_rows(scene, parent) {
         return add_preset_inside(scene, parent, &preset, name);
     }
@@ -43,13 +43,33 @@ pub fn add_preset(scene: &Scene, parent: &Id, id: &Id, name: &str, frame: i32) -
     Ok((b.done("Add preset"), group))
 }
 
+/// Adds what a preset holds to the graph, without a place on the timeline. One with
+/// layers needs a row, and gets it. The others aren't connected to anything. Returns
+/// the group.
+pub fn add_free_preset(scene: &Scene, parent: &Id, id: &Id, name: &str, position: Option<[f32; 2]>) -> Result<(Transaction, Id)> {
+    let preset = find_preset(scene, id)?;
+    if !super::holds_rows(scene, parent) || !preset.layers.is_empty() {
+        return add_preset(scene, parent, id, name, 0);
+    }
+    let mut b = Builder::new(scene);
+    let group = b.use_preset(&preset, name, 0)?;
+    b.edit_group(&group, |g| g.position = position)?;
+    b.edit_group(parent, |g| g.nodes.insert(0, group.clone()))?;
+    b.start_free(&group, name)?;
+    Ok((b.done("Add preset"), group))
+}
+
+fn find_preset(scene: &Scene, id: &Id) -> Result<Arc<Preset>> {
+    scene.presets.get(id).cloned().or_else(|| Preset::builtin(id).map(Arc::new)).ok_or_else(|| Refused::NotFound(id.clone()))
+}
+
 /// Adds a preset to a drawing, or to a group in one, as a group. What it draws with
 /// uses the cels of that drawing, with art of its own.
 fn add_preset_inside(scene: &Scene, parent: &Id, preset: &Preset, name: &str) -> Result<(Transaction, Id)> {
     if !preset.layers.is_empty() {
         return Err(Refused::HasLayers);
     }
-    let places = scene.placed_with(parent).ok_or(Refused::NotHere)?;
+    let places = scene.whole(parent);
     let drawing = scene.drawing_of(places).ok_or(Refused::NotADrawing)?;
     let mut b = Builder::new(scene);
     let group = b.use_preset(preset, name, 0)?;
@@ -135,7 +155,59 @@ pub fn has_pegs(scene: &Scene, places: &Id) -> bool {
     layer.is_some_and(|l| !pegs_on(scene, l).is_empty()) && (nodes.is_empty() || !pegs_from(scene, places, places).is_empty())
 }
 
+/// The pegs that a picture has with it: the layer and the name of each one, of
+/// everything that goes into it. `inputs` is what feeds each thing, as
+/// [`crate::order::inputs`] gives it.
+pub fn pegs_in(scene: &Scene, inputs: &BTreeMap<&Id, Vec<&Id>>, from: &Id) -> Vec<(Id, String)> {
+    let (mut seen, mut stack) = (BTreeSet::new(), vec![from]);
+    let mut layers: Vec<&Id> = vec![];
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        if let Some(places) = scene.placed_with(id).filter(|p| scene.drawing_of(p).is_some())
+            && let Some(layer) = scene.layer_of(places).filter(|l| !layers.contains(l))
+            // Inside of the drawing they don't need its composite.
+            && (scene.holds(places, from) || has_pegs(scene, places))
+        {
+            layers.push(layer);
+        }
+        // What is in front comes first.
+        stack.extend(inputs.get(id).into_iter().flatten().rev());
+    }
+    layers.into_iter().flat_map(|l| pegs_on(scene, l).into_iter().map(move |name| (l.clone(), name))).collect()
+}
+
+/// The pegs to choose from for a setting, if a picture is connected to it, or to the
+/// input `seen_from` that goes with it. Without one, any peg can be used.
+pub fn pegs_for(scene: &Scene, node: &Id, setting: &str, seen_from: &str) -> Option<Vec<(Id, String)>> {
+    let mut from = scene.wires.values().filter(|w| w.to == *node && w.output == IMAGE && (w.socket == setting || w.socket == seen_from)).peekable();
+    from.peek()?;
+    let inputs = crate::order::inputs(scene);
+    let mut out = vec![];
+    for peg in from.flat_map(|w| pegs_in(scene, &inputs, &w.from)) {
+        if !out.contains(&peg) {
+            out.push(peg);
+        }
+    }
+    Some(out)
+}
+
 impl Builder {
+    /// Makes a setting that got a picture use one of the pegs in it: the one it used
+    /// before, or else the first.
+    pub(super) fn use_pegs_in(&mut self, node: &Id, setting: &str) -> Result<()> {
+        let all = pegs_for(&self.scene, node, setting, setting).unwrap_or_default();
+        let old = get(&self.scene.nodes, node)?.params.iter().find(|(key, _)| key == setting).and_then(|(_, v)| read_peg_reference(v));
+        if old.is_some_and(|old| all.contains(&old)) {
+            return Ok(());
+        }
+        self.edit_node(node, |n| {
+            n.params.retain(|(key, _)| key != setting);
+            n.params.extend(all.first().map(|(layer, name)| (setting.into(), peg_reference(layer, name))));
+        })
+    }
+
     /// Connects the pegs of every drawing to its composite.
     pub(super) fn gather_pegs(&mut self) {
         let scene = self.scene.clone();

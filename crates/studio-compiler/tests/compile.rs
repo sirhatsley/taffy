@@ -777,7 +777,8 @@ fn chains_that_are_no_longer_used_leave_the_shader() {
 
 fn with_sketch(e: &mut Editor, red: f32, sketch: f32) -> Id {
     let layer = drawing(e, &Id::root(), red);
-    act(e, |s| cmd::add_part_to_layer(s, &layer, &Node::new("core.sketch")));
+    let group = e.scene().placed_on(&layer)[0].clone();
+    run(e, |s| cmd::add_part(s, &group, Node::new("core.sketch")));
     let cel = e.scene().cel_at(&layer, 0).unwrap().clone();
     act(e, |s| cmd::edit_art(s, &cel, "", |a| a.sketches.push(Stroke { pencil: Some(8.0), ..stroke(sketch) })));
     layer
@@ -927,4 +928,78 @@ fn every_brush_shows_its_own_strokes_wherever_it_is() {
     c.set_tool(Some((second.clone(), "brush".into())));
     let live = c.compile_live(e.scene(), &BTreeMap::new(), 0, &cel, &stroke(3.0));
     assert_eq!(live.shapes.len(), one + 4);
+}
+
+#[test]
+fn an_effect_that_is_always_active_also_applies_beside_others_on_its_layer() {
+    let kinds = ["core.opacity", "core.transform"];
+    // Two effects that share a layer, and the same two after each other in the graph.
+    let make = |shared: bool| {
+        let mut e = editor();
+        let layer = drawing(&mut e, &Id::root(), 1.0);
+        act(&mut e, |s| cmd::resize_block(s, &s.layers[&layer].blocks[0], 40));
+        let first = modifier(&mut e, kinds[0], 5, 5);
+        connect(&mut e, &layer, &first);
+        let one = on(&e, &first);
+        let second = if shared { first.clone() } else { modifier(&mut e, kinds[1], 20, 5) };
+        if shared {
+            run(&mut e, |s| cmd::add_node(s, &first, Node::new(kinds[1]), 20, 5));
+        } else {
+            connect(&mut e, &one, &second);
+        }
+        act(&mut e, |s| cmd::set_depth(s, &first, 3));
+        (e, layer, first, one)
+    };
+    let (mut e, layer, effects, one) = make(true);
+    let (mut other, _, _, same) = make(false);
+    let steps = |e: &Editor, frame: i32| {
+        let mut c = compiler();
+        let image = compile(&mut c, e, frame);
+        (image.layers.len(), image.shapes.len(), c.program_count(), image.params)
+    };
+    // Each only works in its own block, until one is always active.
+    assert_eq!([0, 7, 22].map(|f| steps(&e, f)), [0, 7, 22].map(|f| steps(&other, f)));
+    let before = [0, 7, 22, 30].map(|f| steps(&e, f));
+    act(&mut e, |s| cmd::set_always_active(s, &one, true));
+    act(&mut other, |s| cmd::set_always_active(s, &same, true));
+    let after = [0, 7, 22, 30].map(|f| steps(&e, f));
+    assert_eq!(after, [0, 7, 22, 30].map(|f| steps(&other, f)));
+    assert_eq!([0, 1, 2, 3].map(|i| before[i] == after[i]), [false, true, false, false]);
+    // The drawing still shows once, and nothing is reported.
+    assert!(after.iter().all(|a| (a.0, a.1) == (1, 1)));
+    assert!(compile(&mut compiler(), &e, 22).problems.is_empty());
+    assert_eq!(e.scene().effect_at(&one, 22).map(|e| e.frame), Some(17));
+
+    // Without its block it goes on in the graph, before the one that stays.
+    let block = e.scene().layers[&effects].blocks[0].clone();
+    act(&mut e, |s| cmd::remove_block(s, &block));
+    assert!(e.problems().is_empty() && e.scene().groups[&Id::root()].nodes.contains(&one));
+    assert!(e.scene().wires.values().any(|w| w.from == on(&e, &layer) && w.to == one));
+    assert_eq!([0, 7, 22, 30].map(|f| steps(&e, f)), after);
+}
+
+#[test]
+fn layers_inside_a_drawing_show_with_it_and_not_with_the_next_one() {
+    let (mut e, mut c) = (editor(), compiler());
+    let layer = drawing(&mut e, &Id::root(), 0.25);
+    let first = e.scene().placed_on(&layer)[0].clone();
+    act(&mut e, |s| cmd::move_blocks(s, &[(s.layers[&layer].blocks[0].clone(), 10, layer.clone())]));
+    act(&mut e, |s| cmd::resize_block(s, &s.layers[&layer].blocks[0], 10));
+    run(&mut e, |s| cmd::add_drawing(s, &layer, 20));
+    let cel = e.scene().cel_at(&layer, 20).unwrap().clone();
+    act(&mut e, |s| cmd::draw(s, &cel, None, "", studio_model::Art { strokes: vec![stroke(0.5)], ..Default::default() }));
+    let inner = run(&mut e, |s| cmd::add_drawing_layer(s, &first, "shoe", 13));
+    let cel = e.scene().cel_at(&inner, 13).unwrap().clone();
+    act(&mut e, |s| cmd::draw(s, &cel, None, "", studio_model::Art { strokes: vec![stroke(0.75)], ..Default::default() }));
+    let shapes = |c: &mut Compiler, e: &Editor, frame| { let f = c.compile(e.scene(), &BTreeMap::new(), frame); assert!(f.problems.is_empty(), "{:?}", f.problems); f.shapes.len() };
+    assert_eq!([9, 12, 13, 14, 20].map(|f| shapes(&mut c, &e, f)), [0, 1, 2, 1, 1]);
+    // An effect on a layer there reaches the parts of the drawing, and only on its frames.
+    let fx = run(&mut e, |s| cmd::add_layer(s, &first, "move"));
+    run(&mut e, |s| cmd::add_node(s, &fx, Node { params: vec![("x".into(), studio_model::json::Value::float(5.0))], ..Node::new("core.transform") }, 15, 2));
+    let brush = e.scene().main_node(&first).unwrap().clone();
+    let node = e.scene().placed_on(&fx)[0].clone();
+    act(&mut e, |s| cmd::apply(s, &node, &brush));
+    assert_eq!([12, 13, 15, 20].map(|f| shapes(&mut c, &e, f)), [1, 2, 1, 1]);
+    let moved = |c: &mut Compiler, frame| { let r = c.route_inside(e.scene(), &layer, &brush, frame).unwrap(); c.to_picture(&r, [0.0, 0.0]).unwrap()[0] };
+    assert_eq!([12, 15, 16, 17].map(|f| moved(&mut c, f)), [0.0, 5.0, 5.0, 0.0]);
 }

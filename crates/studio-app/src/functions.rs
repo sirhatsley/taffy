@@ -73,6 +73,8 @@ struct Function<'a> {
     keys: &'a [Keyframe],
     /// The block that shows its node, if there is one.
     block: Option<&'a Block>,
+    /// The frame of the scene from which that counts.
+    origin: i32,
     color: Color32,
     /// What it is on this frame.
     value: f32,
@@ -92,7 +94,7 @@ impl Function<'_> {
     }
     /// The frame of the scene that its keyframes count from.
     fn start(&self) -> i32 {
-        self.block.map_or(0, |b| b.start)
+        self.block.map_or(0, |b| b.start) + self.origin
     }
     fn at(&self, scene: &Scene, frame: f32) -> f32 {
         let time = frame - self.start() as f32;
@@ -184,7 +186,7 @@ impl Default for Functions {
 fn shown_by<'a>(scene: &'a Scene, node: &Id, frame: i32) -> Option<(&'a Id, &'a Block)> {
     let shows = |b: &Block| b.places == *node || scene.holds(&b.places, node);
     let all = scene.layers.iter().flat_map(|(id, l)| l.blocks.iter().filter_map(move |b| Some((id, &**scene.blocks.get(b)?))));
-    all.filter(|(_, b)| shows(b)).min_by_key(|(_, b)| (b.local_frame(frame).is_none(), b.start))
+    all.filter(|(_, b)| shows(b)).min_by_key(|(l, b)| (b.local_frame(scene.frame_on(l, frame)).is_none(), b.start))
 }
 
 /// How to select a node. One in a drawing also needs the layer.
@@ -199,7 +201,8 @@ fn functions<'a>(look: Look<'a>, target: &Target) -> Vec<Function<'a>> {
     // A layer stands for the effect on it, also on frames without a block.
     let shown = scene.active_block(&target.id, look.frame).map(|a| &a.block.places).or(scene.placed_on(&target.id).first().copied());
     let Some((id, node)) = scene.nodes.get_key_value(shown.unwrap_or(&target.id)) else { return vec![] };
-    let block = shown_by(scene, id, look.frame).map(|s| s.1);
+    let shown = shown_by(scene, id, look.frame);
+    let (block, origin) = (shown.map(|s| s.1), shown.map_or(0, |s| scene.origin(s.0, look.frame)));
     // On frames without it, its settings still have names.
     let effect = target.effect(scene, look.frame).unwrap_or(studio_model::Effect { id, node, frame: 0, looped: None, cel: None, layer: None, now: look.frame });
     let all = look.registry.numbers(&effect).into_iter().filter(|(name, label, _)| label.is_some() || node.keys.contains_key(name));
@@ -208,6 +211,7 @@ fn functions<'a>(look: Look<'a>, target: &Target) -> Vec<Function<'a>> {
         label: label.map_or(name.clone(), String::from),
         keys: node.keys.get(&name).map_or(&[], |k| &k[..]),
         block,
+        origin,
         color: COLORS[i % COLORS.len()],
         value,
         wired: scene.wires.values().any(|w| w.to == *id && w.socket == name && !w.is_image()),
@@ -338,7 +342,7 @@ impl Functions {
                 theme::divider(ui);
                 ui.spacing_mut().item_spacing.x = 6.0;
                 if let ([point], [key]) = (&chosen[..], &keys[..]) {
-                    let start = shown_by(scene, &point.0, look.frame).map_or(0, |s| s.1.start);
+                    let start = shown_by(scene, &point.0, look.frame).map_or(0, |s| s.1.start + scene.origin(s.0, look.frame));
                     let (mut frame, mut value) = (start + key.frame + 1, key.value);
                     ui.weak("Frame");
                     let field = ui.add(egui::DragValue::new(&mut frame).speed(0.1).update_while_editing(false));
@@ -778,7 +782,7 @@ impl Functions {
                     if far[0] > far[1] { more = 0.0 } else { by = 0 }
                 }
                 // Nothing goes to before the scene.
-                let start = |p: &Point| shown_by(scene, &p.0, look.frame).map_or(0, |s| s.1.start);
+                let start = |p: &Point| shown_by(scene, &p.0, look.frame).map_or(0, |s| s.1.start + scene.origin(s.0, look.frame));
                 by = by.max(points.iter().map(|p| -start(p) - p.2).max().unwrap_or(by));
                 if modifiers.command && points.len() == 1 {
                     // To whole numbers.
@@ -798,7 +802,7 @@ impl Functions {
             }
             Mode::Handle { scene, point, side, step } => {
                 let key = scene.nodes.get(&point.0).and_then(|n| n.keys.get(&point.1)?.iter().find(|k| k.frame == point.2));
-                let start = shown_by(scene, &point.0, look.frame).map_or(0, |s| s.1.start);
+                let start = shown_by(scene, &point.0, look.frame).map_or(0, |s| s.1.start + scene.origin(s.0, look.frame));
                 if let Some(key) = key.filter(|_| moved) {
                     let to = [at[0] - (start + key.frame) as f32, at[1] - key.value];
                     let change = cmd::set_handle(scene, point, *side, to, modifiers.command).map(|t| t.merged(step));

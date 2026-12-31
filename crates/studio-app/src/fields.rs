@@ -17,10 +17,19 @@ pub fn pegs(scene: &Scene) -> Vec<(String, Value)> {
     all.collect()
 }
 
+/// The pegs that a setting of a node can use. With a picture connected, those are
+/// the ones in it.
+fn pegs_for(scene: &Scene, node: Option<&Id>, setting: &Setting, seen_from: &str) -> (Vec<(String, Value)>, bool) {
+    let all = pegs(scene);
+    let Some(there) = node.and_then(|n| cmd::pegs_for(scene, n, setting.name, seen_from)) else { return (all, false) };
+    let there = there.iter().filter_map(|(layer, peg)| all.iter().find(|a| a.1 == cmd::peg_reference(layer, peg)).cloned());
+    (there.collect(), true)
+}
+
 /// Shows a choice, a switch, a color or a peg. `stored` is its value, if it has
 /// one. Returns a new value to save.
 #[expect(clippy::too_many_arguments)]
-pub fn show(ui: &mut Ui, picker: &mut Picker, scene: &Scene, swatches: &Swatches, setting: &Setting, stored: Option<&Value>, key: egui::Id, size: Vec2) -> (Response, Option<Value>) {
+pub fn show(ui: &mut Ui, picker: &mut Picker, scene: &Scene, node: Option<&Id>, swatches: &Swatches, setting: &Setting, stored: Option<&Value>, key: egui::Id, size: Vec2) -> (Response, Option<Value>) {
     match setting.input {
         // These are shown where they are used, since they can be animated.
         Input::Number { .. } | Input::List => (ui.label(""), None),
@@ -63,9 +72,11 @@ pub fn show(ui: &mut Ui, picker: &mut Picker, scene: &Scene, swatches: &Swatches
             });
             (list.response, now.filter(|_| now != before).map(|i| Value::id(all[i].1)))
         }
-        Input::Peg { .. } => {
-            let all = pegs(scene);
-            let before = all.iter().position(|(_, v)| Some(v) == stored);
+        Input::Peg { seen_from } => {
+            let (all, there) = pegs_for(scene, node, setting, seen_from);
+            // Of the pegs in a picture, the first one counts until one is chosen.
+            let first = || (there && stored.is_none() && !all.is_empty()).then_some(0);
+            let before = all.iter().position(|(_, v)| Some(v) == stored).or_else(first);
             let mut now = before;
             let lost = stored.and_then(cmd::read_peg_reference).map(|(_, peg)| format!("{peg} (missing)"));
             let text = before.map(|i| all[i].0.clone()).or(lost).unwrap_or("Choose...".into());
@@ -73,7 +84,9 @@ pub fn show(ui: &mut Ui, picker: &mut Picker, scene: &Scene, swatches: &Swatches
                 for (i, (name, _)) in all.iter().enumerate() {
                     ui.selectable_value(&mut now, Some(i), name);
                 }
-                if all.is_empty() {
+                if all.is_empty() && there {
+                    ui.weak("The picture that is connected here has no pegs");
+                } else if all.is_empty() {
                     ui.weak("There are no pegs yet. Place one with the Peg tool (P) of a drawing");
                 }
             });

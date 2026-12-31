@@ -184,17 +184,104 @@ impl Scene {
 
     /// What a layer shows on a frame. An effect that is always active can be there
     /// without a block on that frame.
+    /// `frame` is one of the scene. A layer in a group that a block places goes by the
+    /// time of that block, and shows nothing without it.
     pub fn active_block(&self, layer: &Id, frame: i32) -> Option<Active<'_>> {
+        self.active_at(layer, self.time_on(layer, frame, 0)?)
+    }
+
+    /// The same for a frame that is counted in the group around the layer.
+    fn active_at(&self, layer: &Id, frame: i32) -> Option<Active<'_>> {
         let blocks = || self.layers.get(layer).into_iter().flat_map(|l| &l.blocks).filter_map(|id| Some((id, &**self.blocks.get(id)?)));
         let on = blocks().find_map(|(block_id, block)| Some(Active { block_id, block, local: block.local_frame(frame)? }));
-        on.or_else(|| {
-            // Before the first block and between blocks, it goes on from the last
-            // one that it had, or waits for the first.
-            let always = blocks().filter(|(_, b)| self.is_always_active(&b.places) && b.content_length > 0);
-            let (block_id, block) = always.min_by_key(|(_, b)| if b.start <= frame { (0, i64::from(frame) - i64::from(b.start)) } else { (1, i64::from(b.start)) })?;
-            let local = frame.saturating_sub(block.start);
-            Some(Active { block_id, block, local: if block.looping { local.rem_euclid(block.content_length) } else { local } })
+        on.or_else(|| self.carried(layer, frame, |places| self.is_always_active(places)))
+    }
+
+    /// Where something with blocks is on a frame, whatever else its layer shows
+    /// there: in its own block, or around that if it is always active.
+    pub fn active_place(&self, places: &Id, frame: i32) -> Option<Active<'_>> {
+        let layer = self.layer_of(places)?;
+        self.place_at(layer, places, self.time_on(layer, frame, 0)?)
+    }
+
+    /// The same for something whose layer is known, and a frame as that counts it.
+    pub fn place_at(&self, layer: &Id, places: &Id, frame: i32) -> Option<Active<'_>> {
+        let shown = self.active_at(layer, frame).filter(|a| a.block.places == *places);
+        shown.or_else(|| self.is_always_active(places).then(|| self.carried(layer, frame, |p| p == places))?)
+    }
+
+    /// The group around a layer that a block places, if there is one.
+    pub fn group_around(&self, layer: &Id) -> Option<&Id> {
+        // Something with a block isn't in another group itself, so there is no need to
+        // look at any blocks for the rest. This is asked all the time.
+        let mut at = self.group_of(layer)?;
+        for _ in 0..=self.groups.len() {
+            if *at == Id::root() {
+                return None;
+            }
+            match self.group_of(at) {
+                Some(up) => at = up,
+                None => return self.layer_of(at).map(|_| at),
+            }
+        }
+        None
+    }
+
+    /// A frame of the scene as a layer counts it: from the start of the group that it
+    /// is in, if a block places that. `None` if the block isn't there.
+    fn time_on(&self, layer: &Id, frame: i32, depth: usize) -> Option<i32> {
+        let Some(places) = self.group_around(layer) else { return Some(frame) };
+        // Only a damaged scene has a group inside itself.
+        let on = self.layer_of(places).filter(|_| depth <= self.groups.len())?;
+        let frame = self.time_on(on, frame, depth + 1)?;
+        self.active_at(on, frame).filter(|a| a.block.places == *places).map(|a| a.local)
+    }
+
+    /// The same, but always with an answer. Without the block, it counts from the
+    /// nearest one.
+    pub fn frame_on(&self, layer: &Id, frame: i32) -> i32 {
+        self.time_on(layer, frame, 0).unwrap_or_else(|| {
+            let Some((places, on)) = self.group_around(layer).and_then(|p| Some((p, self.layer_of(p)?))) else { return frame };
+            let frame = self.time_on(on, frame, 1).unwrap_or(frame);
+            let starts = self.layers[on].blocks.iter().filter_map(|b| self.blocks.get(b)).filter(|b| b.places == *places).map(|b| b.start);
+            frame.saturating_sub(starts.min_by_key(|s| s.abs_diff(frame)).unwrap_or(0))
         })
+    }
+
+    /// The frame of the scene from which a layer counts, as seen on a frame.
+    pub fn origin(&self, layer: &Id, frame: i32) -> i32 {
+        frame.saturating_sub(self.frame_on(layer, frame))
+    }
+
+    /// Every frame of the scene from which a layer counts, without repeats.
+    pub fn origins(&self, layer: &Id) -> Vec<i32> {
+        let mut out = vec![0];
+        let mut at = layer;
+        for _ in 0..=self.groups.len() {
+            let Some((places, on)) = self.group_around(at).and_then(|p| Some((p, self.layer_of(p)?))) else { return out };
+            let starts: Vec<i32> = self.layers[on].blocks.iter().filter_map(|b| self.blocks.get(b)).filter(|b| b.places == *places).map(|b| b.start).collect();
+            out = starts.iter().flat_map(|s| out.iter().map(move |o| o.saturating_add(*s))).collect();
+            at = on;
+        }
+        out
+    }
+
+    /// For how many frames a layer has room: as long as the scene, or the longest block
+    /// of the group that it is in.
+    pub fn length_on(&self, layer: &Id) -> i32 {
+        let around = self.group_around(layer).and_then(|p| Some((p, self.layer_of(p)?)));
+        let blocks = around.into_iter().flat_map(|(p, on)| self.layers[on].blocks.iter().filter_map(|b| self.blocks.get(b)).filter(move |b| b.places == *p));
+        blocks.map(|b| b.content_length).max().unwrap_or(self.info.length)
+    }
+
+    /// The block that goes on around itself. Before the first one and between
+    /// them, that is the last one that there was, or else the first to come.
+    fn carried(&self, layer: &Id, frame: i32, which: impl Fn(&Id) -> bool) -> Option<Active<'_>> {
+        let blocks = self.layers.get(layer).into_iter().flat_map(|l| &l.blocks).filter_map(|id| Some((id, &**self.blocks.get(id)?)));
+        let blocks = blocks.filter(|(_, b)| which(&b.places) && b.content_length > 0);
+        let (block_id, block) = blocks.min_by_key(|(_, b)| if b.start <= frame { (0, i64::from(frame) - i64::from(b.start)) } else { (1, i64::from(b.start)) })?;
+        let local = frame.saturating_sub(block.start);
+        Some(Active { block_id, block, local: if block.looping { local.rem_euclid(block.content_length) } else { local } })
     }
 
     /// The layer with blocks that place a node or a group.
@@ -228,13 +315,21 @@ impl Scene {
     pub fn effect_at<'a>(&'a self, id: &'a Id, frame: i32) -> Option<Effect<'a>> {
         if let Some((id, node)) = self.nodes.get_key_value(id) {
             if let Some(layer) = self.layer_of(id) {
-                return self.effect_at(layer, frame).filter(|e| e.id == id);
+                let active = self.active_place(id, frame)?;
+                let cel = node.drawing.as_ref().and_then(|_| self.cel_of(active.block, active.local, frame));
+                return Some(Effect { id, node, frame: active.local, looped: active.block.repeats(), cel, layer: Some(layer), now: frame });
             }
             if let Some((layer, active)) = self.follows(id, frame) {
                 let cel = self.cel_of(active.block, active.local, frame);
                 return Some(Effect { id, node, frame: active.local, looped: active.block.repeats(), cel, layer: Some(layer), now: frame });
             }
-            return Some(Effect { id, node, frame, looped: None, cel: None, layer: None, now: frame });
+            // In a group with a block, it goes by that.
+            if let Some((places, layer)) = self.placed_with(id).and_then(|p| Some((p, self.layer_of(p)?))) {
+                let active = self.active_place(places, frame)?;
+                let cel = node.drawing.as_ref().and_then(|_| self.cel_of(active.block, active.local, frame));
+                return Some(Effect { id, node, frame: active.local, looped: active.block.repeats(), cel, layer: Some(layer), now: frame });
+            }
+            return Some(Effect { id, node, frame, looped: None, cel: self.free_cel(id, frame), layer: None, now: frame });
         }
         let (layer, _) = self.layers.get_key_value(id)?;
         let active = self.active_block(id, frame)?;
@@ -245,12 +340,8 @@ impl Scene {
     /// The same for a node inside a drawing that a layer shows on this frame,
     /// including its strokes and fills.
     pub fn effect_inside<'a>(&'a self, layer: &Id, node: &Id, frame: i32) -> Option<Effect<'a>> {
-        let (layer, _) = self.layers.get_key_value(layer)?;
-        let active = self.active_block(layer, frame)?;
-        let (id, node) = self.nodes.get_key_value(node)?;
-        let cel = node.drawing.as_ref().and_then(|_| self.cel_of(active.block, active.local, frame));
-        let here = active.block.places == *id || self.holds(&active.block.places, id);
-        here.then_some(Effect { id, node, frame: active.local, looped: active.block.repeats(), cel, layer: Some(layer), now: frame })
+        let (id, _) = self.nodes.get_key_value(node)?;
+        self.effect_at(id, frame).filter(|e| e.layer == Some(layer) && self.placed_with(id).is_some())
     }
 
     /// The drawing behind something a block places: a node, or a group of nodes.
@@ -295,10 +386,51 @@ impl Scene {
         let mut left = self.groups.len() + 1;
         while let Some(group) = stack.pop().and_then(|id| self.groups.get(id)).filter(|_| left > 0) {
             left -= 1;
-            out.extend(&group.nodes);
-            stack.extend(group.rows.iter().rev().filter(|r| self.groups.contains_key(r)));
+            let (groups, nodes): (Vec<&Id>, Vec<&Id>) = group.nodes.iter().partition(|n| self.groups.contains_key(n));
+            out.extend(nodes);
+            stack.extend(group.rows.iter().filter(|r| self.groups.contains_key(r)).chain(groups).rev());
         }
         out
+    }
+
+    /// What has the same time as something: what a block places that is or holds it.
+    /// Without a block, that is the outermost thing around it that is only in the
+    /// graph, which a block could place.
+    pub fn whole<'a>(&'a self, id: &'a Id) -> &'a Id {
+        if let Some(places) = self.placed_with(id) {
+            return places;
+        }
+        let (mut at, mut found) = (id, id);
+        for _ in 0..=self.groups.len() {
+            let Some(up) = self.group_of(at) else { break };
+            if self.groups[up].nodes.contains(at) {
+                found = at;
+            }
+            at = up;
+        }
+        found
+    }
+
+    /// The cel that a node shows whose drawing has no block. Without one, the first
+    /// one shows on every frame, unless a node times the drawing.
+    pub fn free_cel(&self, node: &Id, now: i32) -> Option<&Id> {
+        let (mut stack, mut seen) = (vec![node], BTreeSet::new());
+        while let Some(id) = stack.pop() {
+            let Some((id, record)) = self.nodes.get_key_value(id).filter(|(id, n)| n.draws() && seen.insert(*id)) else { continue };
+            let Some(drawing) = &record.drawing else {
+                stack.extend(self.timing_sources(id));
+                continue;
+            };
+            let whole = self.whole(id);
+            if self.layer_of(whole).is_some() {
+                continue;
+            }
+            return match self.timed_by(whole) {
+                Some((_, by)) => self.cel_named(whole, by.timing(now)?),
+                None => self.drawings.get(drawing)?.cels.first(),
+            };
+        }
+        None
     }
 
     /// Whether something is in a group, or in a group inside of it.

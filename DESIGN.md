@@ -188,7 +188,7 @@ Node
 Built on 2026-12-29.
 
 - **Every setting with a type is also an input** of the same name. With nothing connected, it uses the value typed on the node, or its keyframes. With a wire, it uses that, and the node hides the field, as in Blender. Switches and choices can't be connected.
-- **Types:** image, number, point, color, peg, pegs (all of a drawing), transformation, shapes (strokes), timing (which drawing shows) and marks (moments). Each has its own socket color, and only matching types connect. The exceptions: a peg can be used as a point, and a point as a peg without angle or size. An input for marks takes a timing, where each new drawing is a mark. An input for a peg takes the pegs of a drawing as well, and has a list to choose one.
+- **Types:** image, number, point, color, peg, pegs (all of a drawing), transformation, shapes (strokes), timing (which drawing shows) and marks (moments). Each has its own socket color, and only matching types connect. The exceptions: a peg can be used as a point, and a point as a peg without angle or size. An input for marks takes a timing, where each new drawing is a mark. An input for a peg takes a picture as well, which has the pegs of everything in it, and has a list to choose one.
 - **Several outputs:** a node lists named outputs next to its image. Wires name the output they come from.
 - **Two kinds of wires:** the picture goes from `image` to `image`. Any other wire hands on a value and leaves the picture alone, so an arm can give its place to a sword and still be drawn itself.
 - **CPU only:** these values are worked out once per frame, before drawing (section 4). Pixels can't drive them.
@@ -199,7 +199,7 @@ Built on 2026-12-29.
 
 - A peg is a named point on a drawing, which its Drawing Pegs node places. Drawings on one layer use the same name for the same thing, so a peg belongs to a **layer and a name**, not to one drawing.
 - A drawing without the peg keeps the place it had on the drawing before it, within the same block.
-- Reading a peg gives its position, angle and scale as seen in the finished picture, after every deformer and transform. With **Get Peg**, "Seen from" gives the place at any other point on the way there.
+- Reading a peg gives its position, angle and scale as seen in the finished picture, after every deformer and transform. Pegs go along with the picture, so connecting one from any point on the way gives the place there.
 - A drawing can be moved by its own peg. The peg is then read just before the node that uses it, so there is no loop.
 - Nodes that follow a peg have a **rest frame**, on which everything stays where it was drawn.
 

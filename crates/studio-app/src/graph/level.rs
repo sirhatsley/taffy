@@ -136,6 +136,7 @@ fn shown_block<'a>(scene: &'a Scene, layer: &Id, frame: i32) -> Option<(&'a stud
         return Some((active.block, true));
     }
     let blocks = scene.layers.get(layer)?.blocks.iter().filter_map(|b| scene.blocks.get(b));
+    let frame = scene.frame_on(layer, frame);
     let block = blocks.min_by_key(|b| if b.start <= frame { (0, i64::from(frame) - i64::from(b.start)) } else { (1, i64::from(b.start)) });
     block.map(|b| (&**b, false))
 }
@@ -163,7 +164,8 @@ fn shows(scene: &Scene, id: &Id, frame: i32, depth: u32) -> bool {
         let here = scene.active_block(layer, frame).is_some_and(|a| a.block.places == *id);
         return here && (scene.nodes.contains_key(id) || scene.cel_at(layer, frame).is_some());
     }
-    scene.nodes.contains_key(id) || scene.cel_at(id, frame).is_some()
+    // What is only in the graph is always there.
+    scene.nodes.contains_key(id) || scene.cel_at(id, frame).is_some() || scene.nodes_in(id).into_iter().any(|n| !cmd::is_composite(scene, n))
 }
 
 /// What a node is called: its own name, or else its type.
@@ -207,21 +209,20 @@ impl<'a> Level<'a> {
             size: [WIDTH, 0.0],
             collapsed: options.collapsed.contains(id),
         };
-        // The parts of a drawing follow the block that shows it.
-        let inner = scene.placed_with(group).and_then(|p| scene.layer_of(p)).filter(|_| !has_rows);
         let type_of = |node: &Node| registry.get(&node.kind, node.kind_version);
         level.items.push(Item { takes_input: true, ..blank(group, Kind::Output, "Output") });
         for id in cmd::members(scene, group) {
             // Whatever is on a layer has a node of its own here.
             let on = scene.layer_of(id);
             let layer = on.map(|l| &*scene.layers[l].name);
-            let active = on.is_none_or(|l| scene.active_block(l, frame).is_some_and(|a| a.block.places == *id));
+            let active = on.is_none_or(|_| scene.active_place(id, frame).is_some());
             let item = if let Some(group) = scene.groups.get(id).filter(|_| on.is_some()) {
                 let empty = active && on.is_some_and(|l| scene.cel_at(l, frame).is_none());
                 Item { note: if empty { "No drawing on this frame" } else { "Drawing" }.into(), inside: Some(id), ..blank(id, Kind::Source, &group.name) }
             } else if let Some(group) = scene.groups.get(id) {
                 let count = cmd::members(scene, id).into_iter().filter(|n| !cmd::is_composite(scene, n)).count();
-                let note = format!("Group of {count}");
+                let drawing = cmd::is_free(scene, id) && scene.drawing_of(id).is_some();
+                let note = if drawing { "Drawing, not on the timeline".into() } else { format!("Group of {count}") };
                 Item { note, inside: Some(id), ..blank(id, Kind::Group, &group.name) }
             } else if let Some(node) = scene.nodes.get(id) {
                 let kind = type_of(node);
@@ -231,7 +232,7 @@ impl<'a> Level<'a> {
                 let timed = || scene.wires.values().any(|w| w.to == *id && [studio_model::TIMING, cmd::STROKES].contains(&&*w.socket));
                 let lost = node.own.is_some() && node.drawing.is_none() && node.draws() && !timed();
                 let note = if kind.is_none() { "Not installed" } else if lost { "Not connected to a Brush" } else if idle { "Not on the timeline" } else { "" };
-                let now = if has_rows { scene.effect_at(id, frame) } else { inner.and_then(|layer| scene.effect_inside(layer, id, frame)) };
+                let now = scene.effect_at(id, frame);
                 let settings = kind.map(|t: &dyn NodeType| Settings { id, node, list: t.settings(), now });
                 let look = match kind.map(|t| t.role()) {
                     Some(Role::Composite) => Kind::Composite,
@@ -243,9 +244,7 @@ impl<'a> Level<'a> {
             } else {
                 continue;
             };
-            // A drawing gives its pegs to what is outside of it.
-            let gives = on.filter(|l| item.inside.is_some() && !cmd::pegs_on(scene, l).is_empty() && cmd::has_pegs(scene, id));
-            let mut outputs: Vec<Port> = gives.map(|_| Port { name: cmd::PEGS, label: "Pegs", kind: ValueType::Pegs, down: 0.0 }).into_iter().collect();
+            let mut outputs: Vec<Port> = vec![];
             if item.inside.is_some() && cmd::gives_timing(scene, id) {
                 outputs.push(Port { name: studio_model::TIMING, label: "Timing", kind: ValueType::Timing, down: 0.0 });
             }
@@ -259,9 +258,10 @@ impl<'a> Level<'a> {
             let settings = kind.settings().iter().filter_map(|s| Some(Port { name: s.name, label: "", kind: s.input.kind()?, down: 0.0 }));
             item.inputs.extend(settings);
             item.outputs = kind.outputs().iter().map(port).collect();
-            // Only the composite of a drawing with pegs has something to do with them.
-            if item.kind == Kind::Composite && !gathers {
-                item.inputs.retain(|p| p.kind != ValueType::Pegs);
+            // The pegs leave a composite with the picture. Only the one of a drawing
+            // takes them.
+            if item.kind == Kind::Composite {
+                item.inputs.retain(|p| gathers || p.kind != ValueType::Pegs);
                 item.outputs.retain(|p| p.kind != ValueType::Pegs);
             }
             if has_rows && matches!(item.kind, Kind::Effect | Kind::Source) {
@@ -565,7 +565,8 @@ impl<'a> Level<'a> {
     pub fn ends(&self, link: usize) -> ([f32; 2], [f32; 2]) {
         let l = &self.links[link];
         if let Some((output, socket)) = l.value {
-            // Seeing a picture is a value, but it comes from the usual output.
+            // Seeing a picture is a value, but it comes from the usual output, and
+            // so do the pegs of a drawing.
             let start = self.items[l.from].outputs.iter().find(|p| p.name == output).map_or(self.start(l.from), |p| self.port(l.from, p, true));
             let end = self.items[l.to].inputs.iter().find(|p| p.name == socket).map_or(self.end(l.to, 0), |p| self.port(l.to, p, false));
             return (start, end);

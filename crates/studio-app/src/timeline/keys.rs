@@ -7,19 +7,31 @@ use super::*;
 /// keyframes count from the start of the scene.
 pub(super) type Animated<'a> = (Option<&'a Block>, &'a Id);
 
+/// The block around some rows.
+struct Around<'a> {
+    layer: &'a Id,
+    block: &'a Block,
+    /// The frame of the scene from which the block's layer counts.
+    shift: i32,
+    /// The one from which the layers in the block count.
+    origin: i32,
+    /// The frames of the scene on which it shows.
+    span: (i32, i32),
+}
+
 impl<'a> Row<'a> {
     /// The keyframes on this row: the node, the frame of the scene, the frame
     /// that the key is saved with, and whether it is a repeat.
     pub(super) fn keys(&self, scene: &Scene) -> Vec<(&'a Id, i32, i32, bool)> {
         let one = |(block, id): &Animated<'a>| {
             let (id, keys) = (*id, scene.nodes.get(*id).map_or(vec![], |n| node_keys(n, *block, false)));
-            keys.into_iter().map(move |(frame, local, repeat)| (id, frame, local, repeat))
+            keys.into_iter().map(move |(frame, local, repeat)| (id, frame.saturating_add(self.shift), local, repeat))
         };
         self.nodes.iter().flat_map(one).collect()
     }
     /// The node that works on a frame, or else the first one.
     pub(super) fn node_at(&self, frame: i32) -> Option<&'a Id> {
-        let here = self.nodes.iter().find(|(block, _)| block.is_none_or(|b| b.local_frame(frame).is_some()));
+        let here = self.nodes.iter().find(|(block, _)| block.is_none_or(|b| b.local_frame(frame.saturating_sub(self.shift)).is_some()));
         here.or(self.nodes.first()).map(|n| n.1)
     }
 }
@@ -39,61 +51,12 @@ pub(super) fn node_keys(node: &Node, block: Option<&Block>, on: bool) -> Vec<(i3
     (0..=rounds.min(1000)).flat_map(|r| all.iter().map(move |l| at(r, *l))).filter(|(frame, ..)| on || *frame < block.end()).collect()
 }
 
-/// A row for nodes in the groups on a layer.
-struct Inner<'a> {
-    name: String,
-    nodes: Vec<Animated<'a>>,
-    /// Whether it stays when the layer is closed, because it is tagged. The layer's
-    /// own row stands for the first tagged node already.
-    stays: bool,
-    animated: bool,
-}
-
-/// The nodes in the groups on a layer, such as drawings. Every drawing has nodes of
-/// its own, and the same part of each shares a row. The composites that hold the
-/// groups together have none, unless something about them is special.
-fn in_layer<'a>(look: Look<'a>, layer: &'a Id) -> Vec<Inner<'a>> {
-    let scene = look.scene;
-    let mut blocks: Vec<&Block> = scene.layers.get(layer).into_iter().flat_map(|l| &l.blocks).filter_map(|b| scene.blocks.get(b)).map(|b| &**b).collect();
-    blocks.sort_by_key(|b| b.start);
-    let mut out: Vec<((String, usize), Inner)> = vec![];
-    for block in blocks.into_iter().filter(|b| scene.groups.contains_key(&b.places)) {
-        let main = scene.main_node(&block.places);
-        let mut seen: Vec<String> = vec![];
-        for id in scene.nodes_in(&block.places) {
-            let Some(node) = scene.nodes.get(id) else { continue };
-            // The second node of a type in one drawing gets a second row.
-            let key = (node.part(), seen.iter().filter(|k| **k == node.part()).count());
-            seen.push(node.part());
-            let (stays, animated) = (node.tag.is_some() && main != Some(id), !node.keys.is_empty());
-            let role = look.registry.get(&node.kind, node.kind_version).map(|t| t.role());
-            if role == Some(Role::Composite) && !stays && !animated {
-                continue;
-            }
-            match out.iter_mut().find(|r| r.0 == key) {
-                Some((_, row)) => {
-                    row.nodes.push((Some(block), id));
-                    row.stays |= stays;
-                    row.animated |= animated;
-                }
-                None => out.push((key, Inner { name: label(look.registry, node), nodes: vec![(Some(block), id)], stays, animated })),
-            }
-        }
-    }
-    out.into_iter().map(|r| r.1).collect()
-}
-
-/// The nodes that are only in the graph of a group and have a row: the animated
-/// ones, if `keys`, and the tagged ones. A closed group only has the tagged ones,
-/// with those of the groups inside that don't show.
-fn in_graph<'a>(scene: &'a Scene, group: &Id, open: bool, keys: bool, left: usize) -> Vec<&'a Id> {
-    let Some(record) = scene.groups.get(group).filter(|_| left > 0) else { return vec![] };
-    let shows = |n: &Node| n.tag.is_some() || open && keys && !n.keys.is_empty();
-    let mut out: Vec<&Id> = record.nodes.iter().filter(|id| scene.nodes.get(*id).is_some_and(|n| shows(n))).collect();
-    if !open {
-        out.extend(record.rows.iter().filter(|r| !scene.is_tagged(r)).flat_map(|r| in_graph(scene, r, false, keys, left - 1)));
-    }
-    out
+/// The nodes that are only in the graph of a group and are animated. A group that is
+/// only in the graph as well has no row, but its keyframes do.
+fn in_graph<'a>(scene: &'a Scene, group: &Id) -> Vec<&'a Id> {
+    let own = scene.groups.get(group).into_iter().flat_map(|g| &g.nodes);
+    let all = own.flat_map(|id| if scene.groups.contains_key(id) { scene.nodes_in(id) } else { vec![id] });
+    all.filter(|id| scene.nodes.get(*id).is_some_and(|n| !n.keys.is_empty())).collect()
 }
 
 impl Timeline {
@@ -106,7 +69,7 @@ impl Timeline {
         // open.
         let mut within: Vec<(&Id, usize, bool)> = scene.groups.get_key_value(&Id::root()).map(|(id, _)| (id, 0, true)).into_iter().collect();
         let leave = |out: &mut Vec<Row<'a>>, (group, depth, open): (&'a Id, usize, bool)| {
-            for id in in_graph(scene, group, open, keys, scene.groups.len() + 1) {
+            for id in if open && keys { in_graph(scene, group) } else { vec![] } {
                 out.push(Row { nodes: vec![(None, id)], ..Row::new(group, label(look.registry, &scene.nodes[id]), depth) });
             }
         };
@@ -114,20 +77,79 @@ impl Timeline {
             while let Some(group) = within.pop_if(|(_, depth, _)| row.depth < *depth) {
                 leave(&mut out, group);
             }
-            let (id, depth) = (row.id, row.depth + 1);
-            within.extend(row.group.map(|open| (id, depth, open)));
-            let inner = in_layer(look, id);
-            let open = self.opened.contains(id) || !self.closed.contains(id) && keys && inner.iter().any(|r| r.animated);
-            if !inner.is_empty() {
-                row.opens = Some(open);
+            within.extend(row.group.map(|open| (row.id, row.depth + 1, open)));
+            let at = out.len();
+            self.inside(look, &mut row, 0, None, &mut out);
+            if let Some(room) = row.region {
+                out[at..].iter_mut().for_each(|r| r.region = Some(room));
             }
-            out.push(row);
-            out.extend(inner.into_iter().filter(|r| r.stays || open).map(|r| Row { nodes: r.nodes, ..Row::new(id, r.name, depth) }));
+            row.region = None;
+            out.insert(at, row);
         }
         while let Some(group) = within.pop() {
             leave(&mut out, group);
         }
         out
+    }
+
+    /// Adds the rows for what is in the group that a layer shows on this frame, such as
+    /// a drawing. It has layers and nodes of its own, so they aren't there while the
+    /// next one shows. `layer` is a row whose frames count from `shift`.
+    fn inside<'a>(&self, look: Look<'a>, layer: &mut Row<'a>, shift: i32, span: Option<(i32, i32)>, out: &mut Vec<Row<'a>>) {
+        let scene = look.scene;
+        let blocks = scene.layers.get(layer.id).into_iter().flat_map(|l| &l.blocks).filter_map(|b| scene.blocks.get(b));
+        let groups: Vec<&Block> = blocks.filter(|b| scene.groups.contains_key(&b.places)).map(|b| &**b).collect();
+        if groups.is_empty() {
+            return;
+        }
+        let animated = |b: &&Block| scene.nodes_in(&b.places).into_iter().any(|n| scene.nodes.get(n).is_some_and(|n| !n.keys.is_empty()));
+        let open = self.opened.contains(layer.id) || !self.closed.contains(layer.id) && self.shows.keys && groups.iter().any(animated);
+        (layer.opens, layer.region) = (Some(open), Some(layer.id));
+        if !open {
+            return;
+        }
+        let list = |block: &'a Block, origin: i32| {
+            let start = shift.saturating_add(block.start);
+            let (from, to) = span.unwrap_or((i32::MIN, i32::MAX));
+            let around = Around { layer: layer.id, block, shift, origin, span: (from.max(start), to.min(shift.saturating_add(block.end()))) };
+            let mut rows = vec![];
+            self.contents(look, &block.places, &around, layer.depth + 1, scene.groups.len() + 1, &mut rows);
+            rows
+        };
+        if self.shows.reserve {
+            layer.reserve = groups.iter().map(|b| list(b, 0).len()).max().unwrap_or(0);
+        }
+        if let Some(active) = scene.active_block(layer.id, self.shown).filter(|a| scene.groups.contains_key(&a.block.places)) {
+            out.extend(list(active.block, self.shown.saturating_sub(active.local)));
+        }
+    }
+
+    /// The rows for a group that a block places, or for one in it.
+    fn contents<'a>(&self, look: Look<'a>, group: &Id, around: &Around<'a>, depth: usize, left: usize, out: &mut Vec<Row<'a>>) {
+        let scene = look.scene;
+        let Some(record) = scene.groups.get(group).filter(|_| left > 0) else { return };
+        for row in record.rows.iter().chain(record.nodes.iter().filter(|n| scene.groups.contains_key(*n))) {
+            if let Some(inner) = scene.groups.get(row) {
+                let shown = !self.closed.contains(row);
+                out.push(Row { group: Some(shown), shift: around.origin, ..Row::new(row, &*inner.name, depth) });
+                if shown {
+                    self.contents(look, row, around, depth + 1, left - 1, out);
+                }
+            } else if let Some(layer) = scene.layers.get(row) {
+                let mut new = Row { shift: around.origin, span: Some(around.span), ..Row::new(row, &*layer.name, depth) };
+                let at = out.len();
+                self.inside(look, &mut new, around.origin, Some(around.span), out);
+                new.region = None;
+                out.insert(at, new);
+            }
+        }
+        for id in &record.nodes {
+            let Some(node) = scene.nodes.get(id) else { continue };
+            // What holds the group together has no row, unless it is animated.
+            if !cmd::is_composite(scene, id) || !node.keys.is_empty() {
+                out.push(Row { nodes: vec![(Some(around.block), id)], shift: around.shift, ..Row::new(around.layer, label(look.registry, node), depth) });
+            }
+        }
     }
 
     pub(super) fn paint_key_row(&self, painter: &Painter, area: Rect, rect: Rect, look: Look, row: &Row) {
@@ -136,10 +158,10 @@ impl Timeline {
             let Some(node) = scene.nodes.get(*id) else { continue };
             // The frames where these count.
             if let Some(block) = block {
-                let across = self.x(block.start, area) + 0.5..=self.x(block.end(), area) - 0.5;
+                let across = self.x(block.start + row.shift, area) + 0.5..=self.x(block.end().saturating_add(row.shift), area) - 0.5;
                 painter.rect_filled(Rect::from_x_y_ranges(across, rect.top() + 4.0..=rect.bottom() - 4.0), 4.0, NODE.gamma_multiply(0.16));
             }
-            let keys = node_keys(node, *block, false);
+            let keys: Vec<_> = node_keys(node, *block, false).into_iter().map(|(frame, local, repeat)| (frame.saturating_add(row.shift), local, repeat)).collect();
             if let (Some(first), Some(last)) = (keys.first(), keys.last()) {
                 let middle = |frame: i32| self.x(frame, area) + self.width / 2.0;
                 painter.hline(middle(first.0)..=middle(last.0), rect.center().y, Stroke::new(1.5, NODE.gamma_multiply(0.8)));
@@ -153,7 +175,7 @@ impl Timeline {
             let x = self.x(*frame, area) + self.width / 2.0;
             let chosen = self.keys.contains(&(node.clone(), *local));
             let fill = if chosen { CHOSEN } else { Color32::from_white_alpha(if *repeat { 90 } else { 230 }) };
-            if area.x_range().contains(x) {
+            if painter.clip_rect().x_range().contains(x) {
                 let ease = ease_at(scene, node, *local).unwrap_or_default();
                 paint_key(painter, pos2(x, y), 5.0, ease, fill, Stroke::new(1.0, Color32::from_black_alpha(180)));
             }
@@ -193,6 +215,13 @@ impl Timeline {
         painter.galley(pos2(left + 33.0, rect.center().y - text.size().y / 2.0), text, color);
         sense.context_menu(|ui| {
             ui.set_min_width(210.0);
+            self.connect_button(ui, look, node, self.frame);
+            ui.separator();
+            // The drawing that it is in can have layers of its own.
+            if let Some(group) = look.scene.group_of(node).filter(|g| look.scene.placed_with(g).is_some()) {
+                new_rows(ui, Some(group), look.scene, actions);
+                ui.separator();
+            }
             tag_row(ui, look.scene, node, actions);
         });
         sense.on_hover_text("A node, with its keyframes. Click to select it");
@@ -201,7 +230,7 @@ impl Timeline {
 
 impl<'a> Row<'a> {
     pub(super) fn new(id: &'a Id, name: impl Into<Cow<'a, str>>, depth: usize) -> Row<'a> {
-        Row { id, name: name.into(), depth, group: None, opens: None, nodes: vec![] }
+        Row { id, name: name.into(), depth, group: None, opens: None, nodes: vec![], shift: 0, span: None, region: None, reserve: 0 }
     }
     /// Selects one of its nodes.
     pub(super) fn select(&self, scene: &Scene, node: &Id) -> Action {

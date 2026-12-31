@@ -2,6 +2,7 @@
 //! mouse and the shortcuts work as in Blender's node editor.
 
 mod level;
+mod targets;
 
 use crate::controls::{KEYED, MOVING, Now, State, key_clicks, paint_icon, paint_state, state, state_hint};
 use crate::layout;
@@ -16,6 +17,7 @@ use eframe::egui::{
     StrokeKind, Ui, Vec2, pos2, vec2,
 };
 pub use level::{inside, label, shown};
+pub use targets::{connect_to, targets};
 use level::{HEADER, INPUT, Kind, Level, Options, Port, ROW, WIDTH};
 use std::collections::HashSet;
 use studio_compiler::{Input, NodeType, Registry, Role, Setting, Swatches, ValueType};
@@ -1036,13 +1038,15 @@ impl Graph {
         let i = level.find(id).filter(|i| *i != 0)?;
         let item = &level.items[i];
         let unused = |l: &level::Link| l.from != i || l.automatic || l.value.is_some();
-        if !item.takes_input || !item.links.is_empty() || !level.links.iter().all(unused) {
+        // One that was only added changes the whole group, and can still go anywhere.
+        let new = item.links.is_empty() || item.kind == Kind::Effect && item.links.iter().all(|l| level.links[*l].automatic);
+        if !item.takes_input || !new || !level.links.iter().all(unused) {
             return None;
         }
         // Close is enough.
         let rect = self.item_rect(item).expand(REACH);
         let mut best = None;
-        for (l, _) in level.links.iter().enumerate().filter(|(_, l)| l.from != i && !l.crossing && !l.through && l.value.is_none()) {
+        for (l, _) in level.links.iter().enumerate().filter(|(_, l)| l.from != i && l.to != i && !l.crossing && !l.through && l.value.is_none()) {
             let near = self.link_curve(level, l).into_iter().filter(|p| rect.contains(*p)).map(|p| p.distance(pointer));
             if let Some(d) = near.reduce(f32::min).filter(|d| best.is_none_or(|(b, _)| *d < b)) {
                 best = Some((d, l));
@@ -1650,7 +1654,7 @@ impl Graph {
             painter.text(place.left_center(), Align2::LEFT_CENTER, setting.label, font(12.0), Color32::from_white_alpha(200));
             // What is connected counts instead.
             // Of several pegs, one is still to be chosen.
-            if level.links.iter().any(|l| l.to == i && l.value.is_some_and(|v| v.1 == setting.name && v.0 != cmd::PEGS)) {
+            if level.links.iter().any(|l| l.to == i && l.value.is_some_and(|v| v.1 == setting.name && ![cmd::PEGS, studio_model::IMAGE].contains(&v.0))) {
                 continue;
             }
             let state = now.as_ref().map_or(State::Still, |e| state(e, setting.name));
@@ -1720,7 +1724,7 @@ impl Graph {
                         }
                     }
                     let key = egui::Id::unique(("graph", id.as_str(), setting.name));
-                    let (mut response, new) = fields::show(&mut inner, picker, scene, &look.swatches, setting, stored, key, place.size());
+                    let (mut response, new) = fields::show(&mut inner, picker, scene, Some(id), &look.swatches, setting, stored, key, place.size());
                     if own {
                         response = response.on_hover_text(ALWAYS.hint);
                         let change = new.map(|on| cmd::set_always_active(scene, id, on == Value::Bool(true)).map_err(|e| e.to_string()));
@@ -1779,7 +1783,7 @@ impl Graph {
         let opens = level.items.iter().any(|i| i.inside.is_some() && chosen.contains(i.id));
         let tags: Vec<_> = level.items.iter().filter(|i| chosen.contains(i.id)).map(|i| i.tag).collect();
         let bypassed = any && chosen.iter().all(|id| self.bypassed.contains(id));
-        let named = level.items.iter().any(|i| i.kind != Kind::Output && chosen.contains(i.id)) && level.has_rows;
+        let named = level.items.iter().any(|i| i.kind != Kind::Output && chosen.contains(i.id));
         let mut entry = |ui: &mut Ui, enabled: bool, name: &str, keys: &str, command| {
             if ui.add_enabled(enabled, egui::Button::new(name).shortcut_text(keys)).clicked() {
                 commands.push(command);
@@ -1839,7 +1843,7 @@ impl Graph {
                 let adding = self.adding.take().expect("the menu is open");
                 let new = choices.swap_remove(i).1;
                 let pointer = ui.input(|i| i.pointer.latest_pos()).filter(|p| self.rect.contains(*p)).unwrap_or(adding.search.screen);
-                actions.push(Action::Change(self.add(scene, registry, level, adding, new, pointer, frame)));
+                actions.push(Action::Change(self.add(scene, registry, level, adding, new, pointer)));
             }
             Answer::Closed { click } => (self.adding, self.ignore) = (None, click),
         }
@@ -1859,7 +1863,7 @@ impl Graph {
         };
         let place = at.unwrap_or(self.rect.center());
         let adding = Adding { search: Search::new(place), at: self.to_graph(place), wire: None };
-        let change = self.add(scene, registry, level, adding, new, place, frame)?;
+        let change = self.add(scene, registry, level, adding, new, place)?;
         // It is where it belongs already. One that was dropped on a wire still
         // goes into that, as at the end of any other move.
         match &mut self.mode {
@@ -1878,7 +1882,7 @@ impl Graph {
     }
 
     #[expect(clippy::too_many_arguments)]
-    fn add(&mut self, scene: &Scene, registry: &Registry, level: &Level, adding: Adding, new: New, pointer: Pos2, frame: i32) -> Result<Transaction, String> {
+    fn add(&mut self, scene: &Scene, registry: &Registry, level: &Level, adding: Adding, new: New, pointer: Pos2) -> Result<Transaction, String> {
         // Without a wire, it is at the pointer and moves with it.
         let at = match &adding.wire {
             Some((_, back, _)) => on_top(adding.at, vec2(if *back { -WIDTH } else { 0.0 }, -HEADER * 1.5)),
@@ -1891,11 +1895,6 @@ impl Graph {
                 _ => PICTURE,
             };
             let ends = adding.wire.as_ref().map(|w| end(w.1, w.2.kind));
-            // A layer stands for what was made on it.
-            let on_layer = |(t, id): (Transaction, Id)| {
-                let first = s.with(&t).placed_on(&id).first().map(|p| (*p).clone());
-                (t, first.unwrap_or(id))
-            };
             let placed = |(t, id): (Transaction, Id)| Ok::<_, cmd::Refused>((t.then(s, |s| cmd::set_positions(s, &[(id.clone(), at)], None))?, id));
             let kind = |node: &Node| registry.get(&node.kind, node.kind_version);
             let drawn = |node: &Node| kind(node).is_some_and(|t| t.in_drawing());
@@ -1904,29 +1903,22 @@ impl Graph {
                 New::Node(node) if !level.has_rows && drawn(node) => {
                     placed(cmd::add_part(s, level.group, node.clone())?)?
                 }
-                // What can have drawings gets a layer. At the end of a wire, it follows
+                // What can have drawings gets its own. At the end of a wire, it follows
                 // what is there instead.
                 New::Node(node) if level.has_rows && kind(node).is_some_and(stands_alone) && (adding.wire.is_none() || times_others(registry, node)) => {
-                    let (t, [_, id]) = cmd::add_drawn_node(s, level.group, &layer_name(s), frame, node.clone())?;
-                    placed((t, id))?
-                }
-                // In a drawing, there is only one thing that it can be for.
-                New::Node(node) if times(registry, node) && adding.wire.is_none() && !level.has_rows && s.drawing_of(level.group).is_some() => {
-                    placed(cmd::add_timing(s, level.group, node.clone())?)?
+                    cmd::add_free_drawing(s, level.group, node.clone(), at)?
                 }
                 New::Node(node) => {
                     // The others draw on the frames of the Brush they are connected to.
                     let own = drawn(node).then(|| Id::new("a").to_string());
-                    let (t, id) = cmd::add_graph_node(s, level.group, Node { own, ..node.clone() }, at)?;
-                    // Something that needs no input shows right away.
-                    let makes = registry.get(&node.kind, node.kind_version).is_some_and(|t| t.role() == Role::Source);
-                    let shows = makes && level.has_rows && adding.wire.is_none();
-                    (if shows { t.then(s, |s| cmd::show(s, &id))? } else { t }, id)
+                    cmd::add_graph_node(s, level.group, Node { own, ..node.clone() }, at)?
                 }
-                New::Drawing if !level.has_rows => placed(cmd::add_preset(s, level.group, &Preset::drawing_id(), "drawing", frame)?)?,
-                New::Drawing => placed(on_layer(cmd::add_drawing_layer(s, level.group, &layer_name(s), frame)?))?,
-                New::Preset(preset) => placed(on_layer(cmd::add_preset(s, level.group, preset, &preset_name(s, preset), frame)?))?,
+                // Nothing gets a place on the timeline here. "Place node" does that.
+                New::Drawing => placed(cmd::add_free_preset(s, level.group, &Preset::drawing_id(), &group_name(s, "drawing"), Some(at))?)?,
+                New::Preset(preset) => placed(cmd::add_free_preset(s, level.group, preset, &preset_name(s, preset), Some(at))?)?,
             };
+            // Nothing is connected until someone does so.
+            let t = t.then(s, |s| Ok(cmd::disconnect_all(s, &id)))?;
             let t = match (&adding.wire, ends) {
                 (Some((other, true, end)), Some(own)) => t.then(s, |s| connect(s, &id, other, (own, *end)))?,
                 (Some((other, false, end)), Some(own)) => t.then(s, |s| connect(s, other, &id, (*end, own)))?,
@@ -1962,7 +1954,7 @@ pub struct Look<'a> {
 
 /// Something to add.
 enum New {
-    /// A layer with a drawing, made from the usual preset.
+    /// A drawing, made from the usual preset.
     Drawing,
     Preset(Id),
     Node(Node),
@@ -1989,13 +1981,14 @@ pub fn stands_alone(kind: &dyn NodeType) -> bool {
 
 /// A name for what is made from a preset.
 pub fn preset_name(scene: &Scene, preset: &Id) -> String {
-    match scene.presets.get(preset) {
-        Some(p) if !p.is_drawing() => {
-            let used = |name: &String| scene.groups.values().any(|g| g.name == *name);
-            std::iter::once(p.name.clone()).chain((2..).map(|n| format!("{} {n}", p.name))).find(|n| !used(n)).unwrap_or_default()
-        }
-        _ => layer_name(scene),
-    }
+    let builtin = || Preset::builtin(preset).map(|p| p.name);
+    group_name(scene, &scene.presets.get(preset).map(|p| p.name.clone()).or_else(builtin).unwrap_or("group".into()))
+}
+
+/// A name for a group that no other one has.
+fn group_name(scene: &Scene, base: &str) -> String {
+    let used = |name: &String| scene.groups.values().any(|g| g.name == *name);
+    std::iter::once(base.to_string()).chain((2..).map(|n| format!("{base} {n}"))).find(|n| !used(n)).unwrap_or_default()
 }
 
 /// The input or output of a node type that fits a wire of some type.
@@ -2012,7 +2005,8 @@ fn matching(kind: &dyn NodeType, input: bool, wire: ValueType) -> Option<End> {
     let end = |name, kind| End { name: Some(name), kind };
     if input {
         let settings = kind.settings().iter().filter_map(|s| Some(end(s.name, s.input.kind()?)));
-        kind.inputs().iter().map(|s| end(s.name, s.kind)).chain(settings).find(|e| e.kind.accepts(wire))
+        let fits = || kind.inputs().iter().map(|s| end(s.name, s.kind)).chain(settings.clone()).filter(|e| e.kind.accepts(wire));
+        fits().find(|e| wire == ValueType::Image && e.kind == ValueType::Peg).or_else(|| fits().next())
     } else {
         kind.outputs().iter().map(|s| end(s.name, s.kind)).find(|e| wire.accepts(e.kind))
     }
@@ -2069,13 +2063,15 @@ fn find_ends(level: &Level, from: usize, to: usize, back: bool, end: End, hit: O
     let ends = if back {
         let any = || if end.kind == ValueType::Image && a.makes_image { Some(PICTURE) } else { a.outputs.iter().find(|p| end.kind.accepts(p.kind)).map(End::of) };
         exact.or_else(any).map(|out| (out, end))
-    } else if end == PICTURE && exact.is_none_or(|e| e == PICTURE) {
+    } else if end == PICTURE && exact.is_none_or(|e| e == PICTURE) && (b.takes_input || !b.inputs.iter().any(|p| p.kind.accepts(end.kind))) {
         check(level, from, to)?;
         Some((end, PICTURE))
     } else {
         // An input without a wire comes first.
         let fits = || b.inputs.iter().filter(|p| p.kind.accepts(end.kind));
-        let any = || fits().find(|p| !taken(p)).or_else(|| fits().next()).map(End::of);
+        // From a picture without a place for it, the pegs are wanted.
+        let peg = || fits().find(|p| end == PICTURE && p.kind == ValueType::Peg && !taken(p));
+        let any = || peg().or_else(|| fits().find(|p| !taken(p))).or_else(|| fits().next()).map(End::of);
         exact.or_else(any).map(|input| (end, input))
     };
     let Some((out, input)) = ends else {
@@ -2146,6 +2142,17 @@ mod tests {
         node: Option<Id>,
         at_frame: i32,
         time: f64,
+        /// Where each text was painted last.
+        texts: Vec<(String, Pos2)>,
+    }
+
+    /// The texts among some shapes, with the middle of each.
+    fn texts(shape: &Shape, out: &mut Vec<(String, Pos2)>) {
+        match shape {
+            Shape::Vec(all) => all.iter().for_each(|s| texts(s, out)),
+            Shape::Text(t) => out.push((t.galley.text().into(), t.visual_bounding_rect().center())),
+            _ => {}
+        }
     }
 
     impl Test {
@@ -2168,6 +2175,7 @@ mod tests {
                 node: None,
                 at_frame: 0,
                 time: 0.0,
+                texts: vec![],
             };
             test.frame(vec![Event::PointerMoved(pos2(5.0, 595.0))], Modifiers::NONE);
             test.frame(vec![], Modifiers::NONE);
@@ -2194,6 +2202,8 @@ mod tests {
                 });
             });
             output.textures_delta.clear();
+            self.texts.clear();
+            output.shapes.iter().for_each(|s| texts(&s.shape, &mut self.texts));
             for action in actions {
                 match action {
                     Action::Change(Ok(t)) => {
@@ -2450,6 +2460,7 @@ mod tests {
         t.drag(from, to, LEFT, NONE);
         assert!(t.wires().contains("Opacity=b") && !t.wires().contains("blur=b"), "{}", t.wires());
         // Selecting one selects its layer, and tells which node it is.
+        t.key(NONE, Key::Home);
         let at = t.at("Opacity", 't');
         t.click(at, NONE);
         let opacity = t.editor.scene().placed_on(&fx)[1].clone();
@@ -2554,6 +2565,7 @@ mod tests {
         t.drag(from, to, LEFT, NONE);
         assert_eq!((t.wires(), rows(&t)), ("Output=c+b+a".into(), "cba".into()));
         t.add(pos2(120.0, 540.0), "clouds");
+        t.key(NONE, Key::F);
         assert_eq!(t.wires(), "Output=c+b+a+Clouds");
         t.key(NONE, Key::Home);
         let (from, to) = (row(&mut t, 3, 0.4), row(&mut t, 1, 0.4) + vec2(0.0, 8.0));
@@ -2584,17 +2596,17 @@ mod tests {
         assert_eq!(*t.editor.scene(), before);
         t.frame(vec![], NONE);
         drop(&mut t, Item::Preset(Preset::drawing_id()), pos2(120.0, 500.0));
-        assert_eq!(t.wires(), "Output=layer 1+a+b+c");
+        assert_eq!(t.wires(), "Output=a+b+c", "nothing is connected at first");
         // Without a place, it goes where there is room.
         t.graph.want(Item::Kind("core.clouds".into()));
         t.frame(vec![], NONE);
         t.frame(vec![], NONE);
-        assert_eq!(t.wires(), "Output=layer 1+a+b+c+Clouds");
+        assert_eq!(t.wires(), "Output=a+b+c");
         t.graph.want(Item::Kind("core.fill".into()));
         t.frame(vec![], NONE);
         t.frame(vec![], NONE);
         // A Fill is a node like any other.
-        assert_eq!((t.wires(), t.said.take()), ("Output=Fill+layer 1+a+b+c+Clouds".into(), None));
+        assert_eq!((t.wires(), t.said.take()), ("Output=a+b+c".into(), None));
         assert_eq!(t.editor.scene().nodes[t.node.as_ref().unwrap()].kind, "core.fill");
     }
 
@@ -2615,21 +2627,24 @@ mod tests {
     #[test]
     fn brushes_and_the_like_go_anywhere_as_often_as_wanted() {
         let mut t = Test::new();
-        // A Brush gets a layer, but no group around it.
+        // A Brush has a drawing of its own, but no place on the timeline.
         t.add(pos2(120.0, 520.0), "brush");
+        assert_eq!(t.wires(), "Output=a+b+c");
+        // F connects it, in front of the rest.
+        t.key(NONE, Key::F);
         assert_eq!(t.wires(), "Output=Brush+a+b+c");
         let brush = t.node.clone().unwrap();
-        assert!(t.editor.scene().layer_of(&brush).is_some() && t.editor.scene().nodes[&brush].drawing.is_some());
+        let rows = |t: &Test| t.editor.scene().groups[&Id::root()].rows.len();
+        assert!(rows(&t) == 3 && cmd::is_free(t.editor.scene(), &brush) && t.editor.scene().free_cel(&brush, 9).is_some());
         // So does a Fill, which can have drawings of its own. It shows those of a Brush
-        // once it is connected to one, and then it needs no layer.
+        // once it is connected to one.
         t.add(pos2(120.0, 540.0), "fill");
         let fill = t.node.clone().unwrap();
-        assert!(t.editor.scene().layer_of(&fill).is_some() && t.editor.scene().follows(&fill, 0).is_none());
+        assert_ne!(t.editor.scene().free_cel(&fill, 0), t.editor.scene().free_cel(&brush, 0));
         t.editor.apply(cmd::connect_value(t.editor.scene(), &brush, studio_model::TIMING, &fill, studio_model::TIMING).unwrap()).unwrap();
-        assert_eq!(t.editor.scene().follows(&fill, 0).map(|f| f.0), t.editor.scene().layer_of(&brush));
-        assert_eq!(t.editor.scene().layer_of(&fill), None);
+        assert_eq!((t.editor.scene().free_cel(&fill, 0), rows(&t)), (t.editor.scene().free_cel(&brush, 0), 3));
         t.frame(vec![], NONE);
-        assert_eq!(t.wires(), "Output=Brush+a+b+c+Fill");
+        assert_eq!(t.wires(), "Output=Brush+a+b+c");
         // Inside a drawing, there can be more of each, with strokes of their own.
         let inside = t.at("a", 't');
         t.click(inside, NONE);
@@ -2679,6 +2694,33 @@ mod tests {
     }
 
     #[test]
+    fn nodes_inside_a_drawing_can_be_renamed_from_the_menu() {
+        let mut t = Test::new();
+        let inside = t.at("a", 't');
+        t.click(inside, NONE);
+        t.key(NONE, Key::Tab);
+        t.key(NONE, Key::Home);
+        for (title, name) in [("Brush", "Lines"), ("Fill", "Colors"), ("Composite", "Everything")] {
+            let press = |t: &mut Test, pos: Pos2, button: PointerButton| {
+                for pressed in [true, false] {
+                    t.frame(vec![Event::PointerMoved(pos), Event::PointerButton { pos, button, pressed, modifiers: NONE }], NONE);
+                }
+                t.frame(vec![], NONE);
+                t.frame(vec![], NONE);
+            };
+            let at = t.at(title, 't');
+            press(&mut t, at, PointerButton::Secondary);
+            let button = t.texts.iter().find(|x| x.0 == "Rename").unwrap().1;
+            press(&mut t, button, LEFT);
+            t.frame(vec![Event::Text(name.into())], NONE);
+            t.key(NONE, Key::Enter);
+            t.look(|_, level| assert!(level.items.iter().any(|i| i.title == name), "{name}"));
+            t.time += 1.0;
+        }
+        assert!(t.editor.problems().is_empty());
+    }
+
+    #[test]
     fn a_drawing_gives_its_pegs_to_other_nodes() {
         let mut t = Test::new();
         let layer = t.editor.scene().groups[&Id::root()].rows[0].clone();
@@ -2687,17 +2729,28 @@ mod tests {
         t.editor.apply(cmd::edit_art(t.editor.scene(), &cel, "", |a| a.pegs = pegs).unwrap()).unwrap();
         t.add(pos2(120.0, 520.0), "get peg");
         t.key(NONE, Key::Home);
-        let port = |t: &mut Test, title: &str, name: &str| {
-            t.look(|graph, level| {
-                let i = level.items.iter().position(|i| i.layer.unwrap_or(&i.title) == title).unwrap();
-                let item = &level.items[i];
-                let out = item.outputs.iter().find(|p| p.name == name && title == "a");
-                let port = out.or(item.inputs.iter().find(|p| p.name == name)).unwrap();
-                graph.to_screen(level.port(i, port, out.is_some()))
-            })
-        };
-        let (from, to) = (port(&mut t, "a", cmd::PEGS), port(&mut t, "Get Peg", "peg"));
-        t.drag(from, to, LEFT, NONE);
+        // They come with the picture, so there is no other output for them.
+        t.look(|_, level| assert!(level.items.iter().all(|i| i.outputs.iter().all(|p| p.name != cmd::PEGS))));
+        let get = t.editor.scene().nodes.iter().find(|(_, n)| n.kind == "core.getPeg").unwrap().0.clone();
+        let kinds = |t: &Test| t.editor.scene().wires.values().filter(|w| w.to == get).map(|w| format!("{} {}", w.output, w.socket)).collect::<Vec<_>>();
+        // On its socket, or anywhere on the node.
+        for part in ["peg", "body"] {
+            let (from, to) = (t.at("a", 'o'), t.at("Get Peg", 't'));
+            let to = t.look(|graph, level| {
+                let i = level.find(&get).unwrap();
+                if part == "peg" { graph.to_screen(level.port(i, level.items[i].inputs.iter().find(|p| p.name == "peg").unwrap(), false)) } else { to }
+            });
+            t.drag(from, to, LEFT, NONE);
+            assert_eq!((kinds(&t), t.said.take()), (vec!["image peg".to_string()], None), "{part}");
+            // The list of pegs is still there, to choose another one.
+            t.frame(vec![], NONE);
+            assert!(t.texts.iter().any(|x| x.0.ends_with("/ elbow")), "{:?}", t.texts);
+            let wire = t.editor.scene().wires.iter().find(|(_, w)| w.to == get).unwrap().0.clone();
+            t.editor.apply(cmd::disconnect(t.editor.scene(), &wire).unwrap()).unwrap();
+            assert_eq!(kinds(&t), Vec::<String>::new());
+        }
+        // Choosing one without a picture uses the place in the finished picture.
+        t.editor.apply(cmd::set_param(t.editor.scene(), &get, "peg", cmd::peg_reference(&layer, "elbow")).unwrap()).unwrap();
         let uses = |t: &Test| {
             let node = t.editor.scene().nodes.values().find(|n| n.kind == "core.getPeg").unwrap().clone();
             node.params.iter().find_map(|(_, v)| cmd::read_peg_reference(v))
@@ -2706,6 +2759,8 @@ mod tests {
         t.look(|_, level| {
             let link = level.links.iter().find(|l| l.value.is_some()).unwrap();
             assert!(!link.crossing && level.carries(link) == ValueType::Pegs);
+            let i = level.links.iter().position(|l| l == link).unwrap();
+            assert_eq!(level.ends(i).0, level.start(link.from));
         });
         // Inside, they go to the composite, which has them for what is outside.
         let inside = t.at("a", 't');
@@ -2746,6 +2801,8 @@ mod tests {
     fn something_that_needs_no_input_shows_behind_the_rest() {
         let mut t = Test::new();
         t.add(pos2(120.0, 520.0), "clouds");
+        assert_eq!(t.wires(), "Output=a+b+c");
+        t.key(NONE, Key::F);
         assert_eq!(t.wires(), "Output=a+b+c+Clouds");
         // Pulled out of an input, it only goes there.
         t.key(NONE, Key::Home);

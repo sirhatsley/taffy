@@ -123,8 +123,23 @@ pub(crate) fn validate(s: &Scene) -> BTreeSet<Problem> {
                 bad(row, "this row is in more than one place".into());
             }
         }
-        for node in group.nodes.iter().filter(|n| !s.nodes.contains_key(n)) {
-            bad(id, format!("node {node} does not exist"));
+        for node in &group.nodes {
+            if s.groups.contains_key(node) && *node != Id::root() {
+                if parents.insert(node, id).is_some() {
+                    bad(node, "this group is in more than one place".into());
+                }
+            } else if !s.nodes.contains_key(node) {
+                bad(id, format!("node {node} does not exist"));
+            }
+        }
+    }
+    for (id, layer) in s.layers.iter() {
+        for b in layer.blocks.iter().filter_map(|b| s.blocks.get(b)) {
+            if let Some((places, _)) = s.groups.get_key_value(&b.places)
+                && parents.insert(places, id).is_some_and(|other| other != id)
+            {
+                bad(places, "this group is in more than one place".into());
+            }
         }
     }
     for id in parents.keys() {

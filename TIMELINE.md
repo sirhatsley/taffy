@@ -21,7 +21,7 @@ The graph shows **nodes** and how they are connected. The timeline shows **layer
 
 Everything that a layer's blocks place is in the graph all the time, under its own name: a drawing such as `legs-1`, or an effect such as Transform. Below that is the name of its layer. What isn't active on the current frame is fainter.
 
-**Each node has its own wires**, whatever layer it is on. Two effects on one layer can change different things. A layer only decides which of its nodes is active, never how they are connected.
+**Each node has its own wires**, whatever layer it is on. Two effects on one layer can change different things. A layer only decides which of its nodes is active, never how they are connected. The one exception is two effects with the same wires that are active together, because one is always active: they follow each other, and the one with a block there comes last.
 
 - A new node on a layer starts with the same wires as the one before it, or else the one after it. If `legs` gains a second drawing, `legs-2`, it is connected to the same deformer.
 - An input takes several wires if they come from nodes on one layer, since only one of those shows at a time.
@@ -29,6 +29,7 @@ Everything that a layer's blocks place is in the graph all the time, under its o
 - Moving a block to another layer takes the node's wires along.
 - An empty layer has nothing in the graph.
 - Blocks on the same layer cannot overlap.
+- A drawing, or any other group on a layer, can have layers of its own. They belong to that group alone, not to the others beside it. Opening its layer on the timeline shows them while the playhead is in the group's block.
 - Opening a drawing in the graph shows the nodes inside it. While the playhead moves, the graph follows the selected layer from one drawing to the next.
 - Grouping nodes in the graph groups their rows on the timeline, and the other way round. A layer is grouped as a whole.
 - Deleting the last node on a layer deletes the layer, unless it has sounds.
@@ -38,8 +39,10 @@ Everything that a layer's blocks place is in the graph all the time, under its o
 | Node | Active |
 |---|---|
 | Block on a layer | Only on the frames it covers |
-| Effect set to "always active" | On every frame. Between its blocks it goes on from the one before. Default for effects made in the graph |
+| Effect set to "always active" | On every frame, also where its layer shows something else. Between its blocks it goes on from the one before. Default for effects made in the graph |
 | Node that is only in the graph, such as a composite | On every frame, unless "always active" is turned off |
+| Drawing that is only in the graph | On every frame, with its first cel |
+| Node inside a drawing or another group | With the group. So a node goes by its own block, or else by that of the group it is in, or else by the whole scene |
 
 On frames where nothing is active:
 
@@ -91,7 +94,7 @@ A copied block refers to the **same nodes and cels** as the original, but its pl
 
 A node can also choose the drawings of a block, as Lip-Sync does from a sound. It goes by the frames of the scene, so moving the block doesn't move the mouths away from the voice.
 
-Keyframes and cel lists are measured from the start of the block, so copies of a node play from their own start. Moving a block moves its animation with it. Keyframes on always-active nodes are relative to the group that contains them. Moving a group moves everything inside it.
+Keyframes, cel lists, and the layers in a group are measured from the start of the block, so copies of a node play from their own start. Moving a block moves its animation with it. Keyframes on always-active nodes are relative to the group that contains them. Moving a group moves everything inside it.
 
 ### Animating on twos
 
@@ -102,7 +105,11 @@ A scene can change its rate at any frame. "On twos" from frame 9 means that fram
 An animator should see their drawing without opening the graph.
 
 - Every group has a pass-through composite node, and shows its result.
-- The first node on a layer is wired to its group's composite automatically, even if there are effects between the composite and the output.
+- The first drawing on a layer is wired to its group's composite automatically, even if there are effects between the composite and the output.
+- An effect that is added on the timeline goes between the composite and the output of its group, so at first it changes everything in the group. A second one comes after the first.
+- "Connect to..." moves an effect to where it changes only what was connected: right after that, and before what came next. If a drawing went to the composite, the effect is now between the two. What was on either side of the effect before is connected.
+- Deleting an effect after the composite never takes the rest of the group with it.
+- What is added in the graph isn't connected to anything at first.
 - An automatic wire is removed when the node's output is wired somewhere else. Otherwise the torso would be drawn twice: once deformed and once not.
 - Automatic wires are darker than manual ones in the graph. A manual wire is never removed automatically.
 
@@ -157,8 +164,8 @@ Character composite
 | 3 | `legs-1` is wired to the character composite, and one frame long |
 | 4-5 | `legs-1` grows to 8 frames and gains cels; fills use the same cel names |
 | 6-7 | The torso, arms and legs all show without opening the graph |
-| 8 | The deformers exist but have no input, so they output nothing |
-| 9 | Each new wire replaces an automatic one. Arms bend with their own deformer, then follow the torso's |
+| 8 | Each deformer comes after its group's composite, so for now it bends the whole group |
+| 9 | Connecting something to a deformer moves it there. Arms bend with their own deformer, then follow the torso's |
 
 ## 12. Effect on the compiler
 

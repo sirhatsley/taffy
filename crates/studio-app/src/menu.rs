@@ -187,7 +187,7 @@ impl Menu {
             egui::Frame::menu(ui.style()).show(ui, |ui| {
                 ui.set_width(190.0);
                 ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                    if let Some(command) = self.commands(ui, scene, registry, selected, can_paste, draws, selects) {
+                    if let Some(command) = self.commands(ui, scene, registry, selected, frame, can_paste, draws, selects) {
                         answer = Answer::Do(command);
                     }
                 });
@@ -202,7 +202,7 @@ impl Menu {
     }
 
     #[expect(clippy::too_many_arguments)]
-    fn commands(&mut self, ui: &mut Ui, scene: &Scene, registry: &Registry, selected: Selected, can_paste: bool, draws: bool, selects: bool) -> Option<Command> {
+    fn commands(&mut self, ui: &mut Ui, scene: &Scene, registry: &Registry, selected: Selected, frame: i32, can_paste: bool, draws: bool, selects: bool) -> Option<Command> {
         let button = |ui: &mut Ui, enabled: bool, name: &str, keys: &str| ui.add_enabled(enabled, egui::Button::new(name).shortcut_text(keys)).clicked();
         if let Some((which, chosen)) = &mut self.pegs {
             let (kind, name, settings) = FOLLOW[*which];
@@ -274,9 +274,9 @@ impl Menu {
         if selects && button(ui, true, "New drawing from selection", "") {
             out = Some(Command::Split);
         }
-        for part in selected.row.into_iter().flat_map(|row| crate::timeline::parts(registry, scene, row)).filter(|p| !p.on) {
-            let hint = format!("Adds a {} node to every drawing on this layer", part.name);
-            if ui.button(format!("Add {} to this layer", part.name)).on_hover_text(hint).clicked() {
+        for part in selected.row.into_iter().flat_map(|row| crate::timeline::parts(registry, scene, row, frame)).filter(|p| p.node.is_none()) {
+            let hint = format!("Adds a {} node to the drawing on this frame", part.name);
+            if ui.button(format!("Add {} to this drawing", part.name)).on_hover_text(hint).clicked() {
                 out = Some(Command::AddPart(part.part));
             }
         }

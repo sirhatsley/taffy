@@ -144,6 +144,10 @@ impl Search {
     pub fn existing(screen: Pos2) -> Search {
         Search { hint: "Place...", ..Search::new(screen) }
     }
+    /// For what something can be connected to.
+    pub fn connecting(screen: Pos2) -> Search {
+        Search { hint: "Connect to...", ..Search::new(screen) }
+    }
     /// For beside the menu of the right mouse button.
     pub fn beside_menu(screen: Pos2) -> Search {
         Search { left: true, ..Search::new(screen) }

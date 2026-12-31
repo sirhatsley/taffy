@@ -215,7 +215,7 @@ impl<'a> Level<'a> {
             // Whatever is on a layer has a node of its own here.
             let on = scene.layer_of(id);
             let layer = on.map(|l| &*scene.layers[l].name);
-            let active = on.is_none_or(|l| scene.active_block(l, frame).is_some_and(|a| a.block.places == *id));
+            let active = on.is_none_or(|_| scene.active_place(id, frame).is_some());
             let item = if let Some(group) = scene.groups.get(id).filter(|_| on.is_some()) {
                 let empty = active && on.is_some_and(|l| scene.cel_at(l, frame).is_none());
                 Item { note: if empty { "No drawing on this frame" } else { "Drawing" }.into(), inside: Some(id), ..blank(id, Kind::Source, &group.name) }

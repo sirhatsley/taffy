@@ -91,7 +91,8 @@ impl<'a> Place<'a> {
     }
     /// Where an effect is on its frame.
     pub fn of(scene: &'a Scene, effect: &Effect<'a>) -> Place<'a> {
-        let block = effect.layer.and_then(|l| scene.active_block(l, effect.now)).map(|a| a.block);
+        let own = || scene.active_place(effect.id, effect.now);
+        let block = effect.layer.and_then(|l| own().or_else(|| scene.active_block(l, effect.now))).map(|a| a.block);
         Place { block, layer: effect.layer, local: effect.frame, frame: effect.now }
     }
 }
@@ -305,7 +306,18 @@ impl<'a> Walker<'a> {
             let mut items = if let Some(place) = place.filter(|_| scene.groups.contains_key(id)) {
                 if bypassed { vec![] } else { self.group(id, place, frame, depth) }
             } else {
-                let input = self.wired(id, frame, depth, None);
+                // Effects on one layer that are active together follow each other.
+                let chain = self.chain(id, frame);
+                let before = chain.iter().position(|c| *c == id).and_then(|i| chain[..i].last().copied());
+                let input = match before {
+                    Some(before) => {
+                        let z = scene.layers[layer].z;
+                        let input = self.output(before, frame, depth + 1, None);
+                        // The depth of the layer only counts once.
+                        input.into_iter().map(|i| Item { z: i.z.saturating_sub(z), ..i }).collect()
+                    }
+                    None => self.wired(id, frame, depth, None),
+                };
                 match place {
                     Some(place) if !bypassed => self.node(id, place, input, depth),
                     // An effect that isn't active, or is bypassed, has no effect.
@@ -334,7 +346,7 @@ impl<'a> Walker<'a> {
     /// Where something with a block is on a frame, if it is active there.
     fn placed(&self, id: &Id, frame: i32) -> Option<Place<'a>> {
         let (_, layer) = self.layers.get_key_value(id)?;
-        let active = self.scene.active_block(layer, frame).filter(|a| a.block.places == *id)?;
+        let active = self.scene.active_place(id, frame)?;
         Some(Place { block: Some(active.block), layer: Some(layer), local: active.local, frame })
     }
 
@@ -355,6 +367,24 @@ impl<'a> Walker<'a> {
         idle || self.bypassed.contains(id) || layer.is_some_and(|l| self.bypassed.contains(*l))
     }
 
+    /// The effects on a layer that do the same job as this one and are active on the
+    /// same frame, in order. The ones that are always active come before the one
+    /// that has its block there.
+    fn chain(&self, id: &'a Id, frame: i32) -> Vec<&'a Id> {
+        let scene = self.scene;
+        let effect = |id: &Id| scene.nodes.get(id).is_some_and(|n| !n.draws()) && self.inputs.contains_key(id);
+        let Some(layer) = self.layers.get(id).copied().filter(|_| effect(id)) else { return vec![id] };
+        let placed = scene.placed_on(layer);
+        if placed.len() < 2 || self.passes(id, frame) {
+            return vec![id];
+        }
+        let beside = |o: &Id| self.inputs.get(o) == self.inputs.get(id) && self.inputs.values().all(|from| from.contains(&o) == from.contains(&id));
+        let mut all: Vec<&Id> = placed.into_iter().filter(|o| *o == id || effect(o) && !self.passes(o, frame) && beside(o)).collect();
+        let shown = scene.active_block(layer, frame).map(|a| &a.block.places);
+        all.sort_by_key(|o| Some(*o) == shown);
+        all
+    }
+
     fn wired(&mut self, id: &Id, frame: i32, depth: u32, inside: Option<(&'a Id, Place<'a>)>) -> Vec<Item> {
         let from = self.inputs.get(id).cloned().unwrap_or_default();
         self.gather(from, frame, depth, inside)
@@ -368,6 +398,13 @@ impl<'a> Walker<'a> {
             self.problems.insert(Problem::new(&self.scene.info.id, "the graph is too large or contains a loop"));
             return vec![];
         }
+        // Only the last of several effects that follow each other is asked.
+        let last = |id: &&'a Id| {
+            let chain = self.chain(id, frame);
+            let after = chain.iter().position(|c| c == id).map_or(0, |i| i + 1);
+            !chain[after..].iter().any(|c| from.contains(c))
+        };
+        let from: Vec<&Id> = if from.len() > 1 { from.iter().copied().filter(last).collect() } else { from };
         let passing: Vec<bool> = from.iter().map(|id| from.len() > 1 && self.passes(id, frame)).collect();
         let mut here: BTreeSet<&Id> = BTreeSet::new();
         for (id, _) in from.iter().zip(&passing).filter(|(_, p)| !**p) {
@@ -592,7 +629,7 @@ impl<'a> Walker<'a> {
         let kind = self.registry.get(&node.kind, node.kind_version)?;
         let place = match place.layer {
             None => Place::plain(frame),
-            Some(layer) => match scene.active_block(layer, frame) {
+            Some(layer) => match if self.layers.contains_key(id) { scene.active_place(id, frame) } else { scene.active_block(layer, frame) } {
                 Some(active) => Place { block: Some(active.block), layer: Some(layer), local: active.local, frame },
                 // What happened before the node's own block still counts for these.
                 None if matches!(self.registry.input_type(node, name), Some(ValueType::Marks | ValueType::Transformation)) => Place::plain(frame),
@@ -809,7 +846,7 @@ impl<'a> Walker<'a> {
             }
             let before = steps.len();
             let mut next = (to, inside);
-            let mut node = None;
+            let mut nodes = vec![];
             if inside.is_some_and(|i| i.group == to) {
                 next = (to, None);
             } else if self.layers.contains_key(to) {
@@ -819,15 +856,17 @@ impl<'a> Walker<'a> {
                 }
                 next = (to, None);
                 if !self.passes(to, frame) {
-                    node = self.placed(to, frame).map(|place| (to, place));
+                    let chain = if through { self.chain(to, frame) } else { vec![to] };
+                    next = (chain.last().copied().unwrap_or(to), None);
+                    nodes = chain.into_iter().filter_map(|id| Some((id, self.placed(id, frame)?))).collect();
                 }
             } else if scene.nodes.contains_key(to) {
-                node = Some((to, inside.map_or(Place::plain(frame), |i| i.place)));
+                nodes.push((to, inside.map_or(Place::plain(frame), |i| i.place)));
             }
-            if let Some((node, place)) = node.filter(|_| through)
-                && let Some((kind, values, _)) = self.evaluate(node, place)
-            {
-                steps.push(Step { kind, values });
+            for (node, place) in nodes.into_iter().filter(|_| through) {
+                if let Some((kind, values, _)) = self.evaluate(node, place) {
+                    steps.push(Step { kind, values });
+                }
             }
             match self.climb(next.0, next.1, frame, depth + 1, stop, steps) {
                 Ok(()) => return Ok(()),

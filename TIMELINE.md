@@ -40,6 +40,8 @@ Everything that a layer's blocks place is in the graph all the time, under its o
 | Block on a layer | Only on the frames it covers |
 | Effect set to "always active" | On every frame, also where its layer shows something else. Between its blocks it goes on from the one before. Default for effects made in the graph |
 | Node that is only in the graph, such as a composite | On every frame, unless "always active" is turned off |
+| Drawing that is only in the graph | On every frame, with its first cel |
+| Node inside a drawing or another group | With the group. So a node goes by its own block, or else by that of the group it is in, or else by the whole scene |
 
 On frames where nothing is active:
 

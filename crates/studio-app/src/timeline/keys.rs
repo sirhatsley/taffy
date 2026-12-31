@@ -90,6 +90,9 @@ fn in_graph<'a>(scene: &'a Scene, group: &Id, open: bool, keys: bool, left: usiz
     let Some(record) = scene.groups.get(group).filter(|_| left > 0) else { return vec![] };
     let shows = |n: &Node| n.tag.is_some() || open && keys && !n.keys.is_empty();
     let mut out: Vec<&Id> = record.nodes.iter().filter(|id| scene.nodes.get(*id).is_some_and(|n| shows(n))).collect();
+    // A group that is only in the graph has no row, but its keyframes do.
+    let free = record.nodes.iter().filter(|id| open && keys && scene.groups.contains_key(id));
+    out.extend(free.flat_map(|id| scene.nodes_in(id)).filter(|id| scene.nodes.get(*id).is_some_and(|n| !n.keys.is_empty())));
     if !open {
         out.extend(record.rows.iter().filter(|r| !scene.is_tagged(r)).flat_map(|r| in_graph(scene, r, false, keys, left - 1)));
     }

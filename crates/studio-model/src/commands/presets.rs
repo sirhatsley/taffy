@@ -29,7 +29,7 @@ pub fn drawing_preset(scene: &Scene, id: Option<&Id>) -> Arc<Preset> {
 
 /// Adds what a preset holds: a layer with a drawing, or a group. Returns the row.
 pub fn add_preset(scene: &Scene, parent: &Id, id: &Id, name: &str, frame: i32) -> Result<(Transaction, Id)> {
-    let preset = scene.presets.get(id).cloned().or_else(|| Preset::builtin(id).map(Arc::new)).ok_or_else(|| Refused::NotFound(id.clone()))?;
+    let preset = find_preset(scene, id)?;
     if !super::holds_rows(scene, parent) {
         return add_preset_inside(scene, parent, &preset, name);
     }
@@ -43,13 +43,33 @@ pub fn add_preset(scene: &Scene, parent: &Id, id: &Id, name: &str, frame: i32) -
     Ok((b.done("Add preset"), group))
 }
 
+/// Adds what a preset holds to the graph, without a place on the timeline. One with
+/// layers needs a row, and gets it. Returns the group.
+pub fn add_free_preset(scene: &Scene, parent: &Id, id: &Id, name: &str, position: Option<[f32; 2]>) -> Result<(Transaction, Id)> {
+    let preset = find_preset(scene, id)?;
+    if !super::holds_rows(scene, parent) || !preset.layers.is_empty() {
+        return add_preset(scene, parent, id, name, 0);
+    }
+    let mut b = Builder::new(scene);
+    let group = b.use_preset(&preset, name, 0)?;
+    b.edit_group(&group, |g| g.position = position)?;
+    b.edit_group(parent, |g| g.nodes.insert(0, group.clone()))?;
+    b.start_free(&group, name)?;
+    b.restore_automatic(&group);
+    Ok((b.done("Add preset"), group))
+}
+
+fn find_preset(scene: &Scene, id: &Id) -> Result<Arc<Preset>> {
+    scene.presets.get(id).cloned().or_else(|| Preset::builtin(id).map(Arc::new)).ok_or_else(|| Refused::NotFound(id.clone()))
+}
+
 /// Adds a preset to a drawing, or to a group in one, as a group. What it draws with
 /// uses the cels of that drawing, with art of its own.
 fn add_preset_inside(scene: &Scene, parent: &Id, preset: &Preset, name: &str) -> Result<(Transaction, Id)> {
     if !preset.layers.is_empty() {
         return Err(Refused::HasLayers);
     }
-    let places = scene.placed_with(parent).ok_or(Refused::NotHere)?;
+    let places = scene.whole(parent);
     let drawing = scene.drawing_of(places).ok_or(Refused::NotADrawing)?;
     let mut b = Builder::new(scene);
     let group = b.use_preset(preset, name, 0)?;

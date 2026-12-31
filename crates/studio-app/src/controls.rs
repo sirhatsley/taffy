@@ -1179,7 +1179,12 @@ fn rest_of(scene: &Scene, target: &Target, frame: i32, changes: &NodeChanges) ->
         Ok(())
     };
     if !changes.pictures.is_empty() {
-        add(&|s| cmd::place_pictures(s, layer.ok_or(cmd::Refused::NotADrawing)?, frame, &changes.pictures))?;
+        add(&|s| match (layer, effect.cel, &changes.pictures[..]) {
+            (Some(layer), ..) => cmd::place_pictures(s, layer, frame, &changes.pictures),
+            // Without a block, it has one picture for every frame.
+            (None, Some(cel), [one]) => cmd::edit_art(s, cel, "Load picture", |art| art.picture = Some(one.clone())),
+            _ => Err(cmd::Refused::NotPlaced),
+        })?;
     }
     if let Some((block, from)) = block.zip(changes.from) {
         add(&|s| cmd::set_from(s, block, from))?;

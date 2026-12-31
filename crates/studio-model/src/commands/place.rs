@@ -4,20 +4,27 @@ use super::{Builder, Refused, Result, get, layers_with, parent};
 use crate::edit::{Edit, Transaction};
 use crate::record::*;
 use crate::scene::Scene;
-use crate::{Id, Tag};
+use crate::{Id, Preset, Tag};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 impl Builder {
-    /// An effect that is always active stays in the graph when its last block is
-    /// deleted. What is left on its layer comes after it.
+    /// What came from the graph stays there when its last block is deleted. That is an
+    /// effect that is always active, or a drawing that was made there. What is left on
+    /// its layer comes after it.
     pub(super) fn return_to_graph(&mut self, block: &Block, layer: &Id) -> Result<()> {
-        let Some(home) = parent(&self.scene, layer).filter(|_| self.scene.is_always_active(&block.places)) else { return Ok(()) };
-        if !layers_with(&self.scene, &block.places).is_empty() {
+        let scene = &self.scene;
+        let drawn = |id: &Id| scene.nodes.get(id).is_some_and(|n| n.drawing.is_some() && n.always_active == Some(true));
+        let from_graph = match scene.groups.contains_key(&block.places) {
+            true => scene.drawing_of(&block.places).is_none() || scene.nodes_in(&block.places).into_iter().any(drawn),
+            false => scene.is_always_active(&block.places) || drawn(&block.places),
+        };
+        let Some(home) = parent(scene, layer).filter(|_| from_graph && layers_with(scene, &block.places).is_empty()) else { return Ok(()) };
+        self.shift_keys(&block.places, block.start)?;
+        self.edit_group(&home, |g| g.nodes.insert(0, block.places.clone()))?;
+        if self.scene.groups.contains_key(&block.places) || self.scene.nodes[&block.places].draws() {
             return Ok(());
         }
-        self.edit_node(&block.places, |n| n.keys.values_mut().flatten().for_each(|k| k.frame = k.frame.saturating_add(block.start)))?;
-        self.edit_group(&home, |g| g.nodes.push(block.places.clone()))?;
         // Two that did the same job would now both show what they change.
         let id = &block.places;
         let ends = |scene: &Scene, id: &Id| -> [BTreeSet<Id>; 2] {
@@ -29,6 +36,15 @@ impl Builder {
         if !beside.is_empty() {
             self.unwire(|w| w.is_image() && (w.from == *id || beside.contains(&w.to)));
             beside.iter().for_each(|o| self.wire(id, o, "image", false));
+        }
+        Ok(())
+    }
+
+    /// Moves the keyframes of something that a block places, and of what is in it.
+    fn shift_keys(&mut self, places: &Id, by: i32) -> Result<()> {
+        let nodes: Vec<Id> = if self.scene.nodes.contains_key(places) { vec![places.clone()] } else { self.scene.nodes_in(places).into_iter().cloned().collect() };
+        for id in nodes.iter().filter(|id| self.scene.nodes.get(*id).is_some_and(|n| !n.keys.is_empty())).cloned().collect::<Vec<_>>() {
+            self.edit_node(&id, |n| n.keys.values_mut().flatten().for_each(|k| k.frame = k.frame.saturating_add(by)))?;
         }
         Ok(())
     }
@@ -51,7 +67,7 @@ impl Builder {
 }
 
 /// Adds a block at a frame with something that exists: an effect or a drawing
-/// that already has blocks, or an effect that is only in the graph. The first
+/// that already has blocks, or one that is only in the graph. The first
 /// kind goes on the layer it is on, since nothing can be on two. The second kind
 /// goes on `layer` if that is empty, or else on a new one called `name`, and is
 /// `length` frames long. Returns the layer.
@@ -80,12 +96,13 @@ pub fn place(scene: &Scene, item: &Id, layer: Option<&Id>, name: &str, frame: i3
     }
 
     let home = parent(scene, item).ok_or(Refused::NotHere)?;
-    let node = get(&scene.nodes, item)?;
+    let node = scene.nodes.get(item);
     // The parts of a drawing are placed together, and composites hold a group
-    // together.
-    if node.draws() || node.kind == super::COMPOSITE || !super::holds_rows(scene, &home) {
+    // together. What follows another drawing goes by that.
+    if node.is_some_and(|n| n.kind == super::COMPOSITE || n.draws() && n.drawing.is_none()) || !super::is_free(scene, item) {
         return Err(Refused::NotHere);
     }
+    let drawn = scene.drawing_of(item).and_then(|d| scene.drawings.get(d));
     let empty = |l: &&Id| scene.layers.get(*l).is_some_and(|r| r.blocks.is_empty()) && parent(scene, l).as_ref() == Some(&home);
     let on = match layer.filter(empty) {
         Some(layer) => layer.clone(),
@@ -94,20 +111,30 @@ pub fn place(scene: &Scene, item: &Id, layer: Option<&Id>, name: &str, frame: i3
             b.push(Edit::Layer(new.clone(), Some(Arc::new(Layer::new(name)))));
             let group = get(&scene.groups, &home)?;
             // What is in front stays the same.
-            let at = b.row_before(&group, item);
+            let at = if drawn.is_some() || node.is_none() { 0 } else { b.row_before(&group, item) };
             b.edit_group(&home, |g| g.rows.insert(at, new.clone()))?;
             new
         }
     };
     b.edit_group(&home, |g| g.nodes.retain(|n| n != item))?;
     // Its keyframes count from the block, and stay on the same frames.
-    let first = node.keys.values().flatten().map(|k| k.frame).min().unwrap_or(frame);
+    let nodes = if node.is_some() { vec![item] } else { scene.nodes_in(item) };
+    let first = nodes.iter().filter_map(|n| scene.nodes.get(*n)).flat_map(|n| n.keys.values().flatten()).map(|k| k.frame).min().unwrap_or(frame);
     let start = frame.min(first).max(0);
-    b.edit_node(item, |n| {
-        n.always_active.get_or_insert(true);
-        n.keys.values_mut().flatten().for_each(|k| k.frame -= start);
-    })?;
-    b.attach(&id, Block::new(item.clone(), start, (frame - start).saturating_add(length)), &on)?;
+    if node.is_some() {
+        b.edit_node(item, |n| _ = n.always_active.get_or_insert(true))?;
+    }
+    b.shift_keys(item, -start)?;
+    let mut block = Block::new(item.clone(), start, (frame - start).saturating_add(length));
+    if let Some(drawn) = drawn {
+        block.cels.extend(drawn.cels.first().map(|cel| (0, cel.clone())));
+        // Later drawings on the layer are made like this one.
+        let kind = node.map(|n| n.kind.clone());
+        let parts: BTreeSet<&str> = nodes.iter().filter_map(|n| scene.nodes.get(*n)).filter(|n| n.drawing.is_some()).map(|n| &*n.kind).collect();
+        let bitmap = kind.is_none() && parts.iter().eq([&super::BITMAP]);
+        b.edit_layer(&on, |l| (l.node, l.preset) = (kind, if bitmap { Some(Preset::bitmap_id()) } else { l.preset.take() }))?;
+    }
+    b.attach(&id, block, &on)?;
     Ok((b.done("Place node"), on))
 }
 

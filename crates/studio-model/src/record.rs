@@ -229,7 +229,8 @@ pub struct Group {
     pub name: String,
     /// Groups and layers, front to back.
     pub rows: Vec<Id>,
-    /// Nodes directly inside the group, front to back.
+    /// Nodes directly inside the group, front to back. Also groups that are only in
+    /// the graph, so that they have no row on the timeline.
     pub nodes: Vec<Id>,
     /// Added to the depth of everything in the group. Higher is in front.
     pub z: i32,

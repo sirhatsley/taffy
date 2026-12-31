@@ -116,9 +116,8 @@ impl Default for View<'_> {
     }
 }
 
-/// An input of a node on one frame: the node, the layer that places it, the
-/// name of the input, and the frame.
-type Key = (Id, Option<Id>, String, i32);
+/// An input of a node on one frame: the node, the name of the input, and the frame.
+type Key = (Id, String, i32);
 /// A value that was asked for already, and what went wrong on the way. Whoever
 /// asks again gets the problems as well, or they would only show once.
 struct Answer {
@@ -146,13 +145,6 @@ impl Known {
     pub fn forget(&mut self) {
         self.0.clear();
     }
-}
-
-/// A group placed as a block.
-#[derive(Clone, Copy)]
-struct Inside<'a> {
-    group: &'a Id,
-    place: Place<'a>,
 }
 
 /// Limits that only a broken or extreme scene can reach.
@@ -287,12 +279,11 @@ impl<'a> Walker<'a> {
         self.steps = 0;
         let root = Id::root();
         let Some((root, _)) = self.scene.groups.get_key_value(&root) else { return vec![] };
-        sorted(self.output(root, frame, 0, None))
+        sorted(self.output(root, frame, 0))
     }
 
-    /// What something shows. `inside` is the group placed by a block that is
-    /// being drawn, whose nodes follow that block's time and cels.
-    fn output(&mut self, id: &'a Id, frame: i32, depth: u32, inside: Option<(&'a Id, Place<'a>)>) -> Vec<Item> {
+    /// What something shows.
+    fn output(&mut self, id: &'a Id, frame: i32, depth: u32) -> Vec<Item> {
         self.steps += 1;
         if depth > MAX_DEPTH || self.steps > MAX_STEPS {
             self.problems.insert(Problem::new(&self.scene.info.id, "the graph is too large or contains a loop"));
@@ -303,8 +294,8 @@ impl<'a> Walker<'a> {
         // Something on a layer only shows in its blocks.
         if let Some(layer) = self.layers.get(id).copied() {
             let place = self.placed(id, frame);
-            let mut items = if let Some(place) = place.filter(|_| scene.groups.contains_key(id)) {
-                if bypassed { vec![] } else { self.group(id, place, frame, depth) }
+            let mut items = if place.is_some() && scene.groups.contains_key(id) {
+                if bypassed { vec![] } else { self.group(id, frame, depth) }
             } else {
                 // Effects on one layer that are active together follow each other.
                 let chain = self.chain(id, frame);
@@ -312,11 +303,11 @@ impl<'a> Walker<'a> {
                 let input = match before {
                     Some(before) => {
                         let z = scene.layers[layer].z;
-                        let input = self.output(before, frame, depth + 1, None);
+                        let input = self.output(before, frame, depth + 1);
                         // The depth of the layer only counts once.
                         input.into_iter().map(|i| Item { z: i.z.saturating_sub(z), ..i }).collect()
                     }
-                    None => self.wired(id, frame, depth, None),
+                    None => self.wired(id, frame, depth),
                 };
                 match place {
                     Some(place) if !bypassed => self.node(id, place, input, depth),
@@ -329,18 +320,26 @@ impl<'a> Walker<'a> {
             items.iter_mut().for_each(|i| i.z = i.z.saturating_add(z));
             return items;
         }
-        let inside = inside.filter(|(group, _)| self.within.get(id) == Some(group));
-        if let Some(group) = scene.groups.get(id) {
-            if bypassed {
-                return vec![];
-            }
-            let mut items = self.wired(id, frame, depth, inside);
-            items.iter_mut().for_each(|i| i.z = i.z.saturating_add(group.z));
-            return items;
+        if scene.groups.contains_key(id) {
+            return if bypassed { vec![] } else { self.group(id, frame, depth) };
         }
-        let input = self.wired(id, frame, depth, inside);
-        let place = inside.map_or_else(|| self.free_place(id, frame), |i| i.1);
-        self.node(id, place, input, depth)
+        let input = self.wired(id, frame, depth);
+        match self.place_of(id, frame) {
+            Some(place) => self.node(id, place, input, depth),
+            // Its drawing isn't on this frame.
+            None if scene.nodes.get(id).is_some_and(|n| !n.draws()) => input,
+            None => vec![],
+        }
+    }
+
+    /// Where a node is on a frame: in its own block, or else in that of the group it is
+    /// in. Without either, it goes by the scene. `None` if the block isn't there.
+    fn place_of(&self, id: &Id, frame: i32) -> Option<Place<'a>> {
+        match self.within.get(id) {
+            _ if self.layers.contains_key(id) => self.placed(id, frame),
+            Some(places) => self.placed(places, frame),
+            None => Some(self.free_place(id, frame)),
+        }
     }
 
     /// Where something with a block is on a frame, if it is active there.
@@ -385,15 +384,15 @@ impl<'a> Walker<'a> {
         all
     }
 
-    fn wired(&mut self, id: &Id, frame: i32, depth: u32, inside: Option<(&'a Id, Place<'a>)>) -> Vec<Item> {
+    fn wired(&mut self, id: &Id, frame: i32, depth: u32) -> Vec<Item> {
         let from = self.inputs.get(id).cloned().unwrap_or_default();
-        self.gather(from, frame, depth, inside)
+        self.gather(from, frame, depth)
     }
 
     /// What several things show together. A drawing can go through one effect on
     /// some frames, and through another one on others. An effect that has nothing
     /// to do then only passes on what doesn't get here in another way.
-    fn gather(&mut self, from: Vec<&'a Id>, frame: i32, depth: u32, inside: Option<(&'a Id, Place<'a>)>) -> Vec<Item> {
+    fn gather(&mut self, from: Vec<&'a Id>, frame: i32, depth: u32) -> Vec<Item> {
         if depth > MAX_DEPTH {
             self.problems.insert(Problem::new(&self.scene.info.id, "the graph is too large or contains a loop"));
             return vec![];
@@ -416,21 +415,20 @@ impl<'a> Walker<'a> {
         let mut items = vec![];
         for (id, passing) in from.into_iter().zip(passing) {
             if !passing {
-                items.extend(self.output(id, frame, depth + 1, inside));
+                items.extend(self.output(id, frame, depth + 1));
                 continue;
             }
             let new: Vec<&Id> = self.inputs.get(id).into_iter().flatten().copied().filter(|i| here.insert(i)).collect();
             let z = self.layers.get(id).map_or(0, |l| self.scene.layers[*l].z);
-            let through = self.gather(new, frame, depth + 1, inside);
+            let through = self.gather(new, frame, depth + 1);
             items.extend(through.into_iter().map(|i| Item { z: i.z.saturating_add(z), ..i }));
         }
         items
     }
 
-    fn group(&mut self, id: &'a Id, place: Place<'a>, frame: i32, depth: u32) -> Vec<Item> {
+    fn group(&mut self, id: &'a Id, frame: i32, depth: u32) -> Vec<Item> {
         let group = &self.scene.groups[id];
-        let inside = place.block.map(|_| (id, place));
-        let mut items = self.wired(id, frame, depth, inside);
+        let mut items = self.wired(id, frame, depth);
         items.iter_mut().for_each(|i| i.z = i.z.saturating_add(group.z));
         items
     }
@@ -439,11 +437,9 @@ impl<'a> Walker<'a> {
     /// nothing is.
     fn matte(&mut self, id: &'a Id, place: Place<'a>, depth: u32) -> Expr {
         let from: Vec<&'a Id> = self.value_wires(id).filter(|w| w.socket == MATTE && w.output == IMAGE).map(|w| &w.from).collect();
-        let scene = self.scene;
-        let group = place.block.and_then(|b| scene.groups.get_key_value(&b.places)).filter(|(id, _)| from.iter().all(|f| self.within.get(*f) == Some(id)));
         // It counts in full, even where only some layers are drawn.
         let only = self.only.take();
-        let items = self.gather(from, place.frame, depth, group.map(|(id, _)| (id, place)));
+        let items = self.gather(from, place.frame, depth);
         self.only = only;
         flatten(items).map_or(Expr::Flat(vec![]), |i| i.expr)
     }
@@ -516,7 +512,7 @@ impl<'a> Walker<'a> {
         if self.editing.is_none() && self.registry.types[kind].node.editor_only() {
             return None;
         }
-        let cel = self.cel(node, place);
+        let cel = self.cel(id, node, place);
         let shapes = cel.map(|(id, cel)| self.shapes.of(id, cel, node.own.as_deref())).unwrap_or_default();
         let registered = &self.registry.types[kind];
         let fits = |values: &[GpuValue]| values.iter().map(GpuValue::kind).eq(registered.node.params().iter().map(|p| p.1));
@@ -541,9 +537,14 @@ impl<'a> Walker<'a> {
     }
 
     /// The cel that a stroke or fill node shows.
-    fn cel(&self, node: &Node, place: Place<'a>) -> Option<(&'a Id, &'a Arc<studio_model::Cel>)> {
-        let (_, block) = node.draws().then_some(()).zip(place.block)?;
-        self.scene.cels.get_key_value(self.scene.cel_of(block, place.local, place.frame)?)
+    fn cel(&self, id: &Id, node: &Node, place: Place<'a>) -> Option<(&'a Id, &'a Arc<studio_model::Cel>)> {
+        let scene = self.scene;
+        let shown = match place.block {
+            _ if !node.draws() => None,
+            Some(block) => scene.cel_of(block, place.local, place.frame),
+            None => scene.free_cel(id, place.frame),
+        };
+        scene.cels.get_key_value(shown?)
     }
 
     /// Lets a node look at its values and inputs.
@@ -555,14 +556,14 @@ impl<'a> Walker<'a> {
         let tool = view.tool.or(self.tool.filter(|t| t.0 == *id).map(|t| &*t.1));
         // Only tools need these.
         let pegs = tool.zip(place.layer).map_or(vec![], |(_, layer)| cmd::pegs_on(self.scene, layer));
-        let (shown, colors, editing, scene) = (self.cel(node, place), self.colors, self.editing, self.scene);
+        let (shown, colors, editing, scene) = (self.cel(id, node, place), self.colors, self.editing, self.scene);
         // A fill goes by the strokes of the node that it gets its timing from.
         let brush = self.value_wires(id).filter(|w| w.socket == TIMING && w.output == TIMING).filter_map(|w| scene.nodes.get(&w.from).filter(|n| n.draws()));
         let brush = brush.min_by_key(|n| !(n.drawing.is_some() && place.block.is_some_and(|b| scene.drawing_of(&b.places) == n.drawing.as_ref())));
         let brush = brush.and_then(|n| n.own.as_deref());
         let files = self.files;
         let walker = RefCell::new(self);
-        let ask = |name: &str, frame: i32| walker.borrow_mut().input(id, place, name, frame);
+        let ask = |name: &str, frame: i32| walker.borrow_mut().input(id, name, frame);
         let eval = Eval {
             params: &node.params,
             time: place.local as f32,
@@ -600,8 +601,8 @@ impl<'a> Walker<'a> {
     }
 
     /// What an input has on a frame.
-    fn input(&mut self, id: &'a Id, place: Place<'a>, name: &str, frame: i32) -> Option<Data> {
-        let key = (id.clone(), place.layer.cloned(), name.to_string(), frame);
+    fn input(&mut self, id: &'a Id, name: &str, frame: i32) -> Option<Data> {
+        let key = (id.clone(), name.to_string(), frame);
         if let Some(found) = self.known.get(&key) {
             self.problems.extend(found.problems.iter().cloned());
             return found.data.clone();
@@ -612,7 +613,7 @@ impl<'a> Walker<'a> {
         }
         self.asking.push(key.clone());
         let before = std::mem::take(&mut self.problems);
-        let data = self.find_input(id, place, name, frame).filter(Data::is_valid);
+        let data = self.find_input(id, name, frame).filter(Data::is_valid);
         let problems = std::mem::replace(&mut self.problems, before);
         self.problems.extend(problems.iter().cloned());
         self.asking.pop();
@@ -623,26 +624,22 @@ impl<'a> Walker<'a> {
         data
     }
 
-    fn find_input(&mut self, id: &'a Id, place: Place<'a>, name: &str, frame: i32) -> Option<Data> {
+    fn find_input(&mut self, id: &'a Id, name: &str, frame: i32) -> Option<Data> {
         let scene = self.scene;
         let node = scene.nodes.get(id)?;
         let kind = self.registry.get(&node.kind, node.kind_version)?;
-        let place = match place.layer {
-            None => Place::plain(frame),
-            Some(layer) => match if self.layers.contains_key(id) { scene.active_place(id, frame) } else { scene.active_block(layer, frame) } {
-                Some(active) => Place { block: Some(active.block), layer: Some(layer), local: active.local, frame },
-                // What happened before the node's own block still counts for these.
-                None if matches!(self.registry.input_type(node, name), Some(ValueType::Marks | ValueType::Transformation)) => Place::plain(frame),
-                None => return None,
-            },
-        };
+        // What happened before the node's own block still counts for these.
+        let always = matches!(self.registry.input_type(node, name), Some(ValueType::Marks | ValueType::Transformation));
+        if self.place_of(id, frame).is_none() && !always {
+            return None;
+        }
         let wires: Vec<&Wire> = self.value_wires(id).filter(|w| w.socket == name && w.output != cmd::PEGS).collect();
         // A picture brings its pegs, and says where to see them.
         let seen = wires.iter().any(|w| w.output == IMAGE) && self.registry.input_type(node, name) == Some(ValueType::Peg);
         if !wires.is_empty() && !seen {
             let wanted = self.registry.input_type(node, name).filter(|k| *k != ValueType::Image)?;
             // Of several on one layer, the active one has something.
-            return wires.into_iter().find_map(|w| self.value(&w.from, &w.output, place))?.to(wanted);
+            return wires.into_iter().find_map(|w| self.value(&w.from, &w.output, frame))?.to(wanted);
         }
         let seen_from = match kind.settings().iter().find(|s| s.name == name).map(|s| s.input) {
             _ if seen => name,
@@ -664,24 +661,18 @@ impl<'a> Walker<'a> {
     }
 
     /// The value of a node's output.
-    fn value(&mut self, from: &'a Id, output: &str, place: Place<'a>) -> Option<Data> {
+    fn value(&mut self, from: &'a Id, output: &str, frame: i32) -> Option<Data> {
         if self.scene.groups.contains_key(from) {
             // A drawing gives its timing itself, whatever is in it.
-            let here = self.placed(from, place.frame).filter(|_| output == TIMING)?;
-            let cel = self.scene.cel_of(here.block?, here.local, here.frame)?;
+            let scene = self.scene;
+            let cel = match self.placed(from, frame).filter(|_| output == TIMING) {
+                Some(here) => scene.cel_of(here.block?, here.local, frame)?,
+                None if output == TIMING => scene.free_cel(self.drawn_in(from)?, frame)?,
+                None => return None,
+            };
             return Some(Data::Timing(Shown { name: self.scene.cels.get(cel)?.name.as_str().into(), cel: Some(cel.clone()) }));
         }
-        let beside = place.block.is_some_and(|b| self.within.get(from) == Some(&&b.places));
-        let place = if self.layers.contains_key(from) {
-            self.placed(from, place.frame)?
-        } else if beside {
-            place
-        } else if let Some(drawing) = self.within.get(from).copied().filter(|_| self.scene.nodes.get(from).is_some_and(|n| n.draws())) {
-            // Seen from outside of its drawing.
-            self.placed(drawing, place.frame)?
-        } else {
-            self.free_place(from, place.frame)
-        };
+        let place = self.place_of(from, frame)?;
         match self.eval(from, place, View::default(), CelShapes::none(), |node, eval| checked_output(node, eval, output))? {
             Ok(data) => data,
             Err(e) => {
@@ -722,7 +713,6 @@ impl<'a> Walker<'a> {
             return Err(format!("the drawing with \"{name}\" doesn't give its pegs. Connect its Drawing Pegs node to its composite"));
         }
         let Some(node) = self.drawn_in(group) else { return Ok(None) };
-        let here = Place { block: Some(active.block), layer: Some(layer), local: active.local, frame };
 
         let mut avoid: BTreeSet<&Id> = [user].into();
         let mut stack: Vec<&Id> = avoid.iter().copied().collect();
@@ -732,7 +722,7 @@ impl<'a> Walker<'a> {
         }
         let mut steps = vec![];
         let stop = Stop { until, avoid };
-        self.climb(node, scene.groups.contains_key(group).then_some(Inside { group, place: here }), frame, 0, &stop, &mut steps)
+        self.climb(node, frame, 0, &stop, &mut steps)
             .map_err(|_| if until.is_some() { format!("\"{name}\" isn't in what is connected here") } else { format!("the drawing with \"{name}\" isn't in the picture") })?;
         let registry = self.registry;
         let map = |p: [f32; 2]| {
@@ -778,7 +768,12 @@ impl<'a> Walker<'a> {
         // A layer stands for what it shows.
         let shown = match scene.layers.get_key_value(layer) {
             Some((layer, _)) => scene.active_block(layer, frame).map(|a| &a.block.places).or(scene.placed_on(layer).first().copied()),
-            None => scene.nodes.get_key_value(layer).map(|(id, _)| id),
+            // One without a picture that is only in the graph, such as the pegs, works on
+            // the drawing around it.
+            None => {
+                let drawn = || self.drawn_in(scene.whole(layer)).filter(|_| self.makes_values(layer) && scene.layer_of(scene.whole(layer)).is_none());
+                scene.nodes.get_key_value(layer).map(|(id, node)| if node.draws() { drawn().unwrap_or(id) } else { id })
+            }
         };
         // A new drawing on an empty layer will go to the composite.
         let next = || cmd::composite(scene, &cmd::parent(scene, layer)?).and_then(|id| scene.nodes.get_key_value(&id)).map(|(id, _)| id);
@@ -798,36 +793,33 @@ impl<'a> Walker<'a> {
             // itself, so without that, it is about the finished one.
             let users: Vec<&Id> = scene.wires.values().filter(|w| w.from == *id && !w.is_picture()).map(|w| &w.to).filter(|to| !self.makes_values(to)).collect();
             for user in users {
-                if self.climb(user, None, frame, 0, &Stop::default(), &mut steps).is_ok() {
+                if self.climb(user, frame, 0, &Stop::default(), &mut steps).is_ok() {
                     return Ok(steps);
                 }
                 steps.clear();
             }
             return Ok(steps);
         }
-        let placed = self.placed(id, frame).and_then(|place| {
-            let node = match inside {
+        let placed = self.placed(id, frame).and_then(|_| {
+            match inside {
                 Some(node) => {
                     let node = scene.nodes.get_key_value(node).map(|(id, _)| id).filter(|n| *n == id || self.within.get(*n) == Some(&id))?;
                     // One without a picture, such as the pegs, works on the drawing.
-                    if self.makes_values(node) { self.drawn_in(id).unwrap_or(node) } else { node }
+                    Some(if self.makes_values(node) { self.drawn_in(id).unwrap_or(node) } else { node })
                 }
-                None => self.drawn_in(id)?,
-            };
-            Some((node, scene.groups.contains_key(id).then_some(Inside { group: id, place })))
+                None => self.drawn_in(id),
+            }
         });
         if inside.is_some() && placed.is_none() {
             return Err("this node isn't used on this frame".into());
         }
-        let (from, inside) = placed.unwrap_or((id, None));
-        self.climb(from, inside, frame, 0, &Stop::default(), &mut steps)?;
+        self.climb(placed.unwrap_or(id), frame, 0, &Stop::default(), &mut steps)?;
         Ok(steps)
     }
 
     fn climb(
         &mut self,
         id: &'a Id,
-        inside: Option<Inside<'a>>,
         frame: i32,
         depth: u32,
         stop: &Stop,
@@ -852,33 +844,28 @@ impl<'a> Walker<'a> {
                 return Ok(());
             }
             let before = steps.len();
-            let mut next = (to, inside);
+            let mut next = to;
             let mut nodes = vec![];
-            if inside.is_some_and(|i| i.group == to) {
-                next = (to, None);
+            if scene.groups.contains_key(to) {
+                // This is the output of the group that it is in.
             } else if self.layers.contains_key(to) {
-                if scene.groups.contains_key(to) {
-                    failure = "a group used as a block can't take an input yet".into();
-                    continue;
-                }
-                next = (to, None);
                 if !self.passes(to, frame) {
                     let mut chain = if through { self.chain(to, frame) } else { vec![to] };
                     // It may only go as far as one of them.
                     let end = chain.iter().position(|c| stop.until == Some(*c)).map_or(chain.len(), |i| i + 1);
                     chain.truncate(end);
-                    next = (chain.last().copied().unwrap_or(to), None);
+                    next = chain.last().copied().unwrap_or(to);
                     nodes = chain.into_iter().filter_map(|id| Some((id, self.placed(id, frame)?))).collect();
                 }
-            } else if scene.nodes.contains_key(to) {
-                nodes.push((to, inside.map_or(Place::plain(frame), |i| i.place)));
+            } else {
+                nodes.extend(self.place_of(to, frame).map(|place| (to, place)));
             }
             for (node, place) in nodes.into_iter().filter(|_| through) {
                 if let Some((kind, values, _)) = self.evaluate(node, place) {
                     steps.push(Step { kind, values });
                 }
             }
-            match self.climb(next.0, next.1, frame, depth + 1, stop, steps) {
+            match self.climb(next, frame, depth + 1, stop, steps) {
                 Ok(()) => return Ok(()),
                 Err(e) => failure = e,
             }

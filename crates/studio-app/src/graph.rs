@@ -1895,11 +1895,6 @@ impl Graph {
                 _ => PICTURE,
             };
             let ends = adding.wire.as_ref().map(|w| end(w.1, w.2.kind));
-            // A layer stands for what was made on it.
-            let on_layer = |(t, id): (Transaction, Id)| {
-                let first = s.with(&t).placed_on(&id).first().map(|p| (*p).clone());
-                (t, first.unwrap_or(id))
-            };
             let placed = |(t, id): (Transaction, Id)| Ok::<_, cmd::Refused>((t.then(s, |s| cmd::set_positions(s, &[(id.clone(), at)], None))?, id));
             let kind = |node: &Node| registry.get(&node.kind, node.kind_version);
             let drawn = |node: &Node| kind(node).is_some_and(|t| t.in_drawing());
@@ -1908,11 +1903,10 @@ impl Graph {
                 New::Node(node) if !level.has_rows && drawn(node) => {
                     placed(cmd::add_part(s, level.group, node.clone())?)?
                 }
-                // What can have drawings gets a layer. At the end of a wire, it follows
+                // What can have drawings gets its own. At the end of a wire, it follows
                 // what is there instead.
                 New::Node(node) if level.has_rows && kind(node).is_some_and(stands_alone) && (adding.wire.is_none() || times_others(registry, node)) => {
-                    let (t, [_, id]) = cmd::add_drawn_node(s, level.group, &layer_name(s), frame, node.clone())?;
-                    placed((t, id))?
+                    cmd::add_free_drawing(s, level.group, node.clone(), at)?
                 }
                 // In a drawing, there is only one thing that it can be for.
                 New::Node(node) if times(registry, node) && adding.wire.is_none() && !level.has_rows && s.drawing_of(level.group).is_some() => {
@@ -1928,9 +1922,9 @@ impl Graph {
                     let shows = adding.wire.is_none() && (makes && level.has_rows || s.with(&t).is_effect(&id));
                     (if shows { t.then(s, |s| cmd::show(s, &id))? } else { t }, id)
                 }
-                New::Drawing if !level.has_rows => placed(cmd::add_preset(s, level.group, &Preset::drawing_id(), "drawing", frame)?)?,
-                New::Drawing => placed(on_layer(cmd::add_drawing_layer(s, level.group, &layer_name(s), frame)?))?,
-                New::Preset(preset) => placed(on_layer(cmd::add_preset(s, level.group, preset, &preset_name(s, preset), frame)?))?,
+                // Nothing gets a place on the timeline here. "Place node" does that.
+                New::Drawing => placed(cmd::add_free_preset(s, level.group, &Preset::drawing_id(), &group_name(s, "drawing"), Some(at))?)?,
+                New::Preset(preset) => placed(cmd::add_free_preset(s, level.group, preset, &preset_name(s, preset), Some(at))?)?,
             };
             let t = match (&adding.wire, ends) {
                 (Some((other, true, end)), Some(own)) => t.then(s, |s| connect(s, &id, other, (own, *end)))?,
@@ -1967,7 +1961,7 @@ pub struct Look<'a> {
 
 /// Something to add.
 enum New {
-    /// A layer with a drawing, made from the usual preset.
+    /// A drawing, made from the usual preset.
     Drawing,
     Preset(Id),
     Node(Node),
@@ -1994,13 +1988,14 @@ pub fn stands_alone(kind: &dyn NodeType) -> bool {
 
 /// A name for what is made from a preset.
 pub fn preset_name(scene: &Scene, preset: &Id) -> String {
-    match scene.presets.get(preset) {
-        Some(p) if !p.is_drawing() => {
-            let used = |name: &String| scene.groups.values().any(|g| g.name == *name);
-            std::iter::once(p.name.clone()).chain((2..).map(|n| format!("{} {n}", p.name))).find(|n| !used(n)).unwrap_or_default()
-        }
-        _ => layer_name(scene),
-    }
+    let builtin = || Preset::builtin(preset).map(|p| p.name);
+    group_name(scene, &scene.presets.get(preset).map(|p| p.name.clone()).or_else(builtin).unwrap_or("group".into()))
+}
+
+/// A name for a group that no other one has.
+fn group_name(scene: &Scene, base: &str) -> String {
+    let used = |name: &String| scene.groups.values().any(|g| g.name == *name);
+    std::iter::once(base.to_string()).chain((2..).map(|n| format!("{base} {n}"))).find(|n| !used(n)).unwrap_or_default()
 }
 
 /// The input or output of a node type that fits a wire of some type.
@@ -2607,17 +2602,17 @@ mod tests {
         assert_eq!(*t.editor.scene(), before);
         t.frame(vec![], NONE);
         drop(&mut t, Item::Preset(Preset::drawing_id()), pos2(120.0, 500.0));
-        assert_eq!(t.wires(), "Output=layer 1+a+b+c");
+        assert_eq!(t.wires(), "Output=drawing+a+b+c");
         // Without a place, it goes where there is room.
         t.graph.want(Item::Kind("core.clouds".into()));
         t.frame(vec![], NONE);
         t.frame(vec![], NONE);
-        assert_eq!(t.wires(), "Output=layer 1+a+b+c+Clouds");
+        assert_eq!(t.wires(), "Output=drawing+a+b+c+Clouds");
         t.graph.want(Item::Kind("core.fill".into()));
         t.frame(vec![], NONE);
         t.frame(vec![], NONE);
         // A Fill is a node like any other.
-        assert_eq!((t.wires(), t.said.take()), ("Output=Fill+layer 1+a+b+c+Clouds".into(), None));
+        assert_eq!((t.wires(), t.said.take()), ("Output=Fill+drawing+a+b+c+Clouds".into(), None));
         assert_eq!(t.editor.scene().nodes[t.node.as_ref().unwrap()].kind, "core.fill");
     }
 
@@ -2638,19 +2633,19 @@ mod tests {
     #[test]
     fn brushes_and_the_like_go_anywhere_as_often_as_wanted() {
         let mut t = Test::new();
-        // A Brush gets a layer, but no group around it.
+        // A Brush has a drawing of its own, but no place on the timeline.
         t.add(pos2(120.0, 520.0), "brush");
         assert_eq!(t.wires(), "Output=Brush+a+b+c");
         let brush = t.node.clone().unwrap();
-        assert!(t.editor.scene().layer_of(&brush).is_some() && t.editor.scene().nodes[&brush].drawing.is_some());
+        let rows = |t: &Test| t.editor.scene().groups[&Id::root()].rows.len();
+        assert!(rows(&t) == 3 && cmd::is_free(t.editor.scene(), &brush) && t.editor.scene().free_cel(&brush, 9).is_some());
         // So does a Fill, which can have drawings of its own. It shows those of a Brush
-        // once it is connected to one, and then it needs no layer.
+        // once it is connected to one.
         t.add(pos2(120.0, 540.0), "fill");
         let fill = t.node.clone().unwrap();
-        assert!(t.editor.scene().layer_of(&fill).is_some() && t.editor.scene().follows(&fill, 0).is_none());
+        assert_ne!(t.editor.scene().free_cel(&fill, 0), t.editor.scene().free_cel(&brush, 0));
         t.editor.apply(cmd::connect_value(t.editor.scene(), &brush, studio_model::TIMING, &fill, studio_model::TIMING).unwrap()).unwrap();
-        assert_eq!(t.editor.scene().follows(&fill, 0).map(|f| f.0), t.editor.scene().layer_of(&brush));
-        assert_eq!(t.editor.scene().layer_of(&fill), None);
+        assert_eq!((t.editor.scene().free_cel(&fill, 0), rows(&t)), (t.editor.scene().free_cel(&brush, 0), 3));
         t.frame(vec![], NONE);
         assert_eq!(t.wires(), "Output=Brush+a+b+c+Fill");
         // Inside a drawing, there can be more of each, with strokes of their own.

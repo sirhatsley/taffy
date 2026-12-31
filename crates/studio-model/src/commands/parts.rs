@@ -71,8 +71,7 @@ impl Builder {
         let record = get(&self.scene.groups, group)?;
         let shows = self.scene.makes_picture(&node.kind);
         let parts: Vec<(usize, Id, Arc<Node>)> = record.nodes.iter().enumerate().filter_map(|(i, n)| Some((i, n.clone(), self.scene.nodes.get(n)?.clone()))).collect();
-        // A new drawing has no block yet.
-        let places = self.scene.placed_with(group).unwrap_or(group).clone();
+        let places = self.scene.whole(group).clone();
         let all: Vec<(Id, Arc<Node>)> = self.scene.nodes_in(&places).into_iter().filter_map(|n| Some((n.clone(), self.scene.nodes.get(n)?.clone()))).filter(|n| n.1.drawing.is_some()).collect();
         if all.iter().any(|(_, n)| n.part() == node.part()) {
             return Ok(None);
@@ -105,6 +104,9 @@ impl Builder {
         self.edit_group(group, |g| g.nodes.insert(at, id.clone()))?;
         if new {
             let blocks: Vec<Id> = self.scene.blocks.iter().filter(|(_, b)| b.places == places).map(|(id, _)| id.clone()).collect();
+            if blocks.is_empty() && self.scene.group_of(&places).is_some() {
+                self.start_free(&places, &self.scene.groups[&places].name.clone())?;
+            }
             for block in blocks {
                 self.add_cel(&block, 0)?;
             }
@@ -183,7 +185,7 @@ pub fn new_parts(scene: &Scene, layer: &Id) -> Vec<String> {
 /// that type, the new one gets art of its own. Returns the node.
 pub fn add_part(scene: &Scene, group: &Id, mut node: Node) -> Result<(Transaction, Id)> {
     let mut b = Builder::new(scene);
-    let places = scene.placed_with(group).ok_or(Refused::NotADrawing)?;
+    let places = scene.whole(group);
     if scene.nodes_in(places).into_iter().any(|n| scene.nodes.get(n).is_some_and(|n| n.part() == node.part())) {
         node.own = Some(next_own(scene, &scene.drawing_of(places).into_iter().collect(), &node.kind));
     }
@@ -194,7 +196,7 @@ pub fn add_part(scene: &Scene, group: &Id, mut node: Node) -> Result<(Transactio
 /// Adds a node that decides which cels a drawing shows, given what its block
 /// places or a group in that. Returns the node.
 pub fn add_timing(scene: &Scene, group: &Id, node: Node) -> Result<(Transaction, Id)> {
-    let places = scene.placed_with(group).unwrap_or(group);
+    let places = scene.whole(group);
     let all = if scene.nodes.contains_key(places) { vec![places] } else { scene.nodes_in(places) };
     let drawn = |times: bool| all.iter().copied().find(|n| scene.nodes.get(n).is_some_and(|n| n.drawing.is_some() && (!times || scene.gives_timing(&n.kind))));
     let to = drawn(true).or(drawn(false)).ok_or(Refused::NotADrawing)?;
@@ -259,22 +261,25 @@ impl Builder {
     /// Nothing that was drawn is lost: then this is refused.
     pub(super) fn follow_instead(&mut self, id: &Id) -> Result<()> {
         let scene = self.scene.clone();
-        let Some((layer, drawing)) = scene.layer_of(id).zip(scene.nodes.get(id).and_then(|n| n.drawing.as_ref())) else { return Ok(()) };
+        // A part of a drawing group already goes by the others.
+        let Some(drawing) = scene.nodes.get(id).and_then(|n| n.drawing.as_ref()).filter(|_| scene.whole(id) == id) else { return Ok(()) };
         let cels = scene.drawings.get(drawing).into_iter().flat_map(|d| &d.cels).filter_map(|c| scene.cels.get(c));
         // The art of a missing file isn't known, so it counts as something.
         if cels.into_iter().any(|c| c.art.as_ref() != Some(&Art::default())) {
             return Err(Refused::OwnDrawings);
         }
         let home = parent(&scene, id).ok_or(Refused::NotHere)?;
-        let mine: Vec<Id> = scene.layers[layer].blocks.iter().filter(|b| scene.blocks.get(b).is_some_and(|b| b.places == *id)).cloned().collect();
-        self.edit_layer(layer, |l| l.blocks.retain(|b| !mine.contains(b)))?;
-        mine.into_iter().for_each(|b| self.push(Edit::Block(b, None)));
-        let left = &self.scene.layers[layer];
-        if left.blocks.is_empty() && left.sounds.is_empty() {
-            self.edit_group(&home, |g| g.rows.retain(|r| r != layer))?;
-            self.push(Edit::Layer(layer.clone(), None));
+        if let Some(layer) = scene.layer_of(id) {
+            let mine: Vec<Id> = scene.layers[layer].blocks.iter().filter(|b| scene.blocks.get(b).is_some_and(|b| b.places == *id)).cloned().collect();
+            self.edit_layer(layer, |l| l.blocks.retain(|b| !mine.contains(b)))?;
+            mine.into_iter().for_each(|b| self.push(Edit::Block(b, None)));
+            let left = &self.scene.layers[layer];
+            if left.blocks.is_empty() && left.sounds.is_empty() {
+                self.edit_group(&home, |g| g.rows.retain(|r| r != layer))?;
+                self.push(Edit::Layer(layer.clone(), None));
+            }
+            self.edit_group(&home, |g| g.nodes.push(id.clone()))?;
         }
-        self.edit_group(&home, |g| g.nodes.push(id.clone()))?;
         self.edit_node(id, |n| (n.drawing, n.own, n.always_active) = (None, Some(Id::new("a").to_string()), Some(true)))
     }
 

@@ -189,6 +189,24 @@ const OFFSET: f32 = 30.0;
 const STEP: f32 = 214.0;
 
 impl Builder {
+    /// Starts the first drawing of something without a block, if it draws.
+    pub(super) fn start_free(&mut self, id: &Id, name: &str) -> Result<()> {
+        let Some(drawing) = self.scene.drawing_of(id).cloned() else { return Ok(()) };
+        let mut record = get(&self.scene.drawings, &drawing)?;
+        if record.cels.is_empty() {
+            let cel = Id::new("c");
+            self.push(Edit::Cel(cel.clone(), Some(Arc::new(Cel::new(&super::next_name(name, std::iter::empty()))))));
+            record.cels.push(cel);
+            self.push(Edit::Drawing(drawing, Some(Arc::new(record))));
+        }
+        // It goes back to the graph when its last block is deleted.
+        let nodes: Vec<Id> = if self.scene.nodes.contains_key(id) { vec![id.clone()] } else { self.scene.nodes_in(id).into_iter().cloned().collect() };
+        for node in nodes.iter().filter(|n| self.scene.nodes[*n].drawing.is_some()).cloned().collect::<Vec<_>>() {
+            self.edit_node(&node, |n| n.always_active = Some(true))?;
+        }
+        Ok(())
+    }
+
     /// Puts an effect after everything else that a group shows, right before its output.
     pub(super) fn put_last(&mut self, id: &Id, home: &Id) -> Result<()> {
         if self.scene.wires.values().any(|w| w.is_image() && (w.from == *id || w.to == *id)) {
@@ -549,6 +567,23 @@ pub fn add_graph_node(scene: &Scene, group: &Id, mut node: Node, position: impl 
     Ok((b.done("Add node"), id))
 }
 
+/// Adds a node with a drawing of its own that has no block. So it isn't on the
+/// timeline, and its drawing shows on every frame. Returns the node.
+pub fn add_free_drawing(scene: &Scene, group: &Id, mut node: Node, position: impl Into<Option<[f32; 2]>>) -> Result<(Transaction, Id)> {
+    let mut b = Builder::new(scene);
+    let drawing = Id::new("d");
+    b.push(Edit::Drawing(drawing.clone(), Some(Arc::default())));
+    node.drawing = Some(drawing);
+    let name = node.kind.rsplit('.').next().unwrap_or("cel").to_string();
+    let first = add_graph_node(&b.scene, group, node, position)?;
+    first.0.edits.into_iter().for_each(|e| b.push(e));
+    // In front of what is there.
+    b.edit_group(group, |g| g.nodes.rotate_right(1))?;
+    b.start_free(&first.1, &name)?;
+    b.restore_automatic(&first.1);
+    Ok((b.done("Add node"), first.1))
+}
+
 /// Brings something new into the picture. An effect goes between its group's
 /// composite and output, so that it changes the whole group. What makes a picture by
 /// itself goes to the composite, where it is behind everything that has a row. Does
@@ -672,7 +707,10 @@ pub fn duplicate(scene: &Scene, ids: &[Id]) -> Result<(Transaction, Vec<Id>)> {
             // Just in front of the original.
             match g.rows.iter().position(|r| r == id) {
                 Some(i) => g.rows.insert(i, new.clone()),
-                None => g.nodes.push(new.clone()),
+                None => {
+                    let at = g.nodes.iter().position(|n| n == id).unwrap_or(g.nodes.len());
+                    g.nodes.insert(at, new.clone());
+                }
             }
         })?;
         out.push(new);
@@ -705,6 +743,8 @@ pub fn group_items(scene: &Scene, ids: &[Id], name: &str) -> Result<(Transaction
     let mut group = Group::new(name);
     group.rows = old.rows.iter().filter(|r| picked.contains(r)).cloned().collect();
     group.nodes = old.nodes.iter().filter(|n| chosen.contains(n)).cloned().collect();
+    // Without a row in it, it is only in the graph as well.
+    let has_row = !group.rows.is_empty() || !holds_rows(scene, &home);
     b.push(Edit::Group(id.clone(), Some(Arc::new(group))));
     // In a drawing, the order of the nodes says what is in front.
     let order = composite(scene, &home).filter(|_| !holds_rows(scene, &home)).map(|c| {
@@ -730,7 +770,7 @@ pub fn group_items(scene: &Scene, ids: &[Id], name: &str) -> Result<(Transaction
         let front = chosen_row.or_else(|| g.rows.iter().position(feeds)).unwrap_or(g.rows.len());
         g.rows.retain(|r| !picked.contains(r));
         g.nodes.retain(|n| !chosen.contains(n));
-        g.rows.insert(front, id.clone());
+        if has_row { g.rows.insert(front, id.clone()) } else { g.nodes.insert(0, id.clone()) }
     })?;
 
     // If everything that leaves goes to the same place, it can go through the
@@ -781,8 +821,11 @@ pub fn ungroup(scene: &Scene, id: &Id) -> Result<(Transaction, Vec<Id>)> {
     group.nodes.retain(|n| Some(n) != shown.as_ref());
     let inside: Vec<Id> = members(scene, id).into_iter().filter(|n| Some(*n) != shown.as_ref()).cloned().collect();
     b.edit_group(&home, |g| {
-        let at = g.rows.iter().position(|r| r == id).unwrap_or(0);
-        g.rows.splice(at..=at, group.rows.iter().cloned());
+        // One that is only in the graph has no row.
+        let row = g.rows.iter().position(|r| r == id);
+        let at = row.unwrap_or(0);
+        g.rows.splice(at..at + usize::from(row.is_some()), group.rows.iter().cloned());
+        g.nodes.retain(|n| n != id);
         g.nodes.extend(group.nodes.iter().cloned());
     })?;
     // The group's depth passes to its rows. Nodes have none of their own.

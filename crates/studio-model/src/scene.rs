@@ -239,14 +239,19 @@ impl Scene {
     pub fn effect_at<'a>(&'a self, id: &'a Id, frame: i32) -> Option<Effect<'a>> {
         if let Some((id, node)) = self.nodes.get_key_value(id) {
             if let Some(layer) = self.layer_of(id) {
-                let active = self.active_place(id, frame).filter(|_| !node.draws())?;
-                return Some(Effect { id, node, frame: active.local, looped: active.block.repeats(), cel: None, layer: Some(layer), now: frame });
+                let active = self.active_place(id, frame)?;
+                let cel = node.drawing.as_ref().and_then(|_| self.cel_of(active.block, active.local, frame));
+                return Some(Effect { id, node, frame: active.local, looped: active.block.repeats(), cel, layer: Some(layer), now: frame });
             }
             if let Some((layer, active)) = self.follows(id, frame) {
                 let cel = self.cel_of(active.block, active.local, frame);
                 return Some(Effect { id, node, frame: active.local, looped: active.block.repeats(), cel, layer: Some(layer), now: frame });
             }
-            return Some(Effect { id, node, frame, looped: None, cel: None, layer: None, now: frame });
+            // In a group with a block, it goes by that.
+            if let Some(layer) = self.placed_with(id).and_then(|p| self.layer_of(p)) {
+                return self.effect_inside(layer, id, frame);
+            }
+            return Some(Effect { id, node, frame, looped: None, cel: self.free_cel(id, frame), layer: None, now: frame });
         }
         let (layer, _) = self.layers.get_key_value(id)?;
         let active = self.active_block(id, frame)?;
@@ -308,10 +313,51 @@ impl Scene {
         let mut left = self.groups.len() + 1;
         while let Some(group) = stack.pop().and_then(|id| self.groups.get(id)).filter(|_| left > 0) {
             left -= 1;
-            out.extend(&group.nodes);
-            stack.extend(group.rows.iter().rev().filter(|r| self.groups.contains_key(r)));
+            let (groups, nodes): (Vec<&Id>, Vec<&Id>) = group.nodes.iter().partition(|n| self.groups.contains_key(n));
+            out.extend(nodes);
+            stack.extend(group.rows.iter().filter(|r| self.groups.contains_key(r)).chain(groups).rev());
         }
         out
+    }
+
+    /// What has the same time as something: what a block places that is or holds it.
+    /// Without a block, that is the outermost thing around it that is only in the
+    /// graph, which a block could place.
+    pub fn whole<'a>(&'a self, id: &'a Id) -> &'a Id {
+        if let Some(places) = self.placed_with(id) {
+            return places;
+        }
+        let (mut at, mut found) = (id, id);
+        for _ in 0..=self.groups.len() {
+            let Some(up) = self.group_of(at) else { break };
+            if self.groups[up].nodes.contains(at) {
+                found = at;
+            }
+            at = up;
+        }
+        found
+    }
+
+    /// The cel that a node shows whose drawing has no block. Without one, the first
+    /// one shows on every frame, unless a node times the drawing.
+    pub fn free_cel(&self, node: &Id, now: i32) -> Option<&Id> {
+        let (mut stack, mut seen) = (vec![node], BTreeSet::new());
+        while let Some(id) = stack.pop() {
+            let Some((id, record)) = self.nodes.get_key_value(id).filter(|(id, n)| n.draws() && seen.insert(*id)) else { continue };
+            let Some(drawing) = &record.drawing else {
+                stack.extend(self.timing_sources(id));
+                continue;
+            };
+            let whole = self.whole(id);
+            if self.layer_of(whole).is_some() {
+                continue;
+            }
+            return match self.timed_by(whole) {
+                Some((_, by)) => self.cel_named(whole, by.timing(now)?),
+                None => self.drawings.get(drawing)?.cels.first(),
+            };
+        }
+        None
     }
 
     /// Whether something is in a group, or in a group inside of it.

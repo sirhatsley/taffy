@@ -163,7 +163,8 @@ fn shows(scene: &Scene, id: &Id, frame: i32, depth: u32) -> bool {
         let here = scene.active_block(layer, frame).is_some_and(|a| a.block.places == *id);
         return here && (scene.nodes.contains_key(id) || scene.cel_at(layer, frame).is_some());
     }
-    scene.nodes.contains_key(id) || scene.cel_at(id, frame).is_some()
+    // What is only in the graph is always there.
+    scene.nodes.contains_key(id) || scene.cel_at(id, frame).is_some() || scene.nodes_in(id).into_iter().any(|n| !cmd::is_composite(scene, n))
 }
 
 /// What a node is called: its own name, or else its type.
@@ -221,7 +222,8 @@ impl<'a> Level<'a> {
                 Item { note: if empty { "No drawing on this frame" } else { "Drawing" }.into(), inside: Some(id), ..blank(id, Kind::Source, &group.name) }
             } else if let Some(group) = scene.groups.get(id) {
                 let count = cmd::members(scene, id).into_iter().filter(|n| !cmd::is_composite(scene, n)).count();
-                let note = format!("Group of {count}");
+                let drawing = cmd::is_free(scene, id) && scene.drawing_of(id).is_some();
+                let note = if drawing { "Drawing, not on the timeline".into() } else { format!("Group of {count}") };
                 Item { note, inside: Some(id), ..blank(id, Kind::Group, &group.name) }
             } else if let Some(node) = scene.nodes.get(id) {
                 let kind = type_of(node);

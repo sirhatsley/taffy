@@ -71,6 +71,8 @@ pub enum Refused {
     Expression,
     /// Two groups have a color with the same ID.
     SameColor,
+    /// Several drawings for something without a block to say when each one shows.
+    NotPlaced,
 }
 
 impl fmt::Display for Refused {
@@ -98,6 +100,7 @@ impl fmt::Display for Refused {
             Refused::Loop => write!(f, "That would make a loop"),
             Refused::HasLayers => write!(f, "This preset has layers, which need a place on the timeline. Add it outside of the drawing"),
             Refused::NoPreset => write!(f, "This can't be used as a preset"),
+            Refused::NotPlaced => write!(f, "Put this on the timeline first, with Place node (Shift+P). Without that, it has one drawing for every frame"),
             Refused::TooShort => write!(f, "A block must be at least one frame long"),
         }
     }
@@ -496,11 +499,16 @@ pub fn check_wire(scene: &Scene, from: &Id, output: &str, to: &Id, socket: &str)
     if takes.accepts(gives) { Ok(()) } else { Err(Refused::WrongType { gives, takes }) }
 }
 
-/// Whether something on the timeline has drawings whose timing it can give.
+/// Whether something is only in the graph, and a block could place it.
+pub fn is_free(scene: &Scene, id: &Id) -> bool {
+    scene.layer_of(id).is_none() && scene.group_of(id).is_some_and(|home| scene.groups[home].nodes.contains(id) && holds_rows(scene, home))
+}
+
+/// Whether something has drawings whose timing it can give.
 pub fn gives_timing(scene: &Scene, id: &Id) -> bool {
     ends(scene, id).iter().any(|places| match scene.nodes.get(places) {
         Some(node) => node.drawing.is_some() && scene.gives_timing(&node.kind),
-        None => scene.layer_of(places).is_some() && scene.drawing_of(places).is_some(),
+        None => (scene.layer_of(places).is_some() || is_free(scene, places)) && scene.drawing_of(places).is_some(),
     })
 }
 
@@ -511,8 +519,12 @@ pub fn gives_timing(scene: &Scene, id: &Id) -> bool {
 pub fn connect_value(scene: &Scene, from: &Id, output: &str, to: &Id, socket: &str) -> Result<Transaction> {
     let (mut sources, targets) = (ends(scene, from), ends(scene, to));
     if output == TIMING && scene.groups.contains_key(from) {
-        let layer = scene.layer_of(from).filter(|_| scene.drawing_of(from).is_some()).ok_or(Refused::NotADrawing)?;
-        sources = ends(scene, layer);
+        if !gives_timing(scene, from) {
+            return Err(Refused::NotADrawing);
+        }
+        if let Some(layer) = scene.layer_of(from) {
+            sources = ends(scene, layer);
+        }
         // Something that draws needs the node with the drawings.
         if targets.iter().any(|to| scene.nodes.get(to).is_some_and(|n| n.draws())) {
             let brush = |g: &Id| scene.nodes_in(g).into_iter().find(|n| scene.nodes.get(n).is_some_and(|n| n.drawing.is_some() && scene.gives_timing(&n.kind))).cloned();

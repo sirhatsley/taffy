@@ -118,3 +118,66 @@ fn sounds_go_on_any_layer_and_are_saved() {
     e.undo();
     assert!(cmd::sound(e.scene(), &sound.id).is_some());
 }
+
+#[test]
+fn drawings_from_the_graph_show_everywhere_until_they_are_placed() {
+    let mut e = Editor::new(Scene::new("Shot", 48));
+    let root = Id::root();
+    let brush = run(&mut e, |s| cmd::add_free_drawing(s, &root, Node::new(cmd::STROKE), None));
+    let group = run(&mut e, |s| cmd::add_free_preset(s, &root, &Preset::drawing_id(), "legs", None));
+    // They aren't on the timeline, but in the picture.
+    assert!(e.scene().layers.is_empty() && e.scene().groups[&root].rows.is_empty());
+    let composite = cmd::composite(e.scene(), &root).unwrap();
+    assert_eq!((next(&e, &brush), next(&e, &group)), (vec![composite.clone()], vec![composite.clone()]));
+    let inner = e.scene().main_node(&group).unwrap().clone();
+    let fill = e.scene().nodes_in(&group).into_iter().find(|n| e.scene().nodes[*n].kind == cmd::FILL).unwrap().clone();
+    let cel = |e: &Editor, id: &Id, frame| e.scene().effect_at(id, frame).and_then(|f| f.cel.cloned());
+    let own = cel(&e, &brush, 0);
+    assert!(own.is_some() && (0..48).all(|f| cel(&e, &brush, f) == own));
+    // The parts of a drawing share it.
+    assert!(cel(&e, &inner, 7).is_some() && cel(&e, &inner, 7) == cel(&e, &fill, 30) && cel(&e, &inner, 7) != own);
+    assert_eq!((e.scene().whole(&inner), e.scene().whole(&brush)), (&group, &brush));
+
+    for item in [&brush, &group] {
+        let node = e.scene().main_node(item).unwrap().clone();
+        let before = cel(&e, &node, 0);
+        act(&mut e, |s| cmd::add_keys(s, &node, &[("x", 1.0)], 20));
+        let layer = run(&mut e, |s| cmd::place(s, item, None, "ink", 10, 5));
+        assert_eq!(blocks(&e, &layer), [(10, 15)]);
+        assert_eq!([9, 10, 14, 15].map(|f| e.scene().cel_at(&layer, f).cloned()), [None, before.clone(), before.clone(), None]);
+        assert_eq!(e.scene().nodes[&node].keys["x"][0].frame, 10);
+        // More drawings follow as on any layer, and are made in the same way.
+        act(&mut e, |s| cmd::resize_block(s, &s.layers[&layer].blocks[0], 10));
+        let second = run(&mut e, |s| cmd::cel_for_stroke(s, &layer, 16, true));
+        assert_ne!(Some(&second), before.as_ref());
+        run(&mut e, |s| cmd::add_drawing(s, &layer, 30));
+        assert_eq!(e.scene().nodes.contains_key(e.scene().placed_on(&layer)[1]), e.scene().nodes.contains_key(item));
+        // Without its last block, it is back in the graph with both.
+        let block = e.scene().layers[&layer].blocks[0].clone();
+        act(&mut e, |s| cmd::remove_blocks(s, &[block]));
+        assert!(cmd::is_free(e.scene(), item));
+        assert_eq!((cel(&e, &node, 40), e.scene().nodes[&node].keys["x"][0].frame), (before, 20));
+        assert_eq!(e.scene().drawings[e.scene().drawing_of(item).unwrap()].cels.len(), 2);
+    }
+    // A drawing that was made on the timeline doesn't end up on every frame.
+    let layer = run(&mut e, |s| cmd::add_drawing_layer(s, &root, "a", 3));
+    let (drawing, block) = (on(&e, &layer), e.scene().layers[&layer].blocks[0].clone());
+    act(&mut e, |s| cmd::remove_blocks(s, &[block]));
+    assert!(cmd::parent(e.scene(), &drawing).is_none());
+
+    // A Fill that gets its timing from a Brush in the graph shows with it.
+    let fill = run(&mut e, |s| cmd::add_free_drawing(s, &root, Node::new(cmd::FILL), None));
+    act(&mut e, |s| cmd::connect_value(s, &brush, TIMING, &fill, TIMING));
+    assert_eq!((cel(&e, &fill, 5), e.scene().nodes[&fill].drawing.is_none()), (cel(&e, &brush, 5), true));
+    // Copies, groups and files keep them.
+    let copy = run(&mut e, |s| cmd::duplicate(s, std::slice::from_ref(&group)))[0].clone();
+    assert!(cmd::is_free(e.scene(), &copy));
+    let both = run(&mut e, |s| cmd::group_items(s, &[group.clone(), copy.clone()], "both"));
+    assert!(cmd::is_free(e.scene(), &both) && e.scene().whole(&inner) == &both);
+    let dir = std::env::temp_dir().join(format!("studio-free-{}", Id::new("t")));
+    store::save_scene(&dir, e.scene(), None).unwrap();
+    assert_eq!(&store::load_scene(&dir, &e.scene().info.id).unwrap().value, e.scene());
+    std::fs::remove_dir_all(&dir).unwrap();
+    run(&mut e, |s| cmd::ungroup(s, &both));
+    assert!(cmd::is_free(e.scene(), &group) && !e.scene().groups.contains_key(&both));
+}

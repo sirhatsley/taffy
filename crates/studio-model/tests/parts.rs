@@ -253,7 +253,7 @@ fn drawings_from_before_the_brush_had_a_timing_are_changed_when_they_are_opened(
     store::save_scene(&dir, &old, None).unwrap();
     let path = dir.join("scenes").join(old.info.id.to_string()).join("scene.json");
     let text = std::fs::read_to_string(&path).unwrap();
-    std::fs::write(&path, text.replacen(r#""version": 8"#, r#""version": 7"#, 1)).unwrap();
+    std::fs::write(&path, text.replacen(r#""version": 9"#, r#""version": 7"#, 1)).unwrap();
     let new = store::load_scene(&dir, &old.info.id).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(new.problems.is_empty(), "{:?}", new.problems);

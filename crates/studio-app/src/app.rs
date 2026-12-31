@@ -371,7 +371,9 @@ impl Open {
         // A group stands for what is tagged in it, too.
         if let Some(group) = self.selected.as_ref().filter(|g| scene.groups.contains_key(*g)) {
             let tagged = |n: &&Id| scene.nodes.get(*n).is_some_and(|n| n.tag.is_some() && n.drawing.is_none());
-            let node = scene.nodes_in(group).into_iter().find(tagged).cloned();
+            // A drawing that is only in the graph stands for its Brush.
+            let drawn = Some(group).filter(|g| cmd::is_free(scene, g) && scene.drawing_of(g).is_some()).and_then(|g| scene.main_node(g));
+            let node = drawn.or_else(|| scene.nodes_in(group).into_iter().find(tagged)).cloned();
             (self.part, self.node) = (STROKE.into(), node);
             return;
         }
@@ -478,6 +480,28 @@ impl Open {
     pub fn new_drawing(&mut self) {
         self.player.pause();
         let (scene, frame) = (self.editor.scene(), self.frame());
+        // A second drawing needs a timeline to say when each one shows.
+        if let Some(item) = self.effect_node().filter(|t| t.layer.is_none()).map(|t| scene.whole(&t.id).clone()).filter(|i| cmd::is_free(scene, i) && scene.drawing_of(i).is_some()) {
+            let name = match (scene.groups.get(&item), scene.nodes.get(&item)) {
+                (Some(group), _) => group.name.clone(),
+                (_, Some(node)) => graph::label(self.compiler.registry(), node).to_lowercase(),
+                _ => return,
+            };
+            let change = cmd::place(scene, &item, None, &timeline::free_name(scene, &name), 0, scene.info.length).and_then(|(t, layer)| {
+                let t = if frame > 0 { t.then(scene, |s| Ok(cmd::cel_for_stroke(s, &layer, frame, true)?.0))? } else { t };
+                Ok((Transaction { label: "New drawing".into(), ..t }, layer))
+            });
+            match change {
+                Ok((change, layer)) => {
+                    if self.apply(Ok::<_, String>(change)) {
+                        self.select_row(layer);
+                        self.say(if frame > 0 { "This is on the timeline now, so that each drawing has frames of its own" } else { "This is on the timeline now. Go to another frame and press N for the next drawing" });
+                    }
+                }
+                Err(e) => self.say(e.to_string()),
+            }
+            return;
+        }
         let Ok(layer) = self.layer() else {
             // In a group or an empty scene, it gets a layer.
             let (parent, place) = timeline::above(scene, self.selected.as_ref());
@@ -516,7 +540,7 @@ impl Open {
     /// The effect that is selected instead of a row, if it is there.
     fn effect_node(&self) -> Option<Target> {
         let (scene, id) = (self.editor.scene(), self.node.as_ref()?);
-        if cmd::holds_rows(scene, &cmd::parent(scene, id)?) {
+        if cmd::holds_rows(scene, &cmd::parent(scene, id)?) || scene.placed_with(id).is_none() {
             return Some(Target { id: id.clone(), layer: None });
         }
         // Inside a drawing, it has to be the one on this frame.
@@ -3301,6 +3325,42 @@ mod tests {
         assert_ne!(open.selected.as_ref(), Some(&layer));
         assert_eq!(press(&mut open, Key::E), stroke("brush"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_brush_from_the_graph_is_drawn_with_before_it_is_on_the_timeline() {
+        for preset in [false, true] {
+            let (dir, mut open) = fresh();
+            let mut screen = Screen { ctx: egui::Context::default(), time: 0.0 };
+            for _ in 0..3 {
+                screen.redraw(&mut open, vec![]);
+            }
+            let scene = open.editor.scene().clone();
+            let root = Id::root();
+            let (change, item) = if preset { cmd::add_free_preset(&scene, &root, &Preset::drawing_id(), "legs", None) } else { cmd::add_free_drawing(&scene, &root, Node::new(STROKE), None) }.unwrap();
+            assert!(open.apply(Ok::<_, String>(change)));
+            if preset { open.select_row(item.clone()) } else { open.select_node(item.clone(), None) }
+            let layers = open.editor.scene().layers.len();
+            let brush = open.editor.scene().main_node(&item).unwrap().clone();
+            let strokes = |open: &Open, frame| {
+                let scene = open.editor.scene();
+                scene.effect_at(&brush, frame).and_then(|e| e.cel).map(|c| scene.cels[c].art.as_ref().unwrap().strokes.len())
+            };
+            screen.key(&mut open, Key::B);
+            open.player.seek(5);
+            screen.redraw(&mut open, vec![]);
+            screen.drag(&mut open, &[[400.0, 500.0], [700.0, 600.0], [1000.0, 500.0]]);
+            assert_eq!((strokes(&open, 0), strokes(&open, 30), open.editor.scene().layers.len()), (Some(1), Some(1), layers), "{:?}", open.hint);
+            // The next drawing gives both of them frames.
+            screen.key(&mut open, Key::N);
+            assert_eq!((strokes(&open, 4), strokes(&open, 5), open.editor.scene().layers.len()), (Some(1), Some(0), layers + 1), "{:?}", open.hint);
+            screen.drag(&mut open, &[[400.0, 300.0], [700.0, 200.0]]);
+            assert_eq!((strokes(&open, 4), strokes(&open, 5)), (Some(1), Some(1)));
+            open.undo(false);
+            open.undo(false);
+            assert_eq!((strokes(&open, 30), open.editor.scene().layers.len()), (Some(1), layers));
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[test]

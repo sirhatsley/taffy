@@ -481,8 +481,8 @@ pub fn parts<'a>(registry: &'a Registry, scene: &Scene, layer: &Id) -> Vec<Part<
 /// The length of the first block of a node from the graph, in frames.
 const PLACED: i32 = 24;
 
-/// What can be placed on the timeline again: the effects of a group that are only
-/// in the graph, and what its layers have.
+/// What can be placed on the timeline: what is only in the graph of a group, and again
+/// what its layers have.
 fn placeable(look: Look, group: &Id) -> Vec<(Entry, Id)> {
     let scene = look.scene;
     let Some(record) = scene.groups.get(group) else { return vec![] };
@@ -493,9 +493,12 @@ fn placeable(look: Look, group: &Id) -> Vec<(Entry, Id)> {
         row_name(scene, from).map(String::from).or_else(|| Some(label(look.registry, scene.nodes.get(from)?)))
     };
     for id in &record.nodes {
-        let Some(node) = scene.nodes.get(id) else { continue };
+        let Some(node) = scene.nodes.get(id) else {
+            out.extend(scene.groups.get(id).map(|g| (Entry::new("Only in the graph", &g.name), id.clone())));
+            continue;
+        };
         let effect = look.registry.get(&node.kind, node.kind_version).is_some_and(|t| !matches!(t.role(), Role::Composite | Role::Value));
-        if effect && !node.draws() {
+        if effect && (!node.draws() || node.drawing.is_some()) {
             let name = label(look.registry, node);
             let same = record.nodes.iter().filter(|n| scene.nodes.get(n).is_some_and(|n| n.kind == node.kind)).count();
             let name = input(id).filter(|_| same > 1).map_or(name.clone(), |from| format!("{name} on {from}"));

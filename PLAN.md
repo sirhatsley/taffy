@@ -407,7 +407,7 @@ These keys work while the pointer is over the timeline:
 | On the timeline | Does |
 |---|---|
 | Shift+A, or right-click an empty place | Add a drawing, any node, a layer, a group or a sound. A drawing or an effect goes on the selected layer if there is room and it holds the same kind, and otherwise gets a new layer in front. A right click adds at the frame that was clicked. See "Adding nodes" |
-| Shift+P, or "Place node" | Put a block on this frame with something that exists: an effect that is only in the graph, or a drawing or effect that has blocks already. It always goes on the layer it is on, since nothing can be on two |
+| Shift+P, or "Place node" | Put a block on this frame with something that exists: a drawing, effect or group that is only in the graph, or one that has blocks already. It always goes on the layer it is on, since nothing can be on two |
 | Right-click a block or a name, then "Connect to..." | Connect it to a node in the same group without opening the graph: a drawing to a deformer, or a deformer to a certain composite. An effect that is picked moves to right after what is connected to it, before whatever came next. The list has every input that fits, with a search box. The block of a drawing connects the whole drawing, not only its Brush. The name of a layer connects everything on it |
 | Drag a block | Move it, also to another layer. With Ctrl, copy it |
 | Drag its start or end | Trim it, or hold it for longer |
@@ -422,7 +422,7 @@ These keys work while the pointer is over the timeline:
 
 **Keyframe rows.** Nodes without a block have a row for their keyframes, as soon as they have any: nodes inside drawings, such as Draw On, under their layer, and effects that are only in the graph below the rows of their group. Keyframes there are edited like all others, and a click on the name selects the node. If a layer has several drawings with the same type of node, they share a row. The triangle on the layer hides them, and "Show" → "Keyframes of other nodes" hides all of them. Trimming the start of a drawing leaves its keyframes on the same frames of the scene.
 
-**Always active.** An effect with this switch also works on frames without a block, going on from the block before. That includes frames where its layer has a block with another effect: both apply, and the one with the block comes last. Effects made in the graph have it on, and effects made on the timeline have it off. The switch is on the node and in the block's right-click menu, and a thin line on the timeline shows it. Deleting the last block of such an effect puts it back into the graph alone. Drawings don't have this: they only show in their blocks.
+**Always active.** An effect with this switch also works on frames without a block, going on from the block before. That includes frames where its layer has a block with another effect: both apply, and the one with the block comes last. Effects made in the graph have it on, and effects made on the timeline have it off. The switch is on the node and in the block's right-click menu, and a thin line on the timeline shows it. Deleting the last block of such an effect puts it back into the graph alone. Drawings don't have this: once they have a block, they only show in their blocks. One that was made in the graph goes back there with its last block, with everything that was drawn.
 
 **Keyframes.** Any number on any effect can have them. The diamond beside a setting adds or removes one; I does it for the whole effect. Once a setting is animated, changing it on another frame adds a keyframe there. Keyframes count from the start of the block, so they move with it.
 
@@ -531,7 +531,9 @@ The output itself has one input, so connecting something else replaces what was 
 
 Every node is in the lists of both the graph and the timeline, and can be dragged to both from the Node Library. Where it goes depends on what it is for:
 
-- **Brush, Sketch, Fill and Bitmap** get a layer, because they have drawings that need frames. None of them needs another: a Fill can be drawn with its own Line tool, and has a block and drawings of its own. An empty layer that is selected is used.
+- **Brush, Sketch, Fill and Bitmap** have drawings. None of them needs another: a Fill can be drawn with its own Line tool.
+- **In the graph**, they and the Drawing preset are only added there, without a row on the timeline. Such a thing has one drawing, which shows on every frame and can be drawn on right away. "Place node" gives it a block, starting with that drawing, and N does so as well, since a second drawing needs frames. Its pegs can be used once it is on the timeline.
+- **On the timeline**, they get a layer, or use an empty one that is selected.
 - **To share the drawings of a Brush,** connect its Timing to one of them. That one leaves the timeline and shows on the frames of the Brush. If something was drawn with it already, this is refused, so that nothing gets lost. Added on the timeline beside a Brush, they are connected already.
 - **Drawing Pegs and Draw On** work with a Brush, and say so while they aren't connected to one.
 - **Inside a drawing** there can be any number of each. The first one shares its strokes, sketches, fills and pegs with the others, and a later one, such as "Brush 2", has its own. A preset can go into a drawing, too, and nodes there can be grouped and deleted like anywhere else.

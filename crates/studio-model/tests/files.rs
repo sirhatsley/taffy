@@ -159,9 +159,9 @@ fn newer_files_are_refused() {
     let (dir, (scene, _)) = (Folder::new(), sample());
     store::save_scene(&dir.0, &scene, None).unwrap();
     let path = scene_file(&dir.0, &scene);
-    let text = fs::read_to_string(&path).unwrap().replacen(r#""version": 9"#, r#""version": 10"#, 1);
+    let text = fs::read_to_string(&path).unwrap().replacen(r#""version": 10"#, r#""version": 11"#, 1);
     fs::write(&path, text).unwrap();
-    assert!(matches!(store::load_scene(&dir.0, &scene.info.id), Err(store::Error::TooNew(_, 10))));
+    assert!(matches!(store::load_scene(&dir.0, &scene.info.id), Err(store::Error::TooNew(_, 11))));
 }
 
 #[test]
@@ -302,4 +302,34 @@ fn wires_of_a_layer_go_to_everything_on_it() {
     assert!(copy != id("g-1") && new.drawing_of(&copy) == Some(&id("d-1")), "it has nodes of its own, and shares the drawings");
     assert_eq!(inputs("n-c"), [id("n-5"), id("n-6"), copy].into());
     assert_eq!((new.groups[&id("g-1")].position, new.groups[&id("g-2")].position), (Some([1.0, 2.0]), None));
+}
+
+#[test]
+fn the_rates_of_a_scene_become_a_hold() {
+    let (dir, (scene, _)) = (Folder::new(), sample());
+    let id = &scene.info.id;
+    store::save_scene(&dir.0, &scene, None).unwrap();
+    let path = scene_file(&dir.0, &scene);
+    let text = fs::read_to_string(&path).unwrap();
+    let old = |rates: &str| {
+        let text = text.replacen(r#""version": 10"#, r#""version": 9"#, 1).replacen(r#""length": "#, &format!(r#""rates": {rates}, "length": "#), 1);
+        fs::write(&path, text).unwrap();
+        let loaded = store::load_scene(&dir.0, id).unwrap();
+        assert_eq!(loaded.problems, []);
+        assert!(loaded.value.info.settings.iter().all(|s| s.0 != "rates"));
+        loaded.value
+    };
+    let new = old("[[2, 2], [24, 3], [30, 1]]");
+    let (hold, node) = new.nodes.iter().find(|(_, n)| n.kind == studio_model::commands::HOLD).unwrap();
+    let keys: Vec<_> = node.keys["frames"].iter().map(|k| (k.frame, k.value, k.ease)).collect();
+    assert_eq!(keys, [(2, 2.0, Ease::Hold), (24, 3.0, Ease::Hold), (30, 1.0, Ease::Hold)]);
+    let last: Vec<_> = new.wires.values().filter(|w| w.to == Id::root()).map(|w| &w.from).collect();
+    assert_eq!(last, [hold]);
+    let before: Vec<_> = scene.wires.values().filter(|w| w.to == Id::root()).map(|w| &w.from).collect();
+    assert_eq!(new.wires.values().filter(|w| w.to == *hold).map(|w| &w.from).collect::<Vec<_>>(), before);
+    // Saved again, it stays as it is.
+    store::save_scene(&dir.0, &new, None).unwrap();
+    assert_eq!(store::load_scene(&dir.0, id).unwrap().value.nodes, new.nodes);
+    // Ones all the way need no node.
+    assert_eq!(old("[[0, 1]]").nodes.len(), scene.nodes.len());
 }

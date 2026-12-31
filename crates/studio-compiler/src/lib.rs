@@ -15,6 +15,7 @@ mod drawon;
 mod effects;
 mod geometry;
 mod graph;
+mod hold;
 pub mod lipsync;
 mod media;
 mod moving;
@@ -35,10 +36,10 @@ mod values;
 
 pub use area::Area;
 pub use color::{ColorPicker, Image, Images, PickerInput, Swatches, Widget};
-pub use compile::{Compiler, Frame, Ghost, GpuLayer, GpuShape, Onion, Route, Use};
+pub use compile::{Compiler, Frame, Ghost, GpuLayer, GpuShape, Onion, Pictures, Route, Use};
 pub use geometry::Geometry;
 pub use media::{Clip, Found, Media, MediaFile, MediaIs, MediaKind, Picture, Saved, Want, not_found};
-pub use node::{
+pub use node::{Marks, 
     Done, Job,
     Action, Changes, Control, Data, Drag, Eval, Field, FieldInput, FieldKind, Gesture, Given, GpuType, GpuValue, Handle, Icon, Input,
     Line, Look, MapResult, NodeType, Overlay, PegValue, Pointer, Preview, Registry, Resize, Role, Section, Setting, Shown, Socket, Style, Tool, ToolPreset, Transformation, ValueType, ViewOption,

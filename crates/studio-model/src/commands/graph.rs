@@ -9,8 +9,8 @@ use crate::edit::{Edit, Transaction};
 use crate::json::Value;
 use crate::order::{self, ORDER};
 use crate::record::*;
-use crate::scene::Scene;
-use crate::{Id, Tag};
+use crate::scene::{Scene, SceneInfo};
+use crate::{Ease, Id, Key, Tag};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -96,7 +96,8 @@ pub fn composite(scene: &Scene, group: &Id) -> Option<Id> {
 /// so without wires. Before format 3, effects accepted several wires. Before
 /// format 6, wires ended at layers, and layers could share a drawing. Before format
 /// 8, the parts of a drawing got its strokes instead of its timing, and its pegs
-/// weren't connected to its composite.
+/// weren't connected to its composite. Before format 10, the settings of a scene said
+/// for how many frames its pictures stay.
 pub fn upgrade(scene: &Scene, version: u32) -> Transaction {
     let mut b = Builder::new(scene);
     let groups: Vec<Id> = if version < 2 { scene.groups.keys().cloned().collect() } else { vec![] };
@@ -148,7 +149,70 @@ pub fn upgrade(scene: &Scene, version: u32) -> Transaction {
             }
         }
     }
+    if version < 10 {
+        b.hold_rates();
+    }
     b.done("Upgrade")
+}
+
+/// Puts a Hold right before the output of the scene, so that it holds the whole
+/// picture. Each marker has a frame, and for how many frames pictures stay from there.
+/// Returns the node.
+pub fn hold_all(scene: &Scene, markers: &[(i32, i32)]) -> Result<(Transaction, Id)> {
+    if markers.iter().any(|(_, stay)| *stay < 1) {
+        return Err(Refused::TooShort);
+    }
+    let mut b = Builder::new(scene);
+    let id = b.hold_all(markers);
+    Ok((b.done("Hold pictures"), id))
+}
+
+impl Builder {
+    fn hold_all(&mut self, markers: &[(i32, i32)]) -> Id {
+        let (root, id) = (Id::root(), Id::new("n"));
+        let mut node = Node { always_active: Some(true), ..Node::new(super::HOLD) };
+        let mut keys: Vec<Key> = markers.iter().map(|(frame, stay)| Key::number(*frame, *stay as f32, Ease::Hold)).collect();
+        keys.sort_by_key(|k| k.frame);
+        keys.dedup_by_key(|k| k.frame);
+        node.keys.insert(super::HOLD_FOR.into(), keys);
+        self.push(Edit::Node(id.clone(), Some(Arc::new(node))));
+        // Every scene has its outermost group.
+        let _ = self.edit_group(&root, |g| g.nodes.push(id.clone()));
+        let last = self.unwire(|w| w.to == root && w.is_image());
+        // It takes only one picture.
+        let from = match &last[..] {
+            [] | [_] => last.iter().map(|w| w.from.clone()).collect(),
+            several => {
+                let both = Id::new("n");
+                self.push(Edit::Node(both.clone(), Some(Arc::new(Node::new(super::COMPOSITE)))));
+                let _ = self.edit_group(&root, |g| g.nodes.push(both.clone()));
+                several.iter().for_each(|w| self.wire_once(&w.from, &both, IMAGE, false));
+                vec![both]
+            }
+        };
+        from.iter().for_each(|from: &Id| self.wire_once(from, &id, IMAGE, false));
+        self.wire_once(&id, &root, IMAGE, false);
+        id
+    }
+
+    /// The rates of a scene become a Hold.
+    fn hold_rates(&mut self) {
+        let mut info = SceneInfo::clone(&self.scene.info);
+        let Some(i) = info.settings.iter().position(|(key, _)| key == "rates") else { return };
+        let one = |v: &Value| match v.as_array().ok()? {
+            [from, stay] => {
+                let (from, stay): (i32, i32) = (from.as_int().ok()?, stay.as_int().ok()?);
+                Some((from.max(0), stay.clamp(1, 1000)))
+            }
+            _ => None,
+        };
+        // What makes no sense is left out.
+        let rates: Vec<(i32, i32)> = info.settings.remove(i).1.as_array().map(|all| all.iter().filter_map(one).collect()).unwrap_or_default();
+        self.push(Edit::Info(Arc::new(info)));
+        if rates.iter().any(|r| r.1 > 1) {
+            self.hold_all(&rates);
+        }
+    }
 }
 
 /// Puts an effect right after something, before whatever that went to. So it changes
@@ -560,6 +624,7 @@ pub fn reset_positions(scene: &Scene, level: &Id) -> Result<Transaction> {
 pub fn add_graph_node(scene: &Scene, group: &Id, mut node: Node, position: impl Into<Option<[f32; 2]>>) -> Result<(Transaction, Id)> {
     let mut b = Builder::new(scene);
     let id = Id::new("n");
+    super::count_from_block(scene, group, &mut node);
     node.position = position.into();
     node.always_active.get_or_insert(true);
     b.push(Edit::Node(id.clone(), Some(Arc::new(node))));

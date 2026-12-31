@@ -16,8 +16,9 @@ use std::{fmt, fs, io};
 /// 6, wires go from node to node instead of from layer to layer. See [`upgrade`](crate::commands::upgrade).
 /// Format 4 added pegs, color pickers, and wires for values. Format 7 added
 /// keyframes with handles or a formula, and an order for a composite's inputs. Since
-/// format 9, a group can be only in the graph, among the nodes of the group around it.
-pub const VERSION: u32 = 9;
+/// format 9, a group can be only in the graph, among the nodes of the group around it. Since
+/// format 10, Hold nodes hold pictures instead of the `rates` of a scene.
+pub const VERSION: u32 = 10;
 
 #[derive(Debug)]
 pub enum Error {
@@ -191,10 +192,6 @@ pub fn save_scene(dir: &Path, scene: &Scene, saved: Option<&Scene>) -> Result<()
 
     let info = &scene.info;
     let mut settings: Object = vec![("length".into(), Value::int(info.length.into()))];
-    if !info.rates.is_empty() {
-        let pair = |(from, step): &(i32, i32)| Value::Array(vec![Value::int((*from).into()), Value::int((*step).into())]);
-        settings.push(("rates".into(), Value::Array(info.rates.iter().map(pair).collect())));
-    }
     settings.extend(info.settings.iter().cloned());
     let mut out: Object =
         vec![("name".into(), Value::text(&info.name)), ("settings".into(), Value::Object(settings))];
@@ -258,17 +255,11 @@ impl Record for RawScene {
         }
         let mut f = Fields::new(value)?;
         let name = f.string("name")?;
-        let (length, rates, settings) = f.read("settings", |v| {
+        let (length, settings) = f.read("settings", |v| {
             let mut s = Fields::new(v)?;
-            let rates = s.read_or("rates", vec![], |v| {
-                json::list(&v, |pair| match pair.as_array()? {
-                    [from, step] => Ok((from.as_int()?, step.as_int()?)),
-                    _ => json::err("expected [frame, step]"),
-                })
-            })?;
-            Ok((s.read("length", |v| v.as_int())?, rates, s.rest()))
+            Ok((s.read("length", |v| v.as_int())?, s.rest()))
         })?;
-        let mut scene = Scene::empty(SceneInfo { id: Id::root(), name, length, rates, settings, extra: vec![] });
+        let mut scene = Scene::empty(SceneInfo { id: Id::root(), name, length, settings, extra: vec![] });
         scene.nodes = table(&mut f, "nodes")?;
         scene.wires = table(&mut f, "wires")?;
         scene.groups = table(&mut f, "groups")?;

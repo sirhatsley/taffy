@@ -1,4 +1,4 @@
-//! Nodes that show part of a drawing, the onion skin, and frame rates.
+//! Nodes that show part of a drawing, and the onion skin.
 
 use super::{BITMAP, Builder, Refused, Result, get, parent};
 use crate::edit::{Edit, Transaction};
@@ -335,47 +335,16 @@ pub fn set_onion_markers(scene: &Scene, mut markers: Vec<Marker>) -> Transaction
 }
 
 /// Makes the onion skin always show the picture on a frame, or stops that. A
-/// picture that stays for more frames has one marker, on its first frame.
-pub fn toggle_onion_marker(scene: &Scene, frame: i32) -> Transaction {
-    let picture = scene.shown_frame(frame);
+/// picture that stays for more frames has one marker, on its first frame, which
+/// `first` finds.
+pub fn toggle_onion_marker(scene: &Scene, frame: i32, first: impl Fn(i32) -> i32) -> Transaction {
+    let picture = first(frame);
     let mut markers = scene.info.onion_markers();
     let count = markers.len();
-    // There can be more than one, if the frame rate changed since.
-    markers.retain(|m| scene.shown_frame(m.at) != picture);
+    // There can be more than one, if something else is held since.
+    markers.retain(|m| first(m.at) != picture);
     if markers.len() == count {
         markers.push(Marker::new(picture));
     }
     set_onion_markers(scene, markers)
-}
-
-fn with_rates(scene: &Scene, label: &str, change: impl FnOnce(&mut Vec<(i32, i32)>)) -> Transaction {
-    let mut info = SceneInfo::clone(&scene.info);
-    change(&mut info.rates);
-    info.rates.sort_unstable();
-    Transaction::new(label, vec![Edit::Info(Arc::new(info))])
-}
-
-/// Changes for how many frames each picture stays, from a frame up to the next
-/// change.
-pub fn set_rate(scene: &Scene, frame: i32, step: i32) -> Result<Transaction> {
-    if step < 1 || frame < 0 {
-        return Err(Refused::TooShort);
-    }
-    Ok(with_rates(scene, "Change frame rate", |rates| {
-        rates.retain(|r| r.0 != frame);
-        rates.push((frame, step));
-    }))
-}
-
-pub fn remove_rate(scene: &Scene, frame: i32) -> Result<Transaction> {
-    Ok(with_rates(scene, "Remove frame rate", |rates| rates.retain(|r| r.0 != frame)))
-}
-
-/// Moves a change of rate to another frame. It replaces one that is there.
-pub fn move_rate(scene: &Scene, from: i32, to: i32) -> Result<Transaction> {
-    let step = scene.info.rates.iter().find(|r| r.0 == from).ok_or(Refused::NotHere)?.1;
-    Ok(with_rates(scene, "Move frame rate", |rates| {
-        rates.retain(|r| r.0 != from && r.0 != to.max(0));
-        rates.push((to.max(0), step));
-    }))
 }

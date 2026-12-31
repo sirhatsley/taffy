@@ -97,6 +97,7 @@ fn sample(p: vec2f, ctx: Ctx) -> vec4f {
 |---|---|
 | Source | Has no input |
 | PerLayer | Preserves depth: runs separately on each layer of its input |
+| Retime | The same, but its input can be from another frame, which `input_frame(eval)` returns |
 | Flatten | Takes its whole input as one layer |
 | Composite | Puts its inputs on top of each other. They stay separate layers unless its `flatten` setting is on |
 | Value | Makes no image and has no shader. It only has outputs for values |
@@ -228,7 +229,15 @@ A few large shared buffers are used because WebGPU limits how many a shader can 
 
 ### Held pictures and the onion skin
 
-`Compiler::compile` first asks `Scene::shown_frame` which frame shows, since the animation can run at a lower rate than the project. Everything after that only knows the frame it is given.
+A node of the role Retime asks for its input on another frame. Hold is one, and a plugin can be, too. Everything before it is walked on that frame, and nothing there can tell. In the shader, the node passes on a `ctx` whose `time` is that frame, so that noise stands still as well.
+
+Tools need the same frames the other way round:
+
+- `Compiler::shown_frame(scene, id, frame)` is the frame that something is asked for while the scene shows `frame`. It follows the wires to the output, and then applies each Retime node on the way back. Cels, keyframes and values go by this one.
+- `Compiler::route` takes the frame of the scene. Each node on the way has the values of the frame that it is asked for, which can differ between them.
+- `Compiler::pictures` says on which frames something gets another picture. The onion skin counts with it.
+
+`Frame::is_same_picture` tells whether a frame has to be drawn again. A frame whose shaders use the time (`Frame::moves`) always has to.
 
 For the onion skin, the scene is walked again for each other frame, with only the drawings on layers that are included. The results go behind the current ones of the same layer. Anything that would draw exactly the same is left out.
 

@@ -125,22 +125,31 @@ struct Answer {
     problems: BTreeSet<Problem>,
 }
 type Found = HashMap<Key, Answer>;
+/// The frame that things are asked for on a frame of the scene. See `Walker::shown`.
+#[derive(Default)]
+pub(crate) struct Asked {
+    pub frames: HashMap<(Id, i32), i32>,
+    pub pictures: HashMap<Option<Id>, crate::compile::Pictures>,
+}
 
 /// Values that inputs had in recent scenes. A spring asks for every frame before
 /// this one, so they are kept for as long as the scene doesn't change.
 #[derive(Default)]
-pub(crate) struct Known(Vec<(Scene, Found)>);
+pub(crate) struct Known(Vec<(Scene, Found, Asked)>);
 
 impl Known {
     /// A stroke that is being drawn has a scene of its own, so keep a few.
-    fn of(&mut self, scene: &Scene) -> &mut Found {
-        let i = self.0.iter().position(|(s, _)| s.is_same(scene)).unwrap_or_else(|| {
+    fn of(&mut self, scene: &Scene) -> &mut (Scene, Found, Asked) {
+        let i = self.0.iter().position(|k| k.0.is_same(scene)).unwrap_or_else(|| {
             self.0.truncate(2);
-            self.0.push((scene.clone(), Found::new()));
+            self.0.push((scene.clone(), Found::new(), Asked::default()));
             self.0.len() - 1
         });
         self.0.swap(0, i);
-        &mut self.0[0].1
+        &mut self.0[0]
+    }
+    pub fn asked(&mut self, scene: &Scene) -> &mut Asked {
+        &mut self.of(scene).2
     }
     pub fn forget(&mut self) {
         self.0.clear();
@@ -181,6 +190,9 @@ pub(crate) struct Walker<'a> {
     editing: Option<&'a BTreeMap<String, bool>>,
     files: Files<'a>,
     pub problems: BTreeSet<Problem>,
+    /// Whether any node takes its input from another frame. Without one, everything is
+    /// on the same frame.
+    retimes: bool,
 }
 
 /// What nodes with files need to know.
@@ -225,7 +237,9 @@ impl<'a> Walker<'a> {
                 }
             }
         }
+        let retimes = retimers(scene, registry).next().is_some();
         let mut walker = Walker {
+            retimes,
             scene,
             registry,
             shapes,
@@ -235,7 +249,7 @@ impl<'a> Walker<'a> {
             inner,
             values,
             colors,
-            known: known.of(scene),
+            known: &mut known.of(scene).1,
             asking: vec![],
             bypassed,
             tool,
@@ -306,6 +320,7 @@ impl<'a> Walker<'a> {
                 // Effects on one layer that are active together follow each other.
                 let chain = self.chain(id, frame);
                 let before = chain.iter().position(|c| *c == id).and_then(|i| chain[..i].last().copied());
+                let frame = self.input_frame(id, frame);
                 let input = match before {
                     Some(before) => {
                         let z = scene.layers[layer].z;
@@ -329,13 +344,25 @@ impl<'a> Walker<'a> {
         if scene.groups.contains_key(id) {
             return if bypassed { vec![] } else { self.group(id, frame, depth) };
         }
-        let input = self.wired(id, frame, depth);
+        let from = self.input_frame(id, frame);
+        let input = self.wired(id, from, depth);
         match self.place_of(id, frame) {
             Some(place) => self.node(id, place, input, depth),
             // Its drawing isn't on this frame.
             None if scene.nodes.get(id).is_some_and(|n| !n.draws()) => input,
             None => vec![],
         }
+    }
+
+    /// The frame that a node takes its input from, given its own.
+    fn input_frame(&mut self, id: &'a Id, frame: i32) -> i32 {
+        if !self.retimes || self.bypassed.contains(id) {
+            return frame;
+        }
+        let Some(node) = self.scene.nodes.get(id) else { return frame };
+        let retimes = self.registry.get(&node.kind, node.kind_version).is_some_and(|k| k.role() == Role::Retime);
+        let Some(place) = self.place_of(id, frame).filter(|p| retimes && (p.block.is_some() || node.always_active != Some(false))) else { return frame };
+        self.eval(id, place, View::default(), CelShapes::none(), |node, eval| node.input_frame(eval)).unwrap_or(frame)
     }
 
     /// Where a node is on a frame: in its own block, or else in that of the group it is
@@ -476,7 +503,7 @@ impl<'a> Walker<'a> {
                 }
                 vec![Item { z: 0, layer: place.layer.cloned(), expr: with(values, None) }]
             }
-            Role::PerLayer => {
+            Role::PerLayer | Role::Retime => {
                 let each = |i: Item| Item { expr: with(values.clone(), Some(Box::new(i.expr))), ..i };
                 input.into_iter().map(each).collect()
             }
@@ -585,6 +612,7 @@ impl<'a> Walker<'a> {
             pointer: view.pointer,
             shapes,
             keys: &node.keys,
+            settings: kind.settings(),
             looped: place.block.and_then(Block::repeats),
             cel: shown.map(|c| c.1),
             cel_id: shown.map(|c| c.0),
@@ -728,8 +756,7 @@ impl<'a> Walker<'a> {
             stack.extend(next.filter(|to| avoid.insert(to)).collect::<Vec<_>>());
         }
         let mut steps = vec![];
-        let stop = Stop { until, avoid };
-        self.climb(node, frame, 0, &stop, &mut steps)
+        self.climb(node, 0, &mut Way::new(frame, Stop { until, avoid }), &mut steps)
             .map_err(|_| if until.is_some() { format!("\"{name}\" isn't in what is connected here") } else { format!("the drawing with \"{name}\" isn't in the picture") })?;
         let registry = self.registry;
         let map = |p: [f32; 2]| {
@@ -770,8 +797,10 @@ impl<'a> Walker<'a> {
     /// The nodes between a layer's drawing and the scene's output, starting at
     /// the drawing. For an effect, they start after it, and for a node inside
     /// the drawing, after that. Takes the first route that works if there are several.
+    /// `frame` is the one that the scene shows.
     pub fn route(&mut self, layer: &Id, inside: Option<&Id>, frame: i32) -> Result<Vec<Step>, String> {
         let scene = self.scene;
+        let (scene_frame, frame) = (frame, self.shown(inside.unwrap_or(layer), frame));
         // A layer stands for what it shows.
         let shown = match scene.layers.get_key_value(layer) {
             Some((layer, _)) => scene.active_block(layer, frame).map(|a| &a.block.places).or(scene.placed_on(layer).first().copied()),
@@ -793,14 +822,14 @@ impl<'a> Walker<'a> {
         if let Some(places) = scene.follows(id, frame).map(|f| &f.1.block.places).filter(|_| self.makes_values(id))
             && let Some((layer, _)) = scene.layers.get_key_value(scene.layer_of(places).unwrap_or(places))
         {
-            return self.route(layer, None, frame);
+            return self.route(layer, None, scene_frame);
         }
         if inside.is_none() && self.makes_values(id) {
             // Its values count where they are used. Nothing uses the picture
             // itself, so without that, it is about the finished one.
             let users: Vec<&Id> = scene.wires.values().filter(|w| w.from == *id && !w.is_picture()).map(|w| &w.to).filter(|to| !self.makes_values(to)).collect();
             for user in users {
-                if self.climb(user, frame, 0, &Stop::default(), &mut steps).is_ok() {
+                if self.climb(user, 0, &mut Way::new(scene_frame, None), &mut steps).is_ok() {
                     return Ok(steps);
                 }
                 steps.clear();
@@ -820,49 +849,159 @@ impl<'a> Walker<'a> {
         if inside.is_some() && placed.is_none() {
             return Err("this node isn't used on this frame".into());
         }
-        self.climb(placed.unwrap_or(id), frame, 0, &Stop::default(), &mut steps)?;
+        self.climb(placed.unwrap_or(id), 0, &mut Way::new(scene_frame, None), &mut steps)?;
         Ok(steps)
     }
 
-    fn climb(
-        &mut self,
-        id: &'a Id,
-        frame: i32,
-        depth: u32,
-        stop: &Stop,
-        steps: &mut Vec<Step>,
-    ) -> Result<(), String> {
+    /// The frame that something is asked for while the scene shows `frame`. That is an
+    /// earlier one before a node that holds it. What isn't in the picture, and has no
+    /// values that something in it uses, is on the frame of the scene.
+    pub fn shown(&mut self, id: &Id, frame: i32) -> i32 {
+        let scene = self.scene;
+        if !self.retimes {
+            return frame;
+        }
+        self.steps = 0;
+        let mut way = Way::new(frame, None);
+        if let Some((layer, _)) = scene.layers.get_key_value(id) {
+            // It goes by the block that shows, which can be another one than the scene
+            // would have on this frame.
+            let mut first = None;
+            for places in scene.active_block(layer, frame).map(|a| &a.block.places).into_iter().chain(scene.placed_on(layer)) {
+                let Some(at) = self.own_frame(places, &mut way) else { continue };
+                if scene.active_block(layer, at).is_some_and(|a| a.block.places == *places) {
+                    return at;
+                }
+                first.get_or_insert(at);
+            }
+            if let Some(at) = first {
+                return at;
+            }
+            // A new drawing will go to the composite.
+            let next = cmd::parent(scene, layer).and_then(|g| cmd::composite(scene, &g)).and_then(|id| scene.nodes.get_key_value(&id));
+            return next.and_then(|(id, _)| Some((id, self.own_frame(id, &mut way)?))).map_or(frame, |(id, at)| self.input_frame(id, at));
+        }
+        let id = scene.nodes.get_key_value(id).map(|n| n.0).or_else(|| scene.groups.get_key_value(id).map(|g| g.0));
+        id.and_then(|id| self.own_frame(id, &mut way)).unwrap_or(frame)
+    }
+
+    /// The frame that a node or group itself is asked for, if it is on the way.
+    fn own_frame(&mut self, id: &'a Id, way: &mut Way<'a>) -> Option<i32> {
+        let Some(after) = self.asked(id, 0, way) else {
+            // Values are for the nodes that use them, on their frames.
+            if way.values.contains(id) || way.stop.until.is_some() {
+                return None;
+            }
+            way.values.insert(id);
+            let scene = self.scene;
+            let users: Vec<&'a Id> = scene.wires.values().filter(|w| w.from == *id && !w.is_picture()).map(|w| &w.to).collect();
+            return users.into_iter().find_map(|user| self.own_frame(user, way));
+        };
+        // Effects that follow each other on its layer.
+        let chain = self.chain(id, after);
+        let own = chain.iter().position(|c| *c == id).map_or(chain.len(), |i| i + 1);
+        Some(chain[own..].iter().rev().fold(after, |at, c| self.input_frame(c, at)))
+    }
+
+    /// The frame that the output of something is asked for, at the end of the effects
+    /// that follow each other on its layer. `None` if it isn't on the way.
+    fn asked(&mut self, id: &'a Id, depth: u32, way: &mut Way<'a>) -> Option<i32> {
         self.steps += 1;
-        if stop.until == Some(id) || stop.until.is_none() && *id == Id::root() {
+        if way.stop.until == Some(id) || way.stop.until.is_none() && *id == Id::root() {
+            return Some(way.frame);
+        }
+        if let Some(known) = way.known.get(id) {
+            return *known;
+        }
+        if depth > MAX_DEPTH || self.steps > MAX_STEPS {
+            return None;
+        }
+        // For a loop.
+        way.known.insert(id, None);
+        let mut best = None;
+        for (to, through) in self.ways(id) {
+            let found = if way.stop.avoid.contains(to) && way.stop.until.is_none() {
+                Some((way.frame, false))
+            } else {
+                self.asked_past(to, through, depth, way)
+            };
+            let Some((frame, passes)) = found else { continue };
+            // The way through what is active comes first.
+            let rank = (!through, passes);
+            if best.is_none_or(|(before, _)| rank < before) {
+                best = Some((rank, frame));
+            }
+        }
+        let found = best.map(|b| b.1);
+        way.known.insert(id, found);
+        found
+    }
+
+    /// The frame that is asked for before something that comes next on the way, and
+    /// whether that does nothing there.
+    fn asked_past(&mut self, to: &'a Id, through: bool, depth: u32, way: &mut Way<'a>) -> Option<(i32, bool)> {
+        // It can end between effects that follow each other.
+        let ends = way.stop.until.filter(|_| through).filter(|end| self.layers.contains_key(to) && self.chain(to, way.frame).contains(end));
+        let after = if ends.is_some() { way.frame } else { self.asked(to, depth + 1, way)? };
+        let passes = self.passes(to, after);
+        if !through || self.scene.groups.contains_key(to) {
+            return Some((after, passes));
+        }
+        let mut chain = if passes { vec![to] } else { self.chain(to, after) };
+        chain.truncate(ends.and_then(|end| chain.iter().position(|c| *c == end)).map_or(chain.len(), |i| i + 1));
+        Some((chain.into_iter().rev().fold(after, |at, c| self.input_frame(c, at)), passes))
+    }
+
+    /// Where the picture of something goes, and whether it goes through that. Something
+    /// can also be seen by what it cuts out of something else.
+    fn ways(&self, id: &Id) -> Vec<(&'a Id, bool)> {
+        let all = || self.scene.wires.values().map(|w| &**w).filter(|w| w.from == *id && w.is_picture());
+        all().filter(|w| w.is_image()).map(|w| (&w.to, true)).chain(all().filter(|w| !w.is_image()).map(|w| (&w.to, false))).collect()
+    }
+
+    /// Collects the nodes from something up to where the way ends, each with its values
+    /// on the frame that it is asked for.
+    fn climb(&mut self, id: &'a Id, depth: u32, way: &mut Way<'a>, steps: &mut Vec<Step>) -> Result<(), String> {
+        self.steps += 1;
+        if way.stop.until == Some(id) || way.stop.until.is_none() && *id == Id::root() {
             return Ok(());
         }
         if depth > MAX_DEPTH || self.steps > MAX_STEPS {
             return Err("the graph is too large or contains a loop".into());
         }
         let scene = self.scene;
-        // Something can also be seen by what it cuts out of something else.
-        let (images, mattes): (Vec<&Wire>, Vec<&Wire>) = scene.wires.values().map(|w| &**w).filter(|w| w.from == *id && w.is_picture()).partition(|w| w.is_image());
         let mut failure = "this layer isn't connected to the picture".to_string();
+        let mut ways = vec![];
+        for (to, through) in self.ways(id) {
+            // Without a node that holds pictures, this is the same everywhere.
+            let ends = way.stop.until.filter(|end| self.retimes && through && self.layers.contains_key(to) && self.chain(to, way.frame).contains(end));
+            let frame = if self.retimes && ends.is_none() { self.asked(to, 0, way).unwrap_or(way.frame) } else { way.frame };
+            ways.push((to, through, frame));
+        }
         // The way through what is active comes first.
-        let mut ways: Vec<(&Id, bool)> = images.into_iter().map(|w| (&w.to, true)).chain(mattes.into_iter().map(|w| (&w.to, false))).collect();
-        ways.sort_by_key(|(to, through)| (!through, self.passes(to, frame)));
-        for (to, through) in ways {
-            if stop.avoid.contains(to) && stop.until.is_none() {
+        ways.sort_by_key(|(to, through, frame)| (!through, self.passes(to, *frame)));
+        for (to, through, frame) in ways {
+            if way.stop.avoid.contains(to) && way.stop.until.is_none() {
                 return Ok(());
             }
             let before = steps.len();
             let mut next = to;
-            let mut nodes = vec![];
+            let mut nodes: Vec<(&'a Id, Place<'a>)> = vec![];
             if scene.groups.contains_key(to) {
                 // This is the output of the group that it is in.
             } else if self.layers.contains_key(to) {
                 if !self.passes(to, frame) {
                     let mut chain = if through { self.chain(to, frame) } else { vec![to] };
                     // It may only go as far as one of them.
-                    let end = chain.iter().position(|c| stop.until == Some(*c)).map_or(chain.len(), |i| i + 1);
+                    let end = chain.iter().position(|c| way.stop.until == Some(*c)).map_or(chain.len(), |i| i + 1);
                     chain.truncate(end);
                     next = chain.last().copied().unwrap_or(to);
-                    nodes = chain.into_iter().filter_map(|id| Some((id, self.placed(id, frame)?))).collect();
+                    let mut at = frame;
+                    for id in chain.into_iter().rev() {
+                        nodes.extend(self.placed(id, at).map(|place| (id, place)));
+                        at = self.input_frame(id, at);
+                    }
+                    nodes.reverse();
                 }
             } else {
                 nodes.extend(self.place_of(to, frame).map(|place| (to, place)));
@@ -872,7 +1011,7 @@ impl<'a> Walker<'a> {
                     steps.push(Step { kind, values });
                 }
             }
-            match self.climb(next, frame, depth + 1, stop, steps) {
+            match self.climb(next, depth + 1, way, steps) {
                 Ok(()) => return Ok(()),
                 Err(e) => failure = e,
             }
@@ -880,6 +1019,48 @@ impl<'a> Walker<'a> {
         }
         Err(failure)
     }
+
+    /// The frame that a node takes its input from on a frame of the scene.
+    pub fn input_on(&mut self, id: &Id, frame: i32) -> i32 {
+        let at = self.shown(id, frame);
+        self.scene.nodes.get_key_value(id).map_or(at, |(id, _)| self.input_frame(id, at))
+    }
+
+    /// For each frame, the first one that shows the same picture of something. Without
+    /// anything, that is of all drawings together.
+    pub fn pictures(&mut self, of: Option<&Id>) -> Vec<i32> {
+        let holds: Vec<&'a Id> = retimers(self.scene, self.registry).collect();
+        // Everything before one of them.
+        let mut held: BTreeSet<&Id> = BTreeSet::new();
+        let mut stack = holds.clone();
+        while let Some(id) = stack.pop() {
+            stack.extend(self.inputs.get(id).into_iter().flatten().copied().filter(|i| held.insert(*i)));
+        }
+        let source = |n: &Node| self.registry.get(&n.kind, n.kind_version).is_some_and(|k| k.role() == Role::Source);
+        // A source that nothing holds can change on every frame.
+        let used = |id: &&'a Id| self.inputs.values().any(|from| from.contains(id));
+        let free = self.scene.nodes.iter().any(|(id, n)| source(n) && !held.contains(id) && used(&id));
+        let mut out: Vec<i32> = vec![];
+        let mut before = None;
+        for frame in 0..self.scene.info.length.max(0) {
+            let key: Vec<i32> = match of {
+                Some(id) => vec![self.shown(id, frame)],
+                None if free => vec![frame],
+                None => holds.iter().map(|id| self.input_on(id, frame)).collect(),
+            };
+            let same = before.as_ref() == Some(&key);
+            out.push(if same { out[out.len() - 1] } else { frame });
+            before = Some(key);
+        }
+        out
+    }
+}
+
+/// The nodes that take their input from another frame.
+pub(crate) fn retimers<'a>(scene: &'a Scene, registry: &'a Registry) -> impl Iterator<Item = &'a Id> {
+    // This is asked often, and there are few such types.
+    let kinds: Vec<(&str, u32)> = registry.types().filter(|t| t.role() == Role::Retime).map(|t| (t.id(), t.version())).collect();
+    scene.nodes.iter().filter(move |(_, n)| kinds.iter().any(|k| *k == (&*n.kind, n.kind_version))).map(|(id, _)| id)
 }
 
 /// Where to stop on the way to the picture.
@@ -887,6 +1068,23 @@ impl<'a> Walker<'a> {
 struct Stop<'a> {
     until: Option<&'a Id>,
     avoid: BTreeSet<&'a Id>,
+}
+
+/// A way from something to the picture, or to where it stops.
+struct Way<'a> {
+    stop: Stop<'a>,
+    /// The frame at its end.
+    frame: i32,
+    /// The frames that were worked out already.
+    known: BTreeMap<&'a Id, Option<i32>>,
+    /// Nodes whose values were looked for.
+    values: BTreeSet<&'a Id>,
+}
+
+impl<'a> Way<'a> {
+    fn new(frame: i32, stop: impl Into<Option<Stop<'a>>>) -> Way<'a> {
+        Way { stop: stop.into().unwrap_or_default(), frame, known: BTreeMap::new(), values: BTreeSet::new() }
+    }
 }
 
 /// Highest z first. Equal depths keep their order.

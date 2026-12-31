@@ -35,10 +35,6 @@ pub struct SceneInfo {
     pub name: String,
     /// Length in frames.
     pub length: i32,
-    /// Where the animation changes to another rate: the frame, and for how many
-    /// frames each picture stays. In order of the frames. Before the first one,
-    /// every frame is a new picture.
-    pub rates: Vec<(i32, i32)>,
     /// Unknown settings, kept for other versions and plugins.
     pub settings: Object,
     pub extra: Object,
@@ -151,7 +147,7 @@ pub struct Effect<'a> {
 
 impl Scene {
     pub fn new(name: &str, length: i32) -> Scene {
-        let info = SceneInfo { id: Id::new("sc"), name: name.into(), length, rates: vec![], settings: vec![], extra: vec![] };
+        let info = SceneInfo { id: Id::new("sc"), name: name.into(), length, settings: vec![], extra: vec![] };
         let mut scene = Scene::empty(info);
         Arc::make_mut(&mut scene.groups).insert(Id::root(), Arc::new(Group::new(name)));
         scene.with(&crate::commands::upgrade(&scene, 1))
@@ -180,36 +176,6 @@ impl Scene {
             scene.apply(edit.clone());
         }
         scene
-    }
-
-    /// For how many frames each picture stays at a frame, and since when. The
-    /// animation is "on twos" where this is 2.
-    pub fn rate_at(&self, frame: i32) -> (i32, i32) {
-        let found = self.info.rates.iter().rev().find(|(from, _)| *from <= frame);
-        found.map_or((0, 1), |(from, step)| (*from, (*step).max(1)))
-    }
-
-    /// The frame that shows on a frame, which is an earlier one while a picture
-    /// stays. Everything that draws or edits a frame goes by this one.
-    pub fn shown_frame(&self, frame: i32) -> i32 {
-        let (from, step) = self.rate_at(frame);
-        if step == 1 { frame } else { from + (frame - from) / step * step }
-    }
-
-    /// The frame of the picture that comes some pictures later, or earlier.
-    pub fn shown_after(&self, frame: i32, pictures: i32) -> i32 {
-        let mut at = self.shown_frame(frame);
-        for _ in 0..pictures.unsigned_abs() {
-            at = if pictures < 0 {
-                self.shown_frame(at.saturating_sub(1))
-            } else {
-                let (from, step) = self.rate_at(at);
-                let next = at.saturating_add(if at < from { 1 } else { step });
-                // The next rate can start sooner.
-                self.info.rates.iter().map(|r| r.0).find(|start| *start > at).map_or(next, |start| next.min(start))
-            };
-        }
-        at
     }
 
     /// Whether this is the same snapshot. Quick, but scenes that were changed

@@ -1,5 +1,6 @@
 mod keys;
 mod marks;
+mod stretches;
 mod sound;
 
 use crate::controls::{KEYED, paint_icon, ease_menu, paint_key};
@@ -18,12 +19,13 @@ use eframe::egui::{
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
-use studio_compiler::{Icon, MediaKind, NodeType, Registry, Role};
+use studio_compiler::{Compiler, Icon, MediaKind, NodeType, Pictures, Registry, Role};
 use studio_model::commands::{self as cmd, Holds, Place};
 use studio_model::{Block, Ease, Effect, Id, Key as Keyframe, Node, Preset, Scene, Tag, Transaction};
 
 use keys::{Animated, Copied, node_keys};
-pub use marks::{Shows, rate_name};
+use stretches::marker_menu;
+pub use marks::Shows;
 
 const NAMES: f32 = 190.0;
 const RULER: f32 = 24.0;
@@ -101,6 +103,7 @@ fn new_rows(ui: &mut Ui, above: Option<&Id>, scene: &Scene, actions: &mut Vec<Ac
 #[derive(Clone, Copy)]
 pub struct Look<'a> {
     pub scene: &'a Scene,
+    pub compiler: &'a Compiler,
     pub registry: &'a Registry,
     /// The layer that tools work on, or a group.
     pub selected: Option<&'a Id>,
@@ -116,6 +119,28 @@ pub struct Look<'a> {
     pub rate: [u32; 2],
     /// Whether importing only refers to files.
     pub refers: bool,
+}
+
+impl Look<'_> {
+    /// The frame that something is on while the scene shows another one, which is an
+    /// earlier one where its picture is held.
+    fn at(&self, id: &Id, frame: i32) -> i32 {
+        self.compiler.shown_frame(self.scene, id, frame)
+    }
+    /// The same for something new to draw on, which goes to the selected layer or to
+    /// what gathers the drawings beside it.
+    fn drawn_at(&self, frame: i32) -> i32 {
+        if let Some(layer) = self.selected.filter(|id| self.scene.layers.contains_key(*id)) {
+            return self.at(layer, frame);
+        }
+        cmd::composite(self.scene, &above(self.scene, self.selected).0).map_or(frame, |id| self.at(&id, frame))
+    }
+}
+
+/// Which frames show the same picture of a layer or group. Without one, or for an
+/// effect, this is about all drawings.
+pub fn pictures(compiler: &Compiler, scene: &Scene, of: Option<&Id>) -> Pictures {
+    compiler.pictures(scene, of.filter(|id| cmd::layer_holds(scene, id) != Some(Holds::Effects)))
 }
 
 /// What the mouse is doing. Frames are where it started.
@@ -207,14 +232,12 @@ pub struct Timeline {
     menu_node: Option<Id>,
     pub shows: Shows,
     pub onion: onion::Settings,
-    /// The frame where the menu of the markers or the frame rate is for.
+    /// The frame that the menu of the markers is for.
     marked: i32,
     /// Whether that menu is for the lane with fixed markers.
     marked_fixed: bool,
     /// The playhead is being dragged by its handle between the markers.
     moving_head: bool,
-    /// A change of the frame rate that is being dragged: from where, and to.
-    moved_rate: Option<(i32, i32)>,
     hovered: bool,
 }
 
@@ -255,7 +278,7 @@ impl New {
             Item::Preset(id) if *id == Preset::drawing_id() => New::Drawing,
             Item::Preset(id) => New::Preset(id.clone()),
             Item::Kind(kind) if kind == cmd::BITMAP => New::Bitmap,
-            Item::Kind(kind) => New::Node(new_node(look.registry.types().find(|t| t.id() == kind)?, look.page, look.scene.shown_frame(frame))),
+            Item::Kind(kind) => New::Node(new_node(look.registry.types().find(|t| t.id() == kind)?, look.page, frame)),
         })
     }
 }
@@ -587,7 +610,6 @@ impl Timeline {
             marked_fixed: false,
             moving_head: false,
             marked: 0,
-            moved_rate: None,
             hovered: false,
             wanted: None,
             tops: vec![],
@@ -619,8 +641,8 @@ impl Timeline {
     pub fn ui(&mut self, ui: &mut Ui, look: Look, player: &mut Player) -> Vec<Action> {
         let mut actions = vec![];
         let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
-        let [markers, rates] = self.marks_height();
-        let split = pos2((rect.left() + NAMES).min(rect.center().x), rect.top() + markers + RULER + rates);
+        let markers = self.marks_height();
+        let split = pos2((rect.left() + NAMES).min(rect.center().x), rect.top() + markers + RULER);
         let across = |top: f32, height: f32| Rect::from_min_max(pos2(split.x, top), pos2(rect.right(), top + height));
         let ruler = across(rect.top() + markers, RULER);
         let names = Rect::from_min_max(pos2(rect.left(), split.y), pos2(split.x, rect.bottom()));
@@ -636,7 +658,7 @@ impl Timeline {
             self.renaming = None;
         }
         if !player.playing() {
-            self.shown = scene.shown_frame(player.frame());
+            self.shown = player.frame();
         }
         let rows = self.rows(look);
         self.lay_out(&rows, Some(ui.ctx()));
@@ -674,10 +696,7 @@ impl Timeline {
         self.names(ui, names, look, &shown_rows, &mut commands, &mut actions);
         self.ruler(ui, ruler, frames.clone(), scene, player);
         if markers > 0.0 {
-            self.markers(ui, across(rect.top(), markers), frames.clone(), scene, player, &mut actions);
-        }
-        if rates > 0.0 {
-            self.rates(ui, across(ruler.bottom(), rates), frames, scene, player, &mut actions);
+            self.markers(ui, across(rect.top(), markers), frames, look, player, &mut actions);
         }
         self.corner(ui, Rect::from_min_max(rect.min, split), look.within.or(look.selected), &mut actions);
         // Dragging on the ruler shouldn't make it jump.
@@ -694,7 +713,7 @@ impl Timeline {
                 adding.frame = Some(self.menu.0);
             }
         }
-        self.add_menu(ui, look, scene.shown_frame(player.frame()), &mut actions);
+        self.add_menu(ui, look, player.frame(), &mut actions);
         self.take_dropped(ui, look, &shown_rows, tracks, names, &mut actions);
         actions
     }
@@ -1234,7 +1253,8 @@ impl Timeline {
         let blocks: Vec<Id> = self.blocks.iter().cloned().collect();
         let keys: Vec<(Id, i32)> = self.keys.iter().cloned().collect();
         self.sound_menu(ui, scene, actions);
-        if !keys.is_empty() {
+        let marked = |(node, frame): &(Id, i32)| scene.nodes.get(node).is_some_and(|n| n.keys.iter().all(|(name, keys)| scene.is_marked(n, name) || !keys.iter().any(|k| k.frame == *frame)));
+        if !keys.iter().all(marked) {
             ui.weak(if keys.len() > 1 { "Keyframe types" } else { "Keyframe type" });
             let types: BTreeSet<Ease> = keys.iter().filter_map(|(node, frame)| ease_at(scene, node, *frame)).collect();
             if let Some(ease) = ease_menu(ui, types.first().copied().filter(|_| types.len() == 1), &Ease::ALL) {
@@ -1249,6 +1269,9 @@ impl Timeline {
             _ => None,
         };
         if let Some(effect) = effect {
+            change = change.or(marker_menu(ui, look, effect, frame));
+        }
+        if let Some(effect) = effect.filter(|e| look.registry.numbers(e).iter().any(|n| !scene.is_marked(e.node, &n.0)) || !look.registry.lists(e).is_empty()) {
             ui.menu_button(format!("Add keyframe on frame {}", frame + 1), |ui| {
                 let values = look.registry.numbers(&effect);
                 for (name, list) in look.registry.lists(&effect) {
@@ -1345,11 +1368,11 @@ impl Timeline {
     /// The list of things to add to the timeline.
     fn add_menu(&mut self, ui: &Ui, look: Look, frame: i32, actions: &mut Vec<Action>) {
         let Some(adding) = &mut self.adding else { return };
-        let frame = adding.frame.map_or(frame, |f| look.scene.shown_frame(f));
+        let frame = adding.frame.unwrap_or(frame);
         match adding.what.clone() {
             List::New => {}
-            List::Existing => return self.place_menu(ui, look, frame, actions),
-            List::Targets(from) => return self.connect_menu(ui, look, &from, frame, actions),
+            List::Existing => return self.place_menu(ui, look, look.drawn_at(frame), actions),
+            List::Targets(from) => return self.connect_menu(ui, look, &from, look.at(&from, frame), actions),
         }
         let search = &mut adding.search;
         // Everything that the graph can add, too. A bitmap is among the media.
@@ -1378,6 +1401,13 @@ impl Timeline {
         let scene = look.scene;
         let (parent, place) = above(scene, look.within.or(look.selected));
         let layer = look.selected.filter(|id| look.within.is_none() && scene.layers.contains_key(*id));
+        // A drawing goes where it shows, and what comes after it is on the frame itself.
+        let drawn = match &new {
+            New::Node(node) => look.registry.get(&node.kind, node.kind_version).is_some_and(|k| k.in_drawing() || k.imports()) || crate::graph::times(look.registry, node),
+            New::Drawing | New::Preset(_) | New::Bitmap => true,
+            New::Layer | New::Group | New::Sound => false,
+        };
+        let frame = if drawn { look.drawn_at(frame) } else { frame };
         let added = match new {
             New::Node(node) => {
                 let Some(kind) = look.registry.get(&node.kind, node.kind_version) else { return };
@@ -1487,7 +1517,7 @@ impl Timeline {
     /// row that it is dropped on.
     fn take_dropped(&mut self, ui: &Ui, look: Look, rows: &[Row], tracks: Rect, names: Rect, actions: &mut Vec<Action>) {
         if let Some(new) = self.wanted.take().and_then(|item| New::of(&item, look, self.frame)) {
-            self.add(look, new, look.scene.shown_frame(self.frame), actions);
+            self.add(look, new, self.frame, actions);
         }
         let over = ui.input(|i| i.pointer.latest_pos()).filter(|p| (tracks.contains(*p) || names.contains(*p)) && ui.rect_contains_pointer(tracks.union(names)));
         let Some(p) = over.filter(|_| egui::DragAndDrop::has_payload_of_type::<Item>(ui.ctx())) else { return };
@@ -1503,7 +1533,7 @@ impl Timeline {
             && let Some(item) = egui::DragAndDrop::take_payload::<Item>(ui.ctx())
         {
             let Some(new) = New::of(&item, look, frame) else { return };
-            self.add(Look { selected: row.or(look.selected), ..look }, new, look.scene.shown_frame(frame), actions);
+            self.add(Look { selected: row.or(look.selected), ..look }, new, frame, actions);
         }
     }
 
@@ -1754,6 +1784,7 @@ impl Timeline {
                 }
             }
         }
+        let marked = self.paint_stretches(painter, area, rect, look, &block.places, Some(block), 0);
         // The name, if there is a clear space for it before the next cel.
         let keys = key_frames(scene, block);
         let next = block.cels.iter().map(|(at, _)| *at).filter(|at| *at > 0).chain(keys.iter().map(|k| k.0 - block.start).filter(|at| *at > 0)).min();
@@ -1763,7 +1794,7 @@ impl Timeline {
         let until = next.map_or(rect.right(), |at| self.x(block.start.saturating_add(at), area)).min(rect.right());
         let from = name_from.max(painter.clip_rect().left()) + 5.0;
         let text = painter.layout_no_wrap(block_name(look, block), FontId::proportional(11.0), Color32::from_white_alpha(200));
-        if timed.is_none() && from + text.size().x + 4.0 <= until {
+        if timed.is_none() && !marked && from + text.size().x + 4.0 <= until {
             painter.galley(pos2(from, rect.center().y - text.size().y / 2.0), text, Color32::WHITE);
         }
         self.paint_keys(painter, area, rect.center().y, scene, &block.places, &keys);
@@ -1823,7 +1854,7 @@ impl Timeline {
             sense.context_menu(|ui| {
                 ui.set_min_width(210.0);
                 new_rows(ui, Some(row.id), look.scene, actions);
-                if let Some(group) = look.scene.active_block(row.id, self.shown).map(|a| &a.block.places).filter(|p| look.scene.groups.contains_key(*p)) {
+                if let Some(group) = look.scene.active_block(row.id, look.at(row.id, self.shown)).map(|a| &a.block.places).filter(|p| look.scene.groups.contains_key(*p)) {
                     new_rows(ui, Some(group), look.scene, actions);
                 }
                 for (name, keys, command) in [
@@ -1847,7 +1878,7 @@ impl Timeline {
                     actions.push(Action::Change(cmd::set_onion_skin(look.scene, row.id, onion).map_err(|e| e.to_string())));
                     ui.close();
                 }
-                let all = parts(look.registry, look.scene, row.id, self.shown);
+                let all = parts(look.registry, look.scene, row.id, look.at(row.id, self.shown));
                 if !all.is_empty() {
                     ui.menu_button("In this drawing", |ui| {
                         for Part { part, name, node, .. } in all {
@@ -2000,7 +2031,7 @@ impl Timeline {
 }
 
 const PLAYHEAD: Color32 = theme::PLAYHEAD;
-/// Changes of the frame rate.
+/// Stretches from one marker to the next.
 const RATE: Color32 = Color32::from_rgb(222, 170, 60);
 pub const SELECTED: Color32 = Color32::from_rgb(76, 54, 66);
 pub const DRAWING: Color32 = theme::DRAWING;
@@ -2110,7 +2141,7 @@ mod tests {
         timeline: Timeline,
         player: Player,
         editor: Editor,
-        registry: Registry,
+        compiler: Compiler,
         selected: Option<Id>,
         inside: Option<Id>,
         said: Option<String>,
@@ -2147,7 +2178,7 @@ mod tests {
                 editor.apply(t).unwrap();
             }
             let (ctx, timeline, player) = (egui::Context::default(), Timeline::new(), Player::new(48, [24, 1]));
-            let mut t = Test { ctx, timeline, player, editor, registry: Registry::builtin(), selected: None, inside: None, within: None, said: None, new: None, sounds: Sounds::default(), time: 0.0, texts: vec![] };
+            let mut t = Test { ctx, timeline, player, editor, compiler: Compiler::new(Registry::builtin()), selected: None, inside: None, within: None, said: None, new: None, sounds: Sounds::default(), time: 0.0, texts: vec![] };
             t.frame(vec![Event::PointerMoved(pos2(1000.0, 390.0))], NONE);
             t.frame(vec![], NONE);
             t
@@ -2162,7 +2193,7 @@ mod tests {
             let (scene, bypassed) = (self.editor.scene().clone(), HashSet::new());
             let mut output = self.ctx.clone().run_ui(input, |ui| {
                 egui::CentralPanel::no_frame().show(ui, |ui| {
-                    let look = Look { scene: &scene, registry: &self.registry, selected: self.selected.as_ref(), within: self.within.as_ref(), node: self.inside.as_ref(), bypassed: &bypassed, page: [1920, 1080], sounds: &self.sounds, rate: [24, 1], refers: false };
+                    let look = Look { scene: &scene, compiler: &self.compiler, registry: self.compiler.registry(), selected: self.selected.as_ref(), within: self.within.as_ref(), node: self.inside.as_ref(), bypassed: &bypassed, page: [1920, 1080], sounds: &self.sounds, rate: [24, 1], refers: false };
                     actions.extend(self.timeline.ui(ui, look, &mut self.player));
                 });
             });
@@ -2187,7 +2218,7 @@ mod tests {
 
         /// The middle of a frame on a row.
         fn at(&self, frame: i32, row: usize) -> Pos2 {
-            let area = Rect::from_min_max(pos2(NAMES, RULER + self.timeline.marks_height().iter().sum::<f32>()), pos2(1280.0, 400.0));
+            let area = Rect::from_min_max(pos2(NAMES, RULER + self.timeline.marks_height()), pos2(1280.0, 400.0));
             pos2(self.timeline.x(frame, area) + self.timeline.width / 2.0, self.timeline.row_rect(row, area).center().y)
         }
         fn name(&self, row: usize) -> Pos2 {
@@ -2243,7 +2274,7 @@ mod tests {
 
     #[test]
     fn every_node_can_be_added() {
-        let kinds: Vec<(String, bool)> = Test::new().registry.types().map(|t| (t.id().to_string(), t.imports())).collect();
+        let kinds: Vec<(String, bool)> = Test::new().compiler.registry().types().map(|t| (t.id().to_string(), t.imports())).collect();
         for (kind, imports) in kinds {
             // With and without a layer that it could go on.
             for selected in [true, false] {
@@ -2332,7 +2363,7 @@ mod tests {
         let shown = |t: &mut Test| {
             t.frame(vec![], NONE);
             let scene = t.editor.scene().clone();
-            let look = Look { scene: &scene, registry: &t.registry, selected: None, within: None, node: None, bypassed: &HashSet::new(), page: [1920, 1080], sounds: &t.sounds, rate: [24, 1], refers: false };
+            let look = Look { scene: &scene, compiler: &t.compiler, registry: t.compiler.registry(), selected: None, within: None, node: None, bypassed: &HashSet::new(), page: [1920, 1080], sounds: &t.sounds, rate: [24, 1], refers: false };
             t.timeline.rows(look).iter().map(|r| format!("{}{}", ">".repeat(r.depth), r.name)).collect::<Vec<_>>().join(", ")
         };
         t.go(5);
@@ -2419,7 +2450,7 @@ mod tests {
         let fade = t.editor.scene().nodes.iter().find(|(_, n)| n.kind == "core.opacity").unwrap().0.clone();
         let layer = t.editor.scene().layers.iter().find(|(_, l)| l.name == "opacity").unwrap().0.clone();
         for frame in [5, 20] {
-            let change = insert_keys(t.editor.scene(), &t.registry, t.editor.scene().effect_at(&layer, frame), None).unwrap();
+            let change = insert_keys(t.editor.scene(), t.compiler.registry(), t.editor.scene().effect_at(&layer, frame), None).unwrap();
             t.editor.apply(change).unwrap();
         }
         let frames = |t: &Test| t.editor.scene().nodes[&fade].keys.get("opacity").map_or(vec![], |k| k.iter().map(|k| k.frame).collect());
@@ -2450,7 +2481,7 @@ mod tests {
         t.editor.apply(change).unwrap();
         let names = |t: &Test| {
             let scene = t.editor.scene().clone();
-            let look = Look { scene: &scene, registry: &t.registry, selected: None, within: None, node: None, bypassed: &HashSet::new(), page: [1920, 1080], sounds: &t.sounds, rate: [24, 1], refers: false };
+            let look = Look { scene: &scene, compiler: &t.compiler, registry: t.compiler.registry(), selected: None, within: None, node: None, bypassed: &HashSet::new(), page: [1920, 1080], sounds: &t.sounds, rate: [24, 1], refers: false };
             t.timeline.rows(look).iter().map(|r| format!("{}{}", ">".repeat(r.depth), r.name)).collect::<Vec<_>>().join(", ")
         };
         t.go(6);
@@ -2517,7 +2548,7 @@ mod tests {
         t.editor.apply(change).unwrap();
         let names = |t: &Test| {
             let (scene, none) = (t.editor.scene().clone(), HashSet::new());
-            let look = Look { scene: &scene, registry: &t.registry, selected: None, within: None, node: None, bypassed: &none, page: [1920, 1080], sounds: &t.sounds, rate: [24, 1], refers: false };
+            let look = Look { scene: &scene, compiler: &t.compiler, registry: t.compiler.registry(), selected: None, within: None, node: None, bypassed: &none, page: [1920, 1080], sounds: &t.sounds, rate: [24, 1], refers: false };
             t.timeline.rows(look).iter().map(|r| format!("{}{}", ">".repeat(r.depth), r.name)).collect::<Vec<_>>().join(", ")
         };
         let key = |t: &mut Test, node: &Id, name: &str, frame: i32| {
@@ -2674,7 +2705,7 @@ mod tests {
         t.editor.apply(change).unwrap();
         let look = |t: &Test, f: &dyn Fn(Look) -> Vec<(Entry, Id)>| {
             let scene = t.editor.scene().clone();
-            f(Look { scene: &scene, registry: &t.registry, selected: None, within: None, node: None, bypassed: &HashSet::new(), page: [1920, 1080], sounds: &t.sounds, rate: [24, 1], refers: false })
+            f(Look { scene: &scene, compiler: &t.compiler, registry: t.compiler.registry(), selected: None, within: None, node: None, bypassed: &HashSet::new(), page: [1920, 1080], sounds: &t.sounds, rate: [24, 1], refers: false })
         };
         let all = look(&t, &|l| placeable(l, &root));
         assert_eq!(all.iter().map(|a| (&*a.0.group, &*a.0.name)).collect::<Vec<_>>(), [("Only in the graph", "Fast blur"), ("On the timeline", "a-1"), ("On the timeline", "b-1"), ("On the timeline", "c-1")]);
@@ -2833,28 +2864,55 @@ mod tests {
     }
 
     #[test]
-    fn the_frame_rate_can_be_changed_on_its_own_row() {
+    fn a_hold_has_a_row_with_its_markers() {
         let mut t = Test::new();
-        let rates = |t: &Test| t.editor.scene().info.rates.clone();
-        let place = |t: &Test, frame: i32| pos2(t.at(frame, 0).x, marks::MARKERS + RULER + marks::RATES / 2.0);
-        // Without the row, a click there is on the tracks.
-        t.click(place(&t, 5), NONE);
-        t.timeline.shows.rates = true;
-        t.frame(vec![], NONE);
-        assert_eq!(t.at(0, 0).y, marks::MARKERS + RULER + marks::RATES + ROW / 2.0);
-        t.click(place(&t, 12), NONE);
-        assert_eq!((t.timeline.marked, rates(&t).len()), (12, 0));
-        t.key(NONE, Key::Escape);
-        for (frame, step) in [(12, 2), (20, 3)] {
-            t.editor.apply(cmd::set_rate(t.editor.scene(), frame, step).unwrap()).unwrap();
-        }
-        t.frame(vec![], NONE);
-        let flag = |t: &Test, frame: i32| place(t, frame) - vec2(t.timeline.width / 2.0 - 4.0, 0.0);
-        t.drag(flag(&t, 12), place(&t, 4), NONE);
-        assert_eq!(rates(&t), [(4, 2), (20, 3)]);
-        // A drag that doesn't start on a flag moves nothing.
-        t.drag(place(&t, 10), place(&t, 30), NONE);
-        assert_eq!(rates(&t), [(4, 2), (20, 3)]);
+        t.editor.set_catalog(std::sync::Arc::new(t.compiler.registry().catalog()));
+        let (change, hold) = cmd::hold_all(t.editor.scene(), &[(4, 2), (20, 3)]).unwrap();
+        t.editor.apply(change).unwrap();
+        t.go(9);
+        assert!(["On twos", "On threes", "Hold"].iter().all(|name| t.texts.iter().any(|x| x.0 == **name)), "{:?}", t.texts);
+        let markers = |t: &Test| t.editor.scene().nodes[&hold].keys.get(cmd::HOLD_FOR).map_or(vec![], |k| k.iter().map(|k| (k.frame, k.value)).collect::<Vec<_>>());
+        // They are keyframes, so they move, copy and go like those.
+        t.drag(t.at(20, 3), t.at(12, 3), NONE);
+        assert_eq!(markers(&t), [(4, 2.0), (12, 3.0)]);
+        t.click(t.at(4, 3), NONE);
+        t.key(NONE, Key::X);
+        assert_eq!(markers(&t), [(12, 3.0)]);
+        // Without any, everything is as before the first one.
+        t.click(t.at(12, 3), NONE);
+        t.key(NONE, Key::X);
+        assert!(markers(&t).is_empty() && t.editor.scene().nodes[&hold].params.is_empty());
+    }
+
+    #[test]
+    fn a_new_hold_starts_on_twos_and_new_drawings_go_where_they_show() {
+        let mut t = Test::new();
+        t.editor.set_catalog(std::sync::Arc::new(t.compiler.registry().catalog()));
+        t.go(5);
+        t.add("Hold");
+        let scene = t.editor.scene();
+        let hold = scene.nodes.iter().find(|(_, n)| n.kind == cmd::HOLD).unwrap().0;
+        let key = &scene.nodes[hold].keys[cmd::HOLD_FOR][0];
+        assert_eq!((scene.effect_at(hold, 5).unwrap().frame, key.value, key.ease), (key.frame, 2.0, Ease::Hold));
+        // Frame 8 shows frame 7.
+        t.selected = None;
+        t.go(8);
+        t.add("Drawing");
+        let layer = t.selected.clone().unwrap();
+        let scene = t.editor.scene();
+        assert_eq!(scene.blocks[&scene.layers[&layer].blocks[0]].start, 7);
+    }
+
+    #[test]
+    fn stretches_go_from_marker_to_marker() {
+        let mut node = Node::new(cmd::HOLD);
+        node.keys.insert("frames".into(), [(2, 2.0), (6, 3.0)].map(|(f, v)| Keyframe::number(f, v, Ease::Hold)).to_vec());
+        let all = |node: &Node, block: Option<&Block>| stretches::stretches(node, "frames", 1.0, block, 20).into_iter().map(|s| (s.from, s.until, s.value, s.marker)).collect::<Vec<_>>();
+        assert_eq!(all(&node, None), [(0, 2, 1.0, false), (2, 6, 2.0, true), (6, 20, 3.0, true)]);
+        let mut block = Block::new(Id::new("n"), 10, 5);
+        assert_eq!(all(&node, Some(&block)), [(10, 12, 1.0, false), (12, 15, 2.0, true)]);
+        (block.looping, block.visible_length) = (true, 8);
+        assert_eq!(all(&node, Some(&block)), [(10, 12, 1.0, false), (12, 15, 2.0, true), (15, 17, 1.0, false), (17, 18, 2.0, true)]);
     }
 
     #[test]

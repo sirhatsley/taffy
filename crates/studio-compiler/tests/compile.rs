@@ -841,17 +841,185 @@ fn other_frames_show_behind_their_own_layer() {
     assert!(compile(&mut c, &e, 4).layers.iter().all(|l| l.tint == 0));
 }
 
-#[test]
-fn pictures_hold_where_the_rate_is_lower() {
-    let (mut e, mut c) = (editor(), compiler());
-    let layer = drawing(&mut e, &Id::root(), 0.0);
-    for frame in 1..10 {
-        act(&mut e, |s| cmd::draw_stroke(s, &layer, frame, stroke(frame as f32), true));
+/// Puts a Hold right after something, with markers. Returns the node.
+fn hold(e: &mut Editor, from: &Id, markers: &[(i32, f32)]) -> Id {
+    let id = run(e, |s| cmd::add_graph_node(s, &Id::root(), Node::new(cmd::HOLD), None));
+    for (frame, stay) in markers {
+        act(e, |s| cmd::add_keys(s, &id, &[(cmd::HOLD_FOR, *stay)], *frame));
     }
-    act(&mut e, |s| cmd::set_rate(s, 2, 3));
-    act(&mut e, |s| cmd::set_rate(s, 7, 1));
+    act(e, |s| cmd::apply(s, &id, from));
+    id
+}
+/// A layer with another drawing on each of its ten frames, whose red is the frame.
+fn numbered(e: &mut Editor) -> Id {
+    let layer = drawing(e, &Id::root(), 0.0);
+    for frame in 1..10 {
+        act(e, |s| cmd::draw_stroke(s, &layer, frame, stroke(frame as f32), true));
+    }
+    layer
+}
+/// A transform that moves by a number for each frame, right after something.
+fn moving(e: &mut Editor, from: &Id, by: f32) -> Id {
+    let id = run(e, |s| cmd::add_graph_node(s, &Id::root(), Node::new("core.transform"), None));
+    for frame in [0, 40] {
+        act(e, |s| cmd::add_keys(s, &id, &[("x", frame as f32 * by)], frame));
+    }
+    act(e, |s| cmd::set_ease(s, &[(id.clone(), 0)], None, Ease::Sharp));
+    act(e, |s| cmd::apply(s, &id, from));
+    id
+}
+/// The red of the drawing that a tool would change on a frame.
+fn edited(c: &Compiler, e: &Editor, layer: &Id, frame: i32) -> Option<f32> {
+    let cel = e.scene().cel_at(layer, c.shown_frame(e.scene(), layer, frame))?;
+    let Color::Fixed { rgba, .. } = &e.scene().cels[cel].art.as_ref()?.strokes.last()?.color else { return None };
+    Some(rgba[0])
+}
+
+#[test]
+fn a_hold_keeps_pictures_from_its_markers_on() {
+    let (mut e, mut c) = (editor(), compiler());
+    let layer = numbered(&mut e);
+    let node = run(&mut e, |s| cmd::hold_all(s, &[(2, 3), (7, 1)]));
+    let shown = |c: &mut Compiler, e: &Editor| -> Vec<f32> {
+        (0..10).map(|f| { let frame = compile(c, e, f); assert_eq!(frame.problems, []); reds(&frame)[0] }).collect()
+    };
+    assert_eq!(shown(&mut c, &e), [0.0, 1.0, 2.0, 2.0, 2.0, 5.0, 5.0, 7.0, 8.0, 9.0]);
+    assert_eq!((0..10).map(|f| edited(&c, &e, &layer, f).unwrap()).collect::<Vec<_>>(), shown(&mut c, &e));
+    // Which pictures there are, for the onion skin.
+    for of in [None, Some(&layer)] {
+        let all = c.pictures(e.scene(), of);
+        assert_eq!((0..10).map(|f| all.first(f)).collect::<Vec<_>>(), [0, 1, 2, 2, 2, 5, 5, 7, 8, 9]);
+        assert_eq!([-3, -1, 0, 1, 2].map(|n| all.after(6, n)), [0, 2, 5, 7, 8]);
+    }
+    // The Hold itself, and what comes after it, are on the frame of the scene.
+    assert_eq!([&node, &Id::root()].map(|id| c.shown_frame(e.scene(), id, 4)), [4, 4]);
+    // Held pictures are the same, and need to be drawn once.
+    let [a, b, other] = [2, 4, 5].map(|f| compile(&mut c, &e, f));
+    assert!(a.is_same_picture(&b) && !b.is_same_picture(&other));
+    // Without markers, it goes by its setting, and a marker leaves what is before it.
+    act(&mut e, |s| cmd::remove_keys(s, &[(node.clone(), 2), (node.clone(), 7)], None));
+    act(&mut e, |s| cmd::set_values(s, &node, &[(cmd::HOLD_FOR, 4.0)], None));
+    assert_eq!(shown(&mut c, &e), [0.0, 0.0, 0.0, 0.0, 4.0, 4.0, 4.0, 4.0, 8.0, 8.0]);
+    c.set_bypassed([node.clone()].into());
+    assert_eq!((shown(&mut c, &e)[3], c.shown_frame(e.scene(), &layer, 3)), (3.0, 3));
+}
+
+#[test]
+fn markers_never_slide_and_have_no_types() {
+    let (mut e, mut c) = (editor(), compiler());
+    e.set_catalog(Arc::new(c.registry().catalog()));
+    numbered(&mut e);
+    let node = run(&mut e, |s| cmd::hold_all(s, &[(0, 2)]));
+    act(&mut e, |s| cmd::set_values(s, &node, &[(cmd::HOLD_FOR, 5.0)], Some(5)));
+    act(&mut e, |s| cmd::set_ease(s, &[(node.clone(), 0)], None, Ease::Smooth));
+    assert!(e.scene().nodes[&node].keys[cmd::HOLD_FOR].iter().all(|k| k.ease == Ease::Hold));
+    assert_eq!((0..10).map(|f| reds(&compile(&mut c, &e, f))[0]).collect::<Vec<_>>(), [0.0, 0.0, 2.0, 2.0, 4.0, 5.0, 5.0, 5.0, 5.0, 5.0]);
+}
+
+#[test]
+fn only_what_is_before_a_hold_is_held() {
+    let (mut e, mut c) = (editor(), compiler());
+    let (free, held) = (numbered(&mut e), numbered(&mut e));
+    let twos = hold(&mut e, &held, &[(0, 2.0)]);
+    for frame in 0..10 {
+        assert_eq!(reds(&compile(&mut c, &e, frame)), [(frame / 2 * 2) as f32, frame as f32]);
+        assert_eq!([&held, &free].map(|l| edited(&c, &e, l, frame).unwrap()), [(frame / 2 * 2) as f32, frame as f32]);
+    }
+    // Something can change on every frame, unless it is about the one that is held.
+    assert_eq!([None, Some(&free), Some(&held)].map(|of| c.pictures(e.scene(), of).first(5)), [5, 5, 4]);
+    // Another one after it asks it for the frame that it holds.
+    let threes = hold(&mut e, &twos, &[(0, 3.0)]);
     let shown: Vec<f32> = (0..10).map(|f| reds(&compile(&mut c, &e, f))[0]).collect();
-    assert_eq!(shown, [0.0, 1.0, 2.0, 2.0, 2.0, 5.0, 5.0, 7.0, 8.0, 9.0]);
+    assert_eq!(shown, [0.0, 0.0, 0.0, 2.0, 2.0, 2.0, 6.0, 6.0, 6.0, 8.0]);
+    assert_eq!((0..10).map(|f| edited(&c, &e, &held, f).unwrap()).collect::<Vec<_>>(), shown);
+    assert_eq!([&twos, &threes].map(|id| c.shown_frame(e.scene(), id, 5)), [3, 5]);
+}
+
+#[test]
+fn tools_go_by_the_frame_of_each_node_on_the_way() {
+    // The drawing, a move of 1, a Hold, and a move of 100.
+    let (mut e, mut c) = (editor(), compiler());
+    let layer = numbered(&mut e);
+    let before = moving(&mut e, &layer, 1.0);
+    let held = hold(&mut e, &before, &[(1, 3.0)]);
+    let after = moving(&mut e, &held, 100.0);
+    for frame in 0..10 {
+        let still = if frame == 0 { 0 } else { 1 + (frame - 1) / 3 * 3 };
+        let at = |c: &Compiler, id: &Id| c.to_picture(&c.route(e.scene(), id, frame).unwrap(), [0.0; 2]).unwrap()[0];
+        assert_eq!(at(&c, &layer), (still + frame * 100) as f32, "frame {frame}");
+        assert_eq!(at(&c, &before), (frame * 100) as f32);
+        assert_eq!([&layer, &before, &held, &after].map(|id| c.shown_frame(e.scene(), id, frame)), [still, still, frame, frame]);
+        // The picture agrees: each transform has where it moves to as its last point.
+        let params: Vec<f32> = compile(&mut c, &e, frame).params.iter().map(|n| f32::from_bits(*n)).collect();
+        assert!(params.contains(&(still as f32)) && params.contains(&(frame as f32 * 100.0)));
+    }
+}
+
+#[test]
+fn a_held_frame_can_be_in_another_block() {
+    let (mut e, mut c) = (editor(), compiler());
+    let layer = run(&mut e, |s| cmd::add_layer(s, &Id::root(), "layer"));
+    for (start, red) in [(2, 1.0), (5, 2.0)] {
+        let block = run(&mut e, |s| cmd::add_drawing(s, &layer, start));
+        act(&mut e, |s| cmd::resize_block(s, &block, 3));
+        act(&mut e, |s| cmd::draw_stroke(s, &layer, start, stroke(red), false));
+    }
+    // A layer stands for everything on it.
+    hold(&mut e, &layer, &[(0, 3.0)]);
+    // On threes, frames 3 to 5 show frame 3, and the first drawing isn't on frame 0.
+    let shown: Vec<Option<f32>> = (0..9).map(|f| reds(&compile(&mut c, &e, f)).first().copied()).collect();
+    assert_eq!((0..9).map(|f| edited(&c, &e, &layer, f)).collect::<Vec<_>>(), shown);
+    assert_eq!(shown[..6], [None, None, None, Some(1.0), Some(1.0), Some(1.0)]);
+}
+
+#[test]
+fn a_hold_with_a_block_only_works_there() {
+    let (mut e, mut c) = (editor(), compiler());
+    let layer = numbered(&mut e);
+    let effects = run(&mut e, |s| cmd::add_layer(s, &Id::root(), "hold"));
+    let mut node = Node::new(cmd::HOLD);
+    node.keys.insert(cmd::HOLD_FOR.into(), vec![Key::number(3, 3.0, Ease::Hold)]);
+    // Its keyframes come with the frames of the scene.
+    let block = run(&mut e, |s| cmd::add_effect(s, &effects, node, 3));
+    let held = e.scene().blocks[&block].places.clone();
+    act(&mut e, |s| cmd::move_blocks(s, &[(block.clone(), 3, effects.clone())]));
+    act(&mut e, |s| cmd::resize_block(s, &block, 5));
+    let local = e.scene().nodes[&held].keys[cmd::HOLD_FOR][0].frame;
+    act(&mut e, |s| cmd::move_keys(s, &[(held.clone(), local)], -local, false));
+    act(&mut e, |s| cmd::apply(s, &held, &layer));
+    let shown: Vec<f32> = (0..10).map(|f| reds(&compile(&mut c, &e, f))[0]).collect();
+    assert_eq!(shown, [0.0, 1.0, 2.0, 3.0, 3.0, 3.0, 6.0, 6.0, 8.0, 9.0]);
+    assert_eq!((0..10).map(|f| edited(&c, &e, &layer, f).unwrap()).collect::<Vec<_>>(), shown);
+}
+
+#[test]
+fn what_moves_by_itself_stands_still_before_a_hold() {
+    let (mut e, mut c) = (editor(), compiler());
+    drawing(&mut e, &Id::root(), 1.0);
+    let noise = run(&mut e, |s| cmd::add_graph_node(s, &Id::root(), Node::new("core.clouds"), None));
+    let composite = cmd::composite(e.scene(), &Id::root()).unwrap();
+    connect(&mut e, &noise, &composite);
+    assert!(!compile(&mut c, &e, 4).is_same_picture(&compile(&mut c, &e, 5)));
+    hold(&mut e, &noise, &[(0, 2.0)]);
+    assert!(compile(&mut c, &e, 4).is_same_picture(&compile(&mut c, &e, 5)));
+    assert!(!compile(&mut c, &e, 5).is_same_picture(&compile(&mut c, &e, 6)));
+}
+
+#[test]
+fn prepare_knows_when_held_pictures_change() {
+    let (mut e, mut c) = (editor(), compiler());
+    let layer = drawing(&mut e, &Id::root(), 1.0);
+    drawing(&mut e, &Id::root(), 2.0);
+    let fade = modifier(&mut e, "core.opacity", 4, 3);
+    let (effect, drawn) = (on(&e, &fade), on(&e, &layer));
+    act(&mut e, |s| cmd::apply(s, &effect, &drawn));
+    run(&mut e, |s| cmd::hold_all(s, &[(0, 3)]));
+    c.prepare(e.scene());
+    let shader = c.shader();
+    for frame in 0..12 {
+        compile(&mut c, &e, frame);
+    }
+    assert!(c.shader() == shader);
 }
 
 #[test]

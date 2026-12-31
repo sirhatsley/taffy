@@ -13,6 +13,7 @@ pub fn all() -> Vec<Box<dyn NodeType>> {
     all.extend(crate::pegs::all());
     all.push(Box::new(crate::path::PathPeg));
     all.extend(crate::moving::all());
+    all.push(Box::new(crate::hold::Hold));
     all.extend(crate::values::all());
     all
 }

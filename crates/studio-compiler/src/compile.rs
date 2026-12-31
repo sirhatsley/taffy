@@ -4,7 +4,7 @@ use crate::color::{Image, MISSING, Swatches};
 use crate::media::Media;
 use crate::graph::{Expr, Files, Item, Known, Live, NOTHING, Place, Step, Tools, View, Walker};
 use crate::node::{
-    Changes, Data, Drag, Eval, Field, FieldInput, Gesture, GpuValue, MapResult, NodeType, Overlay, Pointer, Preview, Registry, checked_output,
+    Changes, Data, Drag, Eval, Field, FieldInput, Gesture, GpuValue, MapResult, NodeType, Overlay, Pointer, Preview, Registry, Role, checked_output,
 };
 use crate::shader::Programs;
 use crate::shape::{Kind, Shape, ShapeSet};
@@ -21,6 +21,9 @@ use studio_model::{Art, Cel, Color, ColorModel, Effect, Id, PathPoint, Problem, 
 pub struct Frame {
     /// Frames since the start of the scene.
     pub time: f32,
+    /// Whether a shader uses the time, so that the picture can change without anything
+    /// else here changing.
+    pub moves: bool,
     /// The WGSL that draws this frame. Frames that need the same one share it.
     pub shader: Arc<str>,
     /// The generation of the geometry that this frame refers to.
@@ -38,6 +41,22 @@ pub struct Frame {
     pub pictures: Vec<(u32, Arc<Image>)>,
     /// Things that couldn't be drawn. Everything else still is.
     pub problems: Vec<Problem>,
+}
+
+impl Frame {
+    /// Whether this is the same picture as that of another frame, as where it is held.
+    pub fn is_same_picture(&self, other: &Frame) -> bool {
+        (self.time == other.time || !self.moves && !other.moves)
+            && self.shader == other.shader
+            && self.generation == other.generation
+            && self.layers == other.layers
+            && self.areas == other.areas
+            && self.slots == other.slots
+            && self.params == other.params
+            && self.shapes == other.shapes
+            && self.pictures.len() == other.pictures.len()
+            && self.pictures.iter().zip(&other.pictures).all(|(a, b)| a.0 == b.0 && Arc::ptr_eq(&a.1, &b.1))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +90,32 @@ pub struct Ghost {
     pub frame: i32,
     /// Linear color, and opacity.
     pub tint: [f32; 4],
+}
+
+/// Which frames show the same picture, from [`Compiler::pictures`]: for each frame, the
+/// first one that does. It is empty if every frame can have another one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pictures(Arc<[i32]>);
+
+impl Pictures {
+    /// The first frame that shows the same picture as this one.
+    pub fn first(&self, frame: i32) -> i32 {
+        usize::try_from(frame).ok().and_then(|i| self.0.get(i)).copied().unwrap_or(frame)
+    }
+    /// The first frame of the picture that comes some pictures later, or earlier.
+    pub fn after(&self, frame: i32, pictures: i32) -> i32 {
+        let mut at = self.first(frame);
+        for _ in 0..pictures.unsigned_abs() {
+            at = if pictures < 0 {
+                self.first(at.saturating_sub(1))
+            } else {
+                // One past the end is no frame of the scene.
+                let rest = usize::try_from(at).ok().and_then(|i| self.0.get(i..)).unwrap_or_default();
+                at.saturating_add(rest.iter().take_while(|f| **f == at).count().max(1) as i32)
+            };
+        }
+        at
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -282,6 +327,15 @@ impl Compiler {
         let blocks = |l: &'_ studio_model::Layer| l.blocks.iter().filter_map(|b| scene.blocks.get(b)).flat_map(|b| [b.start, b.end()]).collect::<Vec<_>>();
         let on = |(id, layer): (&Id, &Arc<studio_model::Layer>)| scene.origins(id).into_iter().flat_map(|o| blocks(layer).into_iter().map(move |f| f.saturating_add(o))).collect::<Vec<_>>();
         let edges: BTreeSet<i32> = scene.layers.iter().flat_map(on).chain([0]).collect();
+        // Something that is held changes later than that.
+        let mut edges = edges;
+        for hold in crate::graph::retimers(scene, &self.registry) {
+            let late = self.walk(scene, |walker| {
+                let past = |walker: &mut Walker, edge: i32| (edge..scene.info.length).take(1000).find(|f| walker.input_on(hold, *f) >= edge);
+                edges.iter().filter_map(|edge| past(walker, *edge)).collect::<Vec<_>>()
+            });
+            edges.extend(late);
+        }
         let mut needed = vec![];
         for frame in edges.into_iter().filter(|f| (0..scene.info.length).contains(f)) {
             let colors = Swatches::new(&self.registry, &NO_MODELS, &self.images);
@@ -409,16 +463,51 @@ impl Compiler {
         self.find_route(scene, layer, None, frame)
     }
 
+    /// The frame that a layer, a group or a node is asked for while the scene shows
+    /// `frame`. That is an earlier one where something after it holds the picture.
+    /// Tools and keyframes go by this one, but [`Compiler::route`] by that of the scene.
+    pub fn shown_frame(&self, scene: &Scene, id: &Id, frame: i32) -> i32 {
+        if crate::graph::retimers(scene, &self.registry).next().is_none() {
+            return frame;
+        }
+        let key = (id.clone(), frame);
+        if let Some(known) = self.known.borrow_mut().asked(scene).frames.get(&key) {
+            return *known;
+        }
+        let shown = self.walk(scene, |walker| walker.shown(id, frame));
+        self.known.borrow_mut().asked(scene).frames.insert(key, shown);
+        shown
+    }
+
+    /// When a layer, a group or a node gets another picture, or without one, any of the
+    /// drawings.
+    pub fn pictures(&self, scene: &Scene, id: Option<&Id>) -> Pictures {
+        if crate::graph::retimers(scene, &self.registry).next().is_none() {
+            return Pictures::default();
+        }
+        let key = id.cloned();
+        if let Some(known) = self.known.borrow_mut().asked(scene).pictures.get(&key) {
+            return known.clone();
+        }
+        let pictures = Pictures(self.walk(scene, |walker| walker.pictures(id)).into());
+        self.known.borrow_mut().asked(scene).pictures.insert(key, pictures.clone());
+        pictures
+    }
+
     /// The same for the output of a node inside the drawing on a layer.
     pub fn route_inside(&self, scene: &Scene, layer: &Id, node: &Id, frame: i32) -> Result<Route, String> {
         self.find_route(scene, layer, Some(node), frame)
     }
 
     fn find_route(&self, scene: &Scene, layer: &Id, node: Option<&Id>, frame: i32) -> Result<Route, String> {
+        self.walk(scene, |walker| walker.route(layer, node, frame)).map(Route)
+    }
+
+    fn walk<R>(&self, scene: &Scene, f: impl FnOnce(&mut Walker) -> R) -> R {
         let (mut shapes, mut known) = (self.shapes.borrow_mut(), self.known.borrow_mut());
         let colors = self.swatches(&NO_MODELS);
         let tools = Tools { registry: &self.registry, shapes: &mut shapes, known: &mut known, bypassed: &self.bypassed, tool: self.tool.as_ref(), editing: self.editing.as_ref(), colors, files: self.files() };
-        Walker::new(scene, tools).route(layer, node, frame).map(Route)
+        f(&mut Walker::new(scene, tools))
     }
 
     /// Maps a point in the picture to the drawing. If a node can't, returns its
@@ -473,8 +562,7 @@ impl Compiler {
         Some(if same { art.clone() } else { out })
     }
 
-    /// Compiles what shows on a frame, which is the picture of an earlier one
-    /// where the animation runs at a lower rate. See `Scene::shown_frame`.
+    /// Compiles what shows on a frame.
     pub fn compile(&mut self, scene: &Scene, colors: &BTreeMap<Id, ColorModel>, frame: i32) -> Frame {
         self.compile_with(scene, colors, frame, None)
     }
@@ -502,7 +590,6 @@ impl Compiler {
         frame: i32,
         live: Option<Live>,
     ) -> Frame {
-        let frame = scene.shown_frame(frame);
         let colors = Swatches::new(&self.registry, colors, &self.images);
         let (shapes, known) = (self.shapes.get_mut(), self.known.get_mut());
         let files = Files { media: self.media.as_deref(), page: self.page, rate: self.rate };
@@ -530,6 +617,7 @@ impl Compiler {
             out.frame.layers.push(GpuLayer { program, slot, tint: *tint });
             out.frame.areas.push(area(&self.registry, &item.expr));
         }
+        out.frame.moves = items.iter().any(|(item, _)| moves(&self.registry, &item.expr));
         out.frame.shader = self.programs.shader();
         out.frame.problems = out.problems.into_iter().collect();
         out.frame
@@ -555,6 +643,18 @@ fn add_ghosts<'a>(walker: &mut Walker<'a>, items: &mut Vec<(Item, u32)>, onion: 
             let behind = items.iter().rposition(|(other, _)| other.layer == item.layer).map(|i| i + 1);
             let at = behind.or_else(|| items.iter().position(|(other, _)| place(other) > place(&item)));
             items.insert(at.unwrap_or(items.len()), (item, u32::from_le_bytes(tint)));
+        }
+    }
+}
+
+/// Whether an expression uses the time of the frame. What is held has a time of its
+/// own, which is one of its values.
+fn moves(registry: &Registry, expr: &Expr) -> bool {
+    match expr {
+        Expr::Flat(items) => items.iter().any(|e| moves(registry, e)),
+        Expr::Node { kind, input, matte, .. } => {
+            let kind = &registry.types[*kind];
+            kind.node.role() != Role::Retime && (kind.kernel.uses_time() || [input, matte].into_iter().flatten().any(|e| moves(registry, e)))
         }
     }
 }

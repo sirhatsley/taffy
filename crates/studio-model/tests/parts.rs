@@ -49,25 +49,15 @@ fn a_node_goes_into_one_drawing_and_not_the_others_on_its_layer() {
 }
 
 #[test]
-fn rates_hold_pictures_from_where_they_start() {
+fn the_onion_skin_and_sketches_survive_being_saved() {
     let mut e = Editor::new(Scene::new("Shot", 48));
-    let shown = |e: &Editor, frames: std::ops::Range<i32>| frames.map(|f| e.scene().shown_frame(f)).collect::<Vec<_>>();
-    assert_eq!(shown(&e, 0..5), [0, 1, 2, 3, 4]);
-    act(&mut e, |s| cmd::set_rate(s, 3, 2));
-    act(&mut e, |s| cmd::set_rate(s, 8, 3));
-    assert_eq!(shown(&e, 0..15), [0, 1, 2, 3, 3, 5, 5, 7, 8, 8, 8, 11, 11, 11, 14]);
-    assert_eq!((e.scene().rate_at(2), e.scene().rate_at(7)), ((0, 1), (3, 2)));
-    // What shows is always shown as itself.
-    assert!((0..48).all(|f| e.scene().shown_frame(e.scene().shown_frame(f)) == e.scene().shown_frame(f)));
-    let pictures: Vec<i32> = (-3..=3).map(|by| e.scene().shown_after(6, by)).collect();
-    assert_eq!(pictures, [1, 2, 3, 5, 7, 8, 11]);
-    act(&mut e, |s| cmd::move_rate(s, 8, 1));
-    assert_eq!(e.scene().info.rates, [(1, 3), (3, 2)]);
-    act(&mut e, |s| cmd::remove_rate(s, 1));
-    e.undo();
-    assert!(cmd::set_rate(e.scene(), 5, 0).is_err() && cmd::move_rate(e.scene(), 40, 1).is_err());
+    act(&mut e, |s| Ok::<_, cmd::Refused>(cmd::hold_all(s, &[(3, 2), (1, 3)])?.0));
+    let hold = e.scene().nodes.iter().find(|(_, n)| n.kind == cmd::HOLD).unwrap();
+    assert_eq!(hold.1.keys[cmd::HOLD_FOR].iter().map(|k| (k.frame, k.value)).collect::<Vec<_>>(), [(1, 3.0), (3, 2.0)]);
+    // It is between the composite and the output.
+    let wires: Vec<_> = e.scene().wires.values().filter(|w| w.from == *hold.0 || w.to == *hold.0).map(|w| w.to == Id::root()).collect();
+    assert!(wires.len() == 2 && wires.contains(&true) && cmd::hold_all(e.scene(), &[(5, 0)]).is_err());
 
-    // Rates, the onion skin and sketches survive being saved.
     let layer = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "a", 0));
     act(&mut e, |s| cmd::set_onion_skin(s, &layer, false));
     to_all(&mut e, &layer, Node::new("core.boilLines"));
@@ -101,15 +91,15 @@ fn the_onion_skin_can_always_show_a_picture() {
     let mut e = Editor::new(Scene::new("Shot", 48));
     let frames = |e: &Editor| e.scene().info.onion_markers().iter().map(|m| m.at).collect::<Vec<_>>();
     for frame in [9, 4, 5] {
-        act(&mut e, |s| Ok(cmd::toggle_onion_marker(s, frame)));
+        act(&mut e, |s| Ok(cmd::toggle_onion_marker(s, frame, |f| f)));
     }
     assert_eq!(frames(&e), [4, 5, 9]);
     // On twos, frames 4 and 5 are one picture, and so are 8 and 9.
-    act(&mut e, |s| cmd::set_rate(s, 0, 2));
-    act(&mut e, |s| Ok(cmd::toggle_onion_marker(s, 8)));
-    act(&mut e, |s| Ok(cmd::toggle_onion_marker(s, 5)));
+    let twos = |f: i32| f / 2 * 2;
+    act(&mut e, |s| Ok(cmd::toggle_onion_marker(s, 8, twos)));
+    act(&mut e, |s| Ok(cmd::toggle_onion_marker(s, 5, twos)));
     assert_eq!(frames(&e), [0; 0]);
-    act(&mut e, |s| Ok(cmd::toggle_onion_marker(s, 21)));
+    act(&mut e, |s| Ok(cmd::toggle_onion_marker(s, 21, twos)));
     assert_eq!(frames(&e), [20]);
     e.undo();
     assert_eq!(frames(&e), [0; 0]);
@@ -270,7 +260,7 @@ fn drawings_from_before_the_brush_had_a_timing_are_changed_when_they_are_opened(
     store::save_scene(&dir, &old, None).unwrap();
     let path = dir.join("scenes").join(old.info.id.to_string()).join("scene.json");
     let text = std::fs::read_to_string(&path).unwrap();
-    std::fs::write(&path, text.replacen(r#""version": 9"#, r#""version": 7"#, 1)).unwrap();
+    std::fs::write(&path, text.replacen(r#""version": 10"#, r#""version": 7"#, 1)).unwrap();
     let new = store::load_scene(&dir, &old.info.id).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(new.problems.is_empty(), "{:?}", new.problems);

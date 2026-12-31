@@ -383,7 +383,7 @@ fn scene_drawing(scene: &Scene, node: &Id) -> Option<Id> {
 
 /// Adds an effect to a layer, in the whole free space around a frame of the scene. Returns
 /// the block.
-pub fn add_effect(scene: &Scene, layer: &Id, node: Node, frame: i32) -> Result<(Transaction, Id)> {
+pub fn add_effect(scene: &Scene, layer: &Id, mut node: Node, frame: i32) -> Result<(Transaction, Id)> {
     let blocks = get(&scene.layers, layer)?.blocks;
     let blocks = || blocks.iter().filter_map(|b| scene.blocks.get(b));
     let frame = scene.frame_on(layer, frame);
@@ -391,6 +391,8 @@ pub fn add_effect(scene: &Scene, layer: &Id, node: Node, frame: i32) -> Result<(
     let end = blocks().map(|b| b.start).filter(|s| *s > frame).min().unwrap_or(scene.length_on(layer)).max(frame.saturating_add(1));
     let mut b = Builder::new(scene);
     let (node_id, block_id) = (Id::new("n"), Id::new("b"));
+    // Its keyframes count from the block.
+    node.keys.values_mut().flatten().for_each(|k| k.frame = scene.frame_on(layer, k.frame).saturating_sub(start));
     b.push(Edit::Node(node_id.clone(), Some(Arc::new(node))));
     b.attach(&block_id, Block::new(node_id.clone(), start, end - start), layer)?;
     b.wire_new(&node_id, layer, start)?;
@@ -452,6 +454,18 @@ pub fn set_length(scene: &Scene, length: i32) -> Result<Transaction> {
     Ok(Transaction::new("Change length", vec![Edit::Info(Arc::new(info))]))
 }
 
+/// For a new node whose keyframes are on frames of the scene: counts them from the
+/// block that shows the group it goes into.
+pub(super) fn count_from_block(scene: &Scene, group: &Id, node: &mut Node) {
+    let Some(places) = scene.placed_with(group).or_else(|| scene.layer_of(group).map(|_| group)) else { return };
+    let places = places.clone();
+    for key in node.keys.values_mut().flatten() {
+        if let Some(active) = scene.active_place(&places, key.frame) {
+            key.frame = active.local;
+        }
+    }
+}
+
 /// Puts a key at a frame, or changes the one that is there.
 pub(super) fn put(keys: &mut Vec<Key>, mut key: Key) {
     match keys.binary_search_by_key(&key.frame, |k| k.frame) {
@@ -496,9 +510,10 @@ pub fn set_values(scene: &Scene, node: &Id, values: &[(&str, f32)], frame: Optio
     }
     let mut b = Builder::new(scene);
     b.edit_node(node, |n| {
+        let marked: Vec<&str> = values.iter().map(|v| v.0).filter(|name| scene.is_marked(n, name)).collect();
         for (name, value) in values {
             match (n.keys.get_mut(*name), frame) {
-                (Some(keys), Some(frame)) => put(keys, Key::number(frame, *value, Ease::default())),
+                (Some(keys), Some(frame)) => put(keys, Key::number(frame, *value, if marked.contains(name) { Ease::Hold } else { Ease::default() })),
                 _ => set(n, name, Value::float(*value)),
             }
         }
@@ -548,7 +563,14 @@ pub fn change_node(scene: &Scene, node: &Id, change: &NodeChange, frame: i32) ->
 /// Adds keyframes, which animates the settings that weren't yet.
 pub fn add_keys(scene: &Scene, node: &Id, values: &[(&str, f32)], frame: i32) -> Result<Transaction> {
     let mut b = Builder::new(scene);
-    b.edit_node(node, |n| values.iter().for_each(|(name, value)| put(n.keys.entry(name.to_string()).or_default(), Key::number(frame, *value, Ease::default()))))?;
+    // A marker lasts until the next one.
+    let ease = |n: &Node, name: &str| if scene.is_marked(n, name) { Ease::Hold } else { Ease::default() };
+    b.edit_node(node, |n| {
+        for (name, value) in values {
+            let key = Key::number(frame, *value, ease(n, name));
+            put(n.keys.entry(name.to_string()).or_default(), key);
+        }
+    })?;
     Ok(b.done("Add keyframe"))
 }
 
@@ -579,10 +601,12 @@ pub fn remove_keys(scene: &Scene, keys: &[(Id, i32)], setting: Option<&str>) -> 
     let mut b = Builder::new(scene);
     for (node, frame) in keys {
         b.edit_node(node, |n| {
+            let marked: Vec<String> = n.keys.keys().filter(|name| scene.is_marked(n, name)).cloned().collect();
             for (name, keys) in n.keys.iter_mut().filter(|(name, _)| setting.is_none_or(|s| s == **name)) {
                 let last = keys.iter().find(|k| k.frame == *frame).map(Key::saved);
                 keys.retain(|k| k.frame != *frame);
-                if let Some(value) = last.filter(|_| keys.is_empty()) {
+                // Without its markers, a setting is as it was before the first one.
+                if let Some(value) = last.filter(|_| keys.is_empty() && !marked.contains(name)) {
                     n.params.retain(|(key, _)| key != name);
                     n.params.push((name.clone(), value));
                 }
@@ -629,8 +653,10 @@ pub fn set_ease(scene: &Scene, keys: &[(Id, i32)], setting: Option<&str>, ease: 
     let mut b = Builder::new(scene);
     for (node, frame) in keys {
         b.edit_node(node, |n| {
-            for (_, keys) in n.keys.iter_mut().filter(|(name, _)| setting.is_none_or(|s| s == **name)) {
-                if let Some(i) = keys.iter().position(|k| k.frame == *frame) {
+            // Markers have no types.
+            let marked: Vec<String> = n.keys.keys().filter(|name| scene.is_marked(n, name)).cloned().collect();
+            for (name, keys) in n.keys.iter_mut().filter(|(name, _)| setting.is_none_or(|s| s == **name)) {
+                if let Some(i) = keys.iter().position(|k| k.frame == *frame && !marked.contains(name)) {
                     change_ease(keys, i, ease);
                 }
             }

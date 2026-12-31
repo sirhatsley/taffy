@@ -16,7 +16,7 @@ Status: 2026-12-30. The goal is one thin path through the whole program: **draw 
 | 8. Timeline and animation | Editing blocks and rows, effects on layers, keyframes, controls over the picture | **Built**; to be tried. See "Timeline" |
 | 9. First effects | Curve deform, mesh warp, line boil, fast blur, and the node API they need | **Built**; to be tried. See "Effects" |
 | 10. Node API and more nodes | Tools, values, pegs, color pickers and presets in the API, and nodes that use them | **Built**; to be tried. See "Tools", "Pegs", "Colors" and "Presets" |
-| 11. Sketches, onion skin, frame rates | Rough drawing that never renders, other frames behind the drawings, and animating on twos, threes and so on | **Built**; to be tried. See the sections with these names |
+| 11. Sketches, onion skin, holds | Rough drawing that never renders, other frames behind the drawings, and animating on twos, threes and so on | **Built**; to be tried. See "Sketches", "Onion skin" and "Animating on twos" |
 
 | 12. Scenes, sound, rendering | Several scenes in a project, sounds on layers, and videos or pictures from the program | **Built**; to be tried, sound above all. See "Scenes", "Sound" and "Rendering" |
 | 13. Placing nodes | Nodes from the graph as blocks, and effects that are always active | **Built**; to be tried. See "Timeline" |
@@ -309,14 +309,20 @@ Modeled on OpenToonz. The button beside the frame rate, or O, turns it on.
 - The "..." menu has the number of frames, the colors and the opacity.
 - Each layer's other frames are right behind it, deformed as they are on their frame. A drawing that hasn't changed isn't shown twice. Playing hides the onion skin.
 
-## Frame rates
+## Animating on twos
 
-Turn on the **Frame rate** row with the Show button above the layer names, or by right-clicking the frame numbers. Click a frame on that row to choose ones, twos, threes, fours or any other number from there on, and drag a flag to move it.
+A **Hold** node keeps showing a picture for some frames. It holds only what is connected to it, so a character can be on twos while the camera moves on ones. Add it like any effect. At first it comes after the composite, where it holds everything. To hold only one drawing or group, right-click that, choose "Connect to..." and pick the Hold.
 
-- The whole picture holds, including effects and springs, and the same in `render`. The project's own rate, such as 24 fps, stays.
-- On a held frame, tools and new drawings work on the picture that shows. On twos, drawing on frame 6 can change frame 5.
-- Onion skin markers count pictures, so "2 before" is four frames on twos. A fixed marker is for the whole picture.
-- Sound isn't affected.
+- **Markers** say for how many frames each picture stays, up to the next marker. A new Hold has one for twos on the current frame, and before the first one it is on ones. They are on the row of the Hold, or in its block. Right-click a frame there for ones, twos, threes, fours or another number. They can be moved, copied and deleted like keyframes.
+- **What is before it is held:** drawings, effects, keyframes, springs, and noise that moves by itself. What comes after it moves on every frame. That includes effects that are added to the whole scene later, unless you connect them to something before the Hold.
+- **Several Holds** can follow each other. Each one asks the one before for the frame that it holds.
+- **With a block,** it only works on the frames of that block.
+- **Tools change the picture that shows.** On twos from the first frame, drawing on frame 6 changes frame 5 of what is held, and frame 6 of everything else. Beside the frame rate, "draws on 5" says so.
+- **Onion skin markers** count the pictures of the selected layer, so "2 before" is four frames on twos. With nothing selected, they count the frames where any drawing can change. A fixed marker goes to the first frame of such a picture, too.
+- A **Timed Transform** follows the drawing itself. Put it before the Hold to keep them together.
+- Sound isn't affected, and neither is the rate of the project, such as 24 fps.
+
+A scene from before there were Holds gets one before its output, with the frame rates that it had.
 
 ## Scenes
 

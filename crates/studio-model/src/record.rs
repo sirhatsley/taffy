@@ -1,6 +1,6 @@
 //! The records that make up a scene. Each keeps fields it doesn't know in `extra`.
 
-use crate::Id;
+use crate::{Id, Tag};
 use crate::keys::{self, Key};
 use std::collections::BTreeMap;
 use crate::json::{self, Fields, Object, Result, Value, err};
@@ -37,9 +37,9 @@ pub struct Node {
     /// [`Art::own`]. A node with this but without a drawing uses the drawings of
     /// the Brush node that it gets its timing from.
     pub own: Option<String>,
-    /// Whether it stays on the timeline while its group is closed there. See
+    /// What is tagged stays on the timeline while its group is closed there. See
     /// [`Scene::main_node`](crate::Scene::main_node).
-    pub tagged: bool,
+    pub tag: Option<Tag>,
     pub params: Object,
     /// The settings that are animated, with their keys in frame order. These
     /// replace the values in `params`.
@@ -54,7 +54,7 @@ pub struct Node {
 
 impl Node {
     pub fn new(kind: &str) -> Node {
-        Node { name: None, kind: kind.into(), kind_version: 1, drawing: None, own: None, tagged: false, params: vec![], keys: BTreeMap::new(), position: None, always_active: None, extra: vec![] }
+        Node { name: None, kind: kind.into(), kind_version: 1, drawing: None, own: None, tag: None, params: vec![], keys: BTreeMap::new(), position: None, always_active: None, extra: vec![] }
     }
 }
 
@@ -128,7 +128,7 @@ impl Record for Node {
             kind_version: f.read("typeVersion", |v| v.as_int())?,
             drawing: f.read_or("drawing", None, |v| v.as_id().map(Some))?,
             own: f.read_or("own", None, |v| Ok(Some(v.as_str()?.to_string())))?,
-            tagged: f.read_or("tagged", false, |v| v.as_bool())?,
+            tag: Tag::read(&mut f)?,
             params: f.read_or("params", vec![], Value::into_object)?,
             keys: f.read_or("keyframes", BTreeMap::new(), |v| {
                 v.into_object()?.into_iter().map(|(name, keys)| Ok((name, keys::read(keys)?))).collect()
@@ -148,7 +148,7 @@ impl Record for Node {
             known.push(("drawing", Value::id(d)));
         }
         known.extend(self.own.as_ref().map(|o| ("own", Value::text(o))));
-        known.extend(self.tagged.then_some(("tagged", Value::Bool(true))));
+        known.extend(Tag::write(self.tag));
         known.push(("params", Value::Object(self.params.clone())));
         if !self.keys.is_empty() {
             let keys = self.keys.iter().map(|(name, keys)| (name.clone(), keys::write(keys)));
@@ -238,13 +238,13 @@ pub struct Group {
     /// Where the group's output is, when looking inside it.
     pub output_position: Option<[f32; 2]>,
     /// The same as for a node.
-    pub tagged: bool,
+    pub tag: Option<Tag>,
     pub extra: Object,
 }
 
 impl Group {
     pub fn new(name: &str) -> Group {
-        Group { name: name.into(), rows: vec![], nodes: vec![], z: 0, position: None, output_position: None, tagged: false, extra: vec![] }
+        Group { name: name.into(), rows: vec![], nodes: vec![], z: 0, position: None, output_position: None, tag: None, extra: vec![] }
     }
 }
 
@@ -258,7 +258,7 @@ impl Record for Group {
             z: f.read_or("z", 0, |v| v.as_int())?,
             position: read_position(&mut f, "position")?,
             output_position: read_position(&mut f, "outputPosition")?,
-            tagged: f.read_or("tagged", false, |v| v.as_bool())?,
+            tag: Tag::read(&mut f)?,
             extra: f.rest(),
         })
     }
@@ -273,7 +273,7 @@ impl Record for Group {
         }
         known.extend(self.position.map(|p| ("position", write_numbers(&p))));
         known.extend(self.output_position.map(|p| ("outputPosition", write_numbers(&p))));
-        known.extend(self.tagged.then_some(("tagged", Value::Bool(true))));
+        known.extend(Tag::write(self.tag));
         object(known, &self.extra)
     }
 }

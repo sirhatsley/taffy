@@ -22,6 +22,7 @@ use crate::timeline::{self, Action, Timeline};
 use crate::viewport::{Gpu, PenEvent, Source, Viewport};
 use crate::presets;
 use crate::start::Start;
+use crate::tags;
 use crate::theme;
 use crate::thumbs::Thumbs;
 use crate::window;
@@ -160,6 +161,12 @@ pub struct Open {
     part: String,
     /// An effect that is selected instead.
     node: Option<Id>,
+    /// The selected group, whose tagged nodes show over the picture, and what was
+    /// selected then. Picking something in that list keeps it. Drawings don't
+    /// need this, since their layer stays selected.
+    listed: Option<(Id, [Option<Id>; 2])>,
+    /// Where that list is.
+    list_rect: Rect,
     /// Whether dragging moves the view, instead of using a tool.
     moving: bool,
     /// While the space bar is held, dragging also moves the view.
@@ -247,6 +254,8 @@ impl Open {
             selected: None,
             part: STROKE.into(),
             node: None,
+            listed: None,
+            list_rect: Rect::NOTHING,
             moving: false,
             space: None,
             before: None,
@@ -357,7 +366,7 @@ impl Open {
         let (scene, frame) = (self.editor.scene(), self.frame());
         // A group stands for what is tagged in it, too.
         if let Some(group) = self.selected.as_ref().filter(|g| scene.groups.contains_key(*g)) {
-            let tagged = |n: &&Id| scene.nodes.get(*n).is_some_and(|n| n.tagged && n.drawing.is_none());
+            let tagged = |n: &&Id| scene.nodes.get(*n).is_some_and(|n| n.tag.is_some() && n.drawing.is_none());
             let node = scene.nodes_in(group).into_iter().find(tagged).cloned();
             (self.part, self.node) = (STROKE.into(), node);
             return;
@@ -1735,6 +1744,7 @@ impl Open {
     pub fn select_row(&mut self, id: Id) {
         self.select(id);
         self.start_part();
+        self.list_selected();
     }
 
     /// Selects a layer or group, if it exists. An added one won't if adding it failed.
@@ -1743,7 +1753,70 @@ impl Open {
         if (scene.layers.contains_key(&id) || scene.groups.contains_key(&id)) && self.selected.as_ref() != Some(&id) {
             self.selected = Some(id);
             self.start_part();
+            self.list_selected();
         }
+    }
+
+    fn selection(&self) -> [Option<Id>; 2] {
+        [self.selected.clone(), self.node.clone()]
+    }
+
+    /// Shows what is tagged in what was just selected, if that is a group.
+    fn list_selected(&mut self) {
+        let group = self.selected.clone().filter(|id| self.editor.scene().groups.contains_key(id));
+        self.listed = group.map(|g| (g, self.selection()));
+    }
+
+    /// The group whose tagged nodes show over the picture: the selected one. For a
+    /// drawing, also its layer.
+    pub fn listed(&self) -> Option<(Id, Option<Id>)> {
+        let scene = self.editor.scene();
+        if let Some((group, when)) = &self.listed
+            && *when == self.selection()
+            && scene.groups.contains_key(group)
+        {
+            return Some((group.clone(), None));
+        }
+        let layer = self.selected.as_ref().filter(|l| scene.layers.contains_key(*l))?;
+        let on = scene.placed_on(layer);
+        let group = graph::shown(scene, layer, self.frame()).or(on.first().copied()).filter(|g| scene.groups.contains_key(*g))?;
+        let inside = self.node.as_ref().is_none_or(|n| on.iter().any(|g| scene.holds(g, n)));
+        inside.then(|| (group.clone(), Some(layer.clone())))
+    }
+
+    /// Picks something that is in a listed group, which stays unless that is
+    /// a group too.
+    fn pick_in(&mut self, group: Option<Id>, pick: Pick) {
+        if let (Some(group), Pick::Node(_, None)) = (&group, &pick) {
+            // It has no row of its own.
+            self.select(group.clone());
+        }
+        self.pick(pick);
+        if let Some(group) = group.filter(|_| self.listed().is_none()) {
+            self.listed = Some((group, self.selection()));
+        }
+    }
+
+    /// The list of what is tagged in the selected group.
+    fn show_tagged(&mut self, ui: &Ui, scene: &Scene) {
+        self.list_rect = Rect::NOTHING;
+        let view = self.viewport.rect();
+        let Some((group, layer)) = self.listed().filter(|_| view.width() >= 160.0 && view.height() >= 100.0) else { return };
+        let nodes = menu::tagged(scene, self.compiler.registry(), &group, layer.as_ref());
+        let row = layer.as_ref().unwrap_or(&group);
+        let up = cmd::parent(scene, row).filter(|g| *g != Id::root());
+        let selected = menu::Selected { row: self.selected.as_ref(), part: &self.part, node: self.node.as_ref() };
+        let is_group = |id: &Id| scene.groups.contains_key(id) || scene.placed_on(id).iter().any(|p| scene.groups.contains_key(*p));
+        let state = |pick: &Pick| (menu::is_selected(pick, selected), matches!(pick, Pick::Row(id) if is_group(id)));
+        let name = up.as_ref().map(|id| menu::title(scene, id));
+        let (answer, rect) = tags::list(ui, view, &menu::title(scene, row), name.as_deref(), &nodes, state);
+        self.list_rect = rect;
+        match answer {
+            Some(tags::Answer::Up) => self.pick(Pick::Row(up.expect("there is a button for it"))),
+            Some(tags::Answer::Picked(i)) => self.pick_in(Some(group).filter(|_| layer.is_none()), nodes[i].1.clone()),
+            None => return,
+        }
+        ui.ctx().request_repaint();
     }
 
     fn graph(&mut self, ui: &mut Ui) {
@@ -1768,9 +1841,18 @@ impl Open {
                 graph::Action::Layer(id) => self.select(id),
                 graph::Action::Node(id) => {
                     let drawn = id.as_ref().and_then(|id| scene.nodes.get(id)).filter(|n| n.drawing.is_some());
+                    // The graph also reports what was selected elsewhere.
+                    let same = id.as_ref().is_none_or(|id| scene.layer_of(id).is_some_and(|l| self.selected.as_ref() == Some(l)));
+                    let kept = self.listed.take().filter(|(_, when)| same && *when == self.selection());
+                    let cleared = id.is_none();
                     match drawn {
                         Some(node) => (self.part, self.node) = (node.part(), None),
                         None => self.node = id,
+                    }
+                    match kept {
+                        Some((group, _)) => self.listed = Some((group, self.selection())),
+                        None if cleared => self.list_selected(),
+                        None => {}
                     }
                 }
                 graph::Action::SavePreset(id) => self.name_preset(&id),
@@ -1959,6 +2041,7 @@ impl Open {
         if over && !typing {
             self.clipboard(ui);
         }
+        self.show_tagged(ui, &scene);
         self.show_menu(ui, &scene);
         // Playing shows the animation as it is.
         let onion = if playing { None } else { self.timeline.onion.onion(&scene, self.frame(), &self.timeline.fixed, self.selected.as_ref()) };
@@ -1997,7 +2080,9 @@ impl Open {
             if left > 0.0 {
                 ui.request_repaint_after(std::time::Duration::from_secs_f64(left));
             } else {
-                let corner = self.viewport.rect().right_top() + vec2(-14.0, 14.0);
+                // Beside the list of tagged nodes.
+                let right = self.viewport.rect().right().min(self.list_rect.left());
+                let corner = pos2(right - 14.0, self.viewport.rect().top() + 14.0);
                 let (font, back) = (egui::FontId::proportional(12.5), Color32::from_black_alpha(200));
                 let text = ui.painter().layout_no_wrap("Preparing the picture...".into(), font, Color32::WHITE);
                 let place = Rect::from_min_size(corner - vec2(text.size().x, 0.0), text.size());
@@ -2046,7 +2131,14 @@ impl Open {
         match answer {
             menu::Answer::Waiting => self.menu = Some(menu),
             menu::Answer::Closed => {}
-            menu::Answer::Pick(pick) => self.pick(pick),
+            menu::Answer::Pick(pick) => {
+                let group = self.listed().filter(|(_, layer)| layer.is_none()).map(|l| l.0);
+                let inside = |g: &Id| {
+                    let (Pick::Row(id) | Pick::Part(id, _) | Pick::Node(id, _)) = &pick;
+                    cmd::parent(scene, id).as_ref() == Some(g)
+                };
+                self.pick_in(group.filter(inside), pick);
+            }
             menu::Answer::Do(command) => self.run(ui.ctx(), command),
         }
     }
@@ -2153,6 +2245,7 @@ fn icon_button(ui: &mut Ui, icon: &str, hint: &str, main: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use studio_model::Tag;
     use super::*;
     use studio_model::Preset;
 
@@ -2888,6 +2981,75 @@ mod tests {
         open.new_drawing();
         open.choose_tool();
         assert_eq!((kind(&open), open.controls.tool().unwrap().name), (STROKE.into(), "eraser"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_tagged_nodes_of_the_selected_group_show_over_the_picture() {
+        let (dir, mut open) = fresh();
+        let mut screen = Screen { ctx: egui::Context::default(), time: 0.0 };
+        let legs = open.selected.clone().unwrap();
+        let change = |open: &mut Open, change: Result<Transaction, cmd::Refused>| assert!(open.apply(change), "{:?}", open.hint);
+        let tag = |open: &mut Open, id: &Id, tag: Tag| {
+            let t = cmd::set_tagged(open.editor.scene(), std::slice::from_ref(id), Some(tag));
+            change(open, t);
+        };
+        // A group with the drawing, an effect on a layer, and one only in the graph.
+        let scene = open.editor.scene().clone();
+        let (t, tilt) = cmd::add_layer(&scene, &Id::root(), "tilt").unwrap();
+        let t = t.then(&scene, |s| cmd::add_effect(s, &tilt, Node::new("core.transform"), 0).map(|t| t.0));
+        change(&mut open, t);
+        let (t, runner) = cmd::group_items(open.editor.scene(), &[tilt.clone(), legs.clone()], "Runner").unwrap();
+        change(&mut open, Ok(t));
+        let (t, blur) = cmd::add_graph_node(open.editor.scene(), &runner, Node::new("core.blur"), None).unwrap();
+        change(&mut open, Ok(t));
+        tag(&mut open, &tilt, Tag::Mint);
+        tag(&mut open, &legs, Tag::Orange);
+        tag(&mut open, &blur, Tag::Grape);
+
+        let names = |open: &mut Open, screen: &mut Screen| -> Option<String> {
+            screen.redraw(open, vec![]);
+            let (group, layer) = open.listed()?;
+            assert!(open.list_rect.is_positive());
+            let nodes = menu::tagged(open.editor.scene(), open.compiler.registry(), &group, layer.as_ref());
+            Some(nodes.into_iter().map(|n| n.0.name).collect::<Vec<_>>().join(", "))
+        };
+        // Presses a row of the list.
+        let press = |open: &mut Open, screen: &mut Screen, row: f32| {
+            screen.redraw(open, vec![]);
+            let at = open.list_rect.min + vec2(17.0, 8.0 + 20.0 + 2.0 + 13.0 + row * 28.0);
+            for _ in 0..2 {
+                screen.redraw(open, vec![egui::Event::PointerMoved(at)]);
+            }
+            screen.button(open, at, true);
+            screen.button(open, at, false);
+        };
+        open.select_row(legs.clone());
+        assert_eq!(names(&mut open, &mut screen).as_deref(), Some("Brush"));
+        // The parts of a drawing don't hide it.
+        open.pick(Pick::Part(legs.clone(), FILL.into()));
+        assert_eq!(names(&mut open, &mut screen).as_deref(), Some("Brush"));
+        press(&mut open, &mut screen, 0.0);
+        assert_eq!(open.part, STROKE);
+        assert_eq!(current_cel(&open).map_or(0, |c| c.art.as_ref().map_or(0, |a| a.strokes.len())), 0, "nothing is drawn under it");
+        // Up to the group, which has them by color.
+        press(&mut open, &mut screen, -1.0);
+        assert_eq!(open.selected.as_ref(), Some(&runner));
+        assert_eq!(names(&mut open, &mut screen).as_deref(), Some("legs, tilt, Fast blur").map(|n| n.replace("legs", &menu::title(open.editor.scene(), &legs))).as_deref());
+        // Picking something in it keeps it, and a drawing opens.
+        for (row, selected, node) in [(1.0, &tilt, None), (2.0, &runner, Some(&blur))] {
+            press(&mut open, &mut screen, row);
+            assert!(open.listed().is_some_and(|l| l.0 == runner));
+            assert_eq!((open.selected.as_ref(), open.node.as_ref()), (Some(selected), node));
+        }
+        press(&mut open, &mut screen, 0.0);
+        assert_eq!((open.selected.as_ref(), open.listed().unwrap().1), (Some(&legs), Some(legs.clone())));
+        // Without a group, there is no list.
+        open.select_row(tilt.clone());
+        assert_eq!(names(&mut open, &mut screen), None);
+        assert!(!open.list_rect.is_positive());
+        open.select_row(runner.clone());
+        assert!(names(&mut open, &mut screen).is_some());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

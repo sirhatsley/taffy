@@ -4,7 +4,7 @@
 use crate::layout;
 use std::collections::{BTreeMap, HashSet};
 use studio_compiler::{NodeType, Registry, Role, Setting, ValueType};
-use studio_model::{Effect, Id, Node, Scene, commands as cmd};
+use studio_model::{Effect, Id, Node, Scene, Tag, commands as cmd};
 
 /// Sizes in graph units, which are points when not zoomed.
 pub const WIDTH: f32 = 164.0;
@@ -86,8 +86,8 @@ pub struct Item<'a> {
     /// Inputs for values. The ones of settings are last.
     pub inputs: Vec<Port>,
     pub outputs: Vec<Port>,
-    /// Whether it stays on the timeline while this group is closed there.
-    pub tagged: bool,
+    /// What is tagged stays on the timeline while this group is closed there.
+    pub tag: Option<Tag>,
     /// The group that opens when looking inside.
     pub inside: Option<&'a Id>,
     pub at: [f32; 2],
@@ -197,7 +197,7 @@ impl<'a> Level<'a> {
             links: vec![],
             inputs: vec![],
             outputs: vec![],
-            tagged: false,
+            tag: None,
             inside: None,
             at: [0.0; 2],
             home: [0.0; 2],
@@ -243,7 +243,7 @@ impl<'a> Level<'a> {
             // A drawing gives its pegs to what is outside of it.
             let gives = on.filter(|l| item.inside.is_some() && !cmd::pegs_on(scene, l).is_empty() && cmd::has_pegs(scene, id));
             let outputs = gives.map(|_| Port { name: cmd::PEGS, label: "Pegs", kind: ValueType::Pegs, down: 0.0 }).into_iter().collect();
-            level.items.push(Item { layer, active, outputs, tagged: scene.is_tagged(id), ..item });
+            level.items.push(Item { layer, active, outputs, tag: scene.tag(id), ..item });
         }
         let gathers = record.nodes.iter().any(|n| scene.nodes.get(n).is_some_and(|n| n.kind == cmd::DRAWING_PEG));
         for item in &mut level.items {

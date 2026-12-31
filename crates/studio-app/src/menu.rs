@@ -1,6 +1,6 @@
 //! The menu for the right mouse button over the picture. Beside it, on the left,
-//! is a list of nodes to work on: the ones next to the selected node, and the
-//! ones a level up.
+//! is a list of nodes to work on: the ones next to the selected node or in the
+//! selected group, and the ones a level up. What is tagged comes first.
 
 use crate::fields;
 use crate::graph::label;
@@ -81,57 +81,79 @@ fn only_values(registry: &Registry, node: &Node) -> bool {
     kind.is_some_and(|t| t.role() == Role::Value && t.tools().is_empty()) && !crate::graph::times(registry, node)
 }
 
-/// The nodes beside what is selected, and the ones a level up. Composites are
-/// left out, since there is nothing to do with them in the picture.
-pub fn nodes(scene: &Scene, registry: &Registry, selected: Selected, frame: i32) -> Nodes {
-    let mut out = vec![];
-    let title = |group: &Id| if *group == Id::root() { scene.info.name.clone() } else { scene.groups[group].name.clone() };
-    let mut level = |group: &Id| {
-        let record = &scene.groups[group];
-        for id in record.rows.iter().chain(&record.nodes) {
-            let name = scene.layers.get(id).map(|l| &l.name).or(scene.groups.get(id).map(|g| &g.name));
-            match (name, scene.nodes.get(id)) {
-                (Some(name), _) => out.push((Entry { group: title(group), name: name.clone() }, Pick::Row(id.clone()))),
-                (_, Some(node)) if !cmd::is_composite(scene, id) => {
-                    if !only_values(registry, node) {
-                        out.push((Entry { group: title(group), name: label(registry, node) }, Pick::Node(id.clone(), None)));
-                    }
-                }
-                _ => {}
+/// The name of a layer or a group.
+pub fn title(scene: &Scene, id: &Id) -> String {
+    let group = || if *id == Id::root() { Some(&scene.info.name) } else { scene.groups.get(id).map(|g| &g.name) };
+    scene.layers.get(id).map(|l| &l.name).or_else(group).cloned().unwrap_or_default()
+}
+
+/// What is in a group. For a drawing, `layer` is the one that shows it, and what
+/// is in the groups inside of it counts too. Composites are left out, since there
+/// is nothing to do with them in the picture, unless they are tagged.
+fn members(scene: &Scene, registry: &Registry, group: &Id, layer: Option<&Id>) -> Nodes {
+    let Some(record) = scene.groups.get(group) else { return vec![] };
+    let heading = title(scene, layer.unwrap_or(group));
+    let ids: Vec<&Id> = if layer.is_some() { scene.nodes_in(group) } else { record.rows.iter().chain(&record.nodes).collect() };
+    let one = |id: &Id| {
+        let tag = scene.tag(id);
+        let (name, pick) = match scene.nodes.get(id) {
+            Some(node) if tag.is_none() && (cmd::is_composite(scene, id) || only_values(registry, node)) => return None,
+            Some(node) => {
+                let part = layer.filter(|_| node.drawing.is_some());
+                (label(registry, node), part.map_or_else(|| Pick::Node(id.clone(), layer.cloned()), |l| Pick::Part(l.clone(), node.part())))
             }
-        }
+            None if scene.layers.contains_key(id) || scene.groups.contains_key(id) => (title(scene, id), Pick::Row(id.clone())),
+            None => return None,
+        };
+        Some((Entry { group: heading.clone(), name, tag }, pick))
     };
-    // Inside a drawing, or a group.
+    ids.into_iter().filter_map(one).collect()
+}
+
+/// What is tagged in a group, by color. See [`members`].
+pub fn tagged(scene: &Scene, registry: &Registry, group: &Id, layer: Option<&Id>) -> Nodes {
+    let mut all = members(scene, registry, group, layer);
+    all.retain(|n| n.0.tag.is_some());
+    all.sort_by_key(|n| n.0.tag);
+    all
+}
+
+/// The nodes beside what is selected, or in it if it is a group, and the ones a
+/// level up. The tagged ones come before all others.
+pub fn nodes(scene: &Scene, registry: &Registry, selected: Selected, frame: i32) -> Nodes {
+    let within = |group: &Id| selected.node.is_none_or(|n| scene.holds(group, n));
     let drawing = selected.row.filter(|r| scene.layers.contains_key(*r)).and_then(|layer| {
         let group = crate::graph::inside(scene, layer, frame)?;
-        let free = selected.node.is_none_or(|n| scene.holds(group, n));
-        free.then_some((layer, group))
+        within(group).then_some((layer, group))
     });
-    let item = selected.node.or(selected.row);
-    let home = match drawing {
-        Some((layer, _)) => cmd::parent(scene, layer),
-        None => item.and_then(|i| cmd::parent(scene, i)),
+    let open = selected.row.filter(|r| scene.groups.contains_key(*r) && within(r));
+    let mut levels = vec![];
+    let home = match (drawing, open) {
+        (Some((layer, group)), _) => {
+            levels.push((group.clone(), Some(layer)));
+            cmd::parent(scene, layer)
+        }
+        (_, Some(group)) => Some(selected.node.and_then(|n| cmd::parent(scene, n)).unwrap_or(group.clone())),
+        _ => selected.node.or(selected.row).and_then(|i| cmd::parent(scene, i)),
     };
     let home = home.unwrap_or(Id::root());
-    level(&home);
+    levels.push((home.clone(), None));
     if drawing.is_none() && home != Id::root() {
-        let up = cmd::parent(scene, &home).unwrap_or(Id::root());
-        level(&up);
+        levels.push((cmd::parent(scene, &home).unwrap_or(Id::root()), None));
     }
-    if let Some((layer, group)) = drawing {
-        let inner = scene.nodes_in(group).into_iter().filter(|n| !cmd::is_composite(scene, n)).filter_map(|id| {
-            let node = scene.nodes.get(id)?;
-            let pick = if node.drawing.is_some() { Pick::Part(layer.clone(), node.part()) } else { Pick::Node(id.clone(), Some(layer.clone())) };
-            (!only_values(registry, node)).then(|| (Entry { group: title(group), name: label(registry, node) }, pick))
-        });
-        let inner: Nodes = inner.collect();
-        out.splice(0..0, inner);
+    let mut out = vec![];
+    for (group, layer) in &levels {
+        let named = |(entry, pick): (Entry, Pick)| (Entry { group: format!("Tagged in {}", entry.group), ..entry }, pick);
+        out.extend(tagged(scene, registry, group, *layer).into_iter().map(named));
+    }
+    for (group, layer) in &levels {
+        out.extend(members(scene, registry, group, *layer).into_iter().filter(|n| n.0.tag.is_none()));
     }
     out
 }
 
 /// Whether something in the list is what is selected now.
-fn is_selected(pick: &Pick, selected: Selected) -> bool {
+pub fn is_selected(pick: &Pick, selected: Selected) -> bool {
     match pick {
         Pick::Row(id) => selected.row == Some(id),
         Pick::Part(layer, kind) => selected.node.is_none() && selected.row == Some(layer) && selected.part == kind,
@@ -253,7 +275,7 @@ impl Menu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use studio_model::Editor;
+    use studio_model::{Editor, Tag};
 
     #[test]
     fn the_list_has_the_nodes_beside_the_selected_one_and_the_level_above() {
@@ -274,13 +296,22 @@ mod tests {
             let all = nodes(&scene, &registry, Selected { row, part: "core.stroke", node }, 0);
             all.iter().map(|(e, _)| format!("{}: {}", e.group, e.name)).collect()
         };
-        assert_eq!(names(Some(&legs), None), ["legs-1: Brush", "legs-1: Sketch", "legs-1: Fill", "legs-1: Drawing Peg", "body: legs", "body: Opacity"]);
+        assert_eq!(names(Some(&legs), None), ["Tagged in legs: Brush", "legs: Sketch", "legs: Fill", "legs: Drawing Peg", "body: legs", "body: Opacity"]);
         assert_eq!(names(Some(&legs), Some(&fade)), ["body: legs", "body: Opacity", "Shot: sky", "Shot: body"]);
-        assert_eq!(names(Some(&body), None), ["Shot: sky", "Shot: body"]);
+        // A group has what is in it.
+        assert_eq!(names(Some(&body), None), ["body: legs", "body: Opacity", "Shot: sky", "Shot: body"]);
         let all = nodes(&scene, &registry, Selected { row: Some(&legs), part: "core.stroke", node: None }, 0);
         assert_eq!(all[2].1, Pick::Part(legs.clone(), "core.fill".into()));
         let on = |i: usize| is_selected(&all[i].1, Selected { row: Some(&legs), part: "core.stroke", node: None });
         // The layer is also marked, one level up.
         assert_eq!([on(0), on(1), on(4)], [true, false, true]);
+        // What is tagged comes first, by level and then by color.
+        let mut e = Editor::new(scene.clone());
+        for (id, tag) in [(&body, Tag::Lime), (&legs, Tag::Grape), (&fade, Tag::Orange)] {
+            e.apply(cmd::set_tagged(e.scene(), std::slice::from_ref(id), Some(tag)).unwrap()).unwrap();
+        }
+        let all = nodes(e.scene(), &registry, Selected { row: Some(&legs), part: "core.stroke", node: None }, 0);
+        let all: Vec<String> = all.iter().map(|(e, _)| format!("{}: {}", e.group, e.name)).collect();
+        assert_eq!(all[..4], ["Tagged in legs: Brush", "Tagged in body: Opacity", "Tagged in body: legs", "legs: Sketch"]);
     }
 }

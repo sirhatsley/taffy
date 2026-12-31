@@ -32,6 +32,7 @@ mod search;
 mod sounds;
 mod speech;
 mod start;
+mod tags;
 mod theme;
 mod thumbs;
 mod timeline;

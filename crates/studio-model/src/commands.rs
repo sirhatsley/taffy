@@ -4,7 +4,8 @@
 use crate::edit::{Edit, Transaction};
 use crate::record::*;
 use crate::scene::Scene;
-use crate::Id;
+use crate::{Id, Tag};
+use std::collections::BTreeMap;
 use std::fmt;
 
 mod cels;
@@ -172,14 +173,17 @@ impl Builder {
     fn tag_like(&mut self, group: &Id, layer: &Id) -> Result<()> {
         let scene = self.scene.clone();
         let Some(like) = scene.placed_on(layer).into_iter().last().filter(|p| scene.groups.contains_key(*p)) else { return Ok(()) };
-        let tagged: Vec<String> = scene.nodes_in(like).into_iter().filter_map(|n| scene.nodes.get(n)).filter(|n| n.tagged).map(|n| n.part()).collect();
+        let tags: BTreeMap<String, Tag> = scene.nodes_in(like).into_iter().filter_map(|n| scene.nodes.get(n)).filter_map(|n| Some((n.part(), n.tag?))).collect();
         for id in scene.nodes_in(group) {
-            let on = tagged.contains(&scene.nodes[id].part());
-            if on != scene.nodes[id].tagged {
-                self.edit_node(id, |n| n.tagged = on)?;
+            let tag = tags.get(&scene.nodes[id].part()).copied();
+            if tag != scene.nodes[id].tag {
+                self.edit_node(id, |n| n.tag = tag)?;
             }
         }
-        if scene.groups[like].tagged { self.edit_group(group, |g| g.tagged = true) } else { Ok(()) }
+        match scene.groups[like].tag {
+            Some(tag) => self.edit_group(group, |g| g.tag = Some(tag)),
+            None => Ok(()),
+        }
     }
 
     /// Starts an empty cel at a frame within a block. Returns the cel.

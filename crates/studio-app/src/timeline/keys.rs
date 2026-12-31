@@ -64,7 +64,7 @@ fn in_layer<'a>(look: Look<'a>, layer: &'a Id, keys: bool) -> Vec<Inner<'a>> {
             // The second node of a type in one drawing gets a second row.
             let key = (node.part(), seen.iter().filter(|k| **k == node.part()).count());
             seen.push(node.part());
-            let stays = node.tagged && main != Some(id);
+            let stays = node.tag.is_some() && main != Some(id);
             if !stays && (node.keys.is_empty() || !keys) {
                 continue;
             }
@@ -85,7 +85,7 @@ fn in_layer<'a>(look: Look<'a>, layer: &'a Id, keys: bool) -> Vec<Inner<'a>> {
 /// with those of the groups inside that don't show.
 fn in_graph<'a>(scene: &'a Scene, group: &Id, open: bool, keys: bool, left: usize) -> Vec<&'a Id> {
     let Some(record) = scene.groups.get(group).filter(|_| left > 0) else { return vec![] };
-    let shows = |n: &Node| n.tagged || open && keys && !n.keys.is_empty();
+    let shows = |n: &Node| n.tag.is_some() || open && keys && !n.keys.is_empty();
     let mut out: Vec<&Id> = record.nodes.iter().filter(|id| scene.nodes.get(*id).is_some_and(|n| shows(n))).collect();
     if !open {
         out.extend(record.rows.iter().filter(|r| !scene.is_tagged(r)).flat_map(|r| in_graph(scene, r, false, keys, left - 1)));
@@ -176,13 +176,17 @@ impl Timeline {
         let left = rect.left() + 8.0 + row.depth as f32 * 14.0;
         let color = if chosen { Color32::WHITE } else { theme::WEAK };
         paint_key(painter, pos2(left + 21.0, rect.center().y), 3.5, Ease::Sharp, Color32::TRANSPARENT, Stroke::new(1.2, color));
+        let tag = look.scene.tag(node);
+        if let Some(tag) = tag {
+            paint_tag(painter, rect, tag);
+        }
         let mut job = egui::text::LayoutJob::simple_singleline(row.name.to_string(), FontId::proportional(12.0), color);
-        job.wrap = egui::text::TextWrapping::truncate_at_width((rect.right() - left - 40.0).max(1.0));
+        job.wrap = egui::text::TextWrapping::truncate_at_width((rect.right() - left - if tag.is_some() { 71.0 } else { 40.0 }).max(1.0));
         let text = painter.layout_job(job);
         painter.galley(pos2(left + 33.0, rect.center().y - text.size().y / 2.0), text, color);
         sense.context_menu(|ui| {
-            ui.set_min_width(180.0);
-            tag_box(ui, look.scene, node, actions);
+            ui.set_min_width(210.0);
+            tag_row(ui, look.scene, node, actions);
         });
         sense.on_hover_text("A node, with its keyframes. Click to select it");
     }

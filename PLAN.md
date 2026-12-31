@@ -515,7 +515,10 @@ Every node is in the lists of both the graph and the timeline, and can be dragge
 
 ### Tags
 
-Press T in the graph, or use the menu of a row on the timeline, to tag a node, a drawing or a group. Tagged things have a small mark on their header.
+Tag a node, a drawing or a group with one of eight colors: Strawberry, Orange, Lemon, Lime, Mint, Blueberry, Grape or Vanilla. The menus of the graph and of a row on the timeline have a row of dots for it. T in the graph gives the color that was used last, or takes the tag away. Tagged things have a dot of that color in the graph and on the timeline. What a color stands for is up to you: they all do the same.
+
+- While a group or a drawing is selected, what is tagged in it shows as a list of buttons over the picture, at the top right. A click selects a node, and opens a group or drawing in it. The arrow goes up to the group around it. The list stays while you pick things in it, and goes away when you select something that isn't a group.
+- The menu for the right mouse button over the picture has tagged nodes at the top of its list: first the ones in what is selected, then the ones a level up. Both lists are sorted by color, and then from front to back.
 
 - When a group is closed on the timeline, what is tagged in it still has a row. That includes nodes without a block, and things in untagged groups further in. A tagged group inside shows its own row instead.
 - A drawing works the same way. The row of its layer stands for the first tagged node, which gets selected with it. (A "Brush 2" comes after a "Brush".) That is the Brush, or in a bitmap the picture, unless you change the tags. Any more tagged nodes have rows below, also while the layer is closed.

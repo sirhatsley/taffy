@@ -73,7 +73,7 @@ cargo run --release -p studio-render --example brushes brushes.png
 | Left, Right | Previous or next frame |
 | Home, End | First or last frame |
 | Drag on the ruler | Scrub |
-| B, E | Brush and eraser, which belong to the Brush node. With the Sketch node selected, E erases the sketch. E again goes back to the tool before, so a pen button set to E switches between the two |
+| B, E | Brush and eraser, which belong to the Brush node. With the sketch selected, E erases that. E again goes back to the tool before, so a pen button set to E switches between the two |
 | Shift, and Ctrl as well, with the brush | A straight line, and one in steps of 15 degrees |
 | U | Shapes: lines, rectangles and ellipses with the brush. Shift makes them even, Ctrl starts in the middle |
 | R | Reshape: push, smooth, thicken or thin strokes |
@@ -82,7 +82,7 @@ cargo run --release -p studio-render --example brushes brushes.png
 | [, ] | Smaller or larger brush or eraser. With a tool that has no size, this changes the Brush |
 | G, L | Fill, and lines that close gaps, which belong to the Fill node. Shift+click removes a fill |
 | P | Peg, which belongs to the Drawing Pegs node |
-| S | Sketch, with any brush |
+| S | The sketch of a drawing that has one. See "Sketches" |
 | H | Move the view |
 | Right click on the picture, or the side button of a pen. It can slip or take long; the menu opens where you pressed | Select another node, cut and paste, or follow a peg |
 | Ctrl+C, Ctrl+X, Ctrl+V on the picture | Copy, cut or paste what the selected node holds |
@@ -160,13 +160,13 @@ Tools belong to the selected node, and the bar at the top shows them with their 
 
 ## Brushes
 
-The **Brush** node has the strokes of a drawing. It gives its **Timing**, which is what says when each drawing shows, to the Fill, Sketch and Drawing Pegs nodes. It also gives the strokes themselves, for nodes such as Draw On. Until December 2026 it was called Stroke.
+The **Brush** node has the strokes of a drawing. It gives its **Timing**, which is what says when each drawing shows, to the other nodes of the drawing. It also gives the strokes themselves, for nodes such as Draw On. Until December 2026 it was called Stroke.
 
-The **Brushes** panel has every brush, with a picture of what it draws. It is for the Brush node and the Sketch node, whichever is selected. It is part of the Drawing workspace. In others, open it from the Window menu, or click the name of the brush in the bar at the top.
+The **Brushes** panel has every brush, with a picture of what it draws. It is for the Brush node that is selected. It is part of the Drawing workspace. In others, open it from the Window menu, or click the name of the brush in the bar at the top.
 
 - **Library:** 73 brushes under eleven headings, a search, and favorites with the star. Clicking one changes the brush, but not the color or the stabilizer.
 - **Settings:** everything about the brush. The picture at the top follows. A double click on a slider goes back to the default.
-- **Your own:** "Save as..." keeps the settings under a name. A right click renames or deletes it. "More" saves all of yours to a file, and reads such files. They belong to the program and not to a project, and are there for sketches, too.
+- **Your own:** "Save as..." keeps the settings under a name. A right click renames or deletes it. "More" saves all of yours to a file, and reads such files. They belong to the program and not to a project.
 
 **It stays a vector brush.** A stroke is still a curve with a width at each point. The brush is saved beside it, as its settings, and what it looks like is worked out for each sample. So it is sharp at any size, it bends along with deformers, and another brush can be put on it later. A plain round line has no brush at all, and draws as quickly as before.
 
@@ -207,7 +207,7 @@ Sources: [Harmony: Brush Tool Properties](https://docs.toonboom.com/help/harmony
 
 ## Pegs
 
-Pegs belong to the **Drawing Pegs** node, which every new drawing has. It gets its timing from the Brush node, like Fill and Sketch, so all of them change on the same frames. On older drawings, P adds it.
+Pegs belong to the **Drawing Pegs** node, which P adds to a drawing that has none. It gets its timing from the Brush node, like Fill, so all of them change on the same frames. If every drawing needs pegs, see "What new drawings are made of".
 
 1. Select a drawing, press P, and click to place a peg. Drag it to move it. Its name is in the bar at the top.
 2. On the layer's other drawings, the first click places the same peg again.
@@ -288,12 +288,32 @@ Saving one as "Drawing" changes what all new drawings are made of. Presets are s
 
 ## Sketches
 
-Press **S** on a layer with drawings to sketch on it. New drawings have a **Sketch** node. On older ones, S adds it to the drawing on this frame. Right-clicking the layer's name adds or removes it too, under "In this drawing".
+A sketch is a **Brush** node with **Sketch** turned on in its settings. New drawings don't have one until the project adds it:
 
-- It has the same brushes and tools as the Brush node, with settings of its own. It starts as "Sketch pencil", in blue. Its tools only change the sketch.
-- The sketch is part of the drawing, so it has the timing of the strokes. It shows under the strokes and over the fills.
-- It only shows in the editor. `render` and `preview` always leave it out.
+1. Right-click the picture and choose "Add to this drawing", then Brush.
+2. Turn on **Sketch** in its settings: in Properties, over the picture, or in the graph. It goes behind the lines of the drawing, unless its composite has an order of its own.
+3. Choose its **Default color** and **Default brush**, such as "Sketch pencil".
+4. Right-click the picture and choose "Use for new drawings".
+
+- **S** goes to the sketch of a drawing, and **B** back to its lines. The other tools work on the one that is selected.
+- It has the timing of the drawing, and its own strokes.
+- It only shows in the editor. `render` and `preview` always leave it out, also behind Draw On.
 - View > Sketches shows or hides all of them. This switch comes from the node type, so plugins can add their own there.
+- Scenes from before had Sketch nodes. They become such a Brush when they are opened, in blue and with the pencil, and look the same. A preset that has one changes as well.
+
+## What new drawings are made of
+
+A new drawing has a **Brush** and a **Fill**, on purpose. Each project is meant to add what it needs: a sketch or two, Drawing Pegs, a Line boil. Set up one drawing, right-click the picture, and choose **Use for new drawings**. The button is in the Node Groups panel as well. This belongs to the project. Drawings that are there stay as they are, and "Reset" in the menu of the preset "Drawing" goes back.
+
+**Defaults of a Brush.** Every Brush node says which color and brush it starts with. Without a color, it is the named color "Line", if there is one. A brush of your own is copied into the project, so it works on another computer. What you pick while drawing stays until the project is closed, for all Brushes with the same defaults. Changing a default starts with that right away.
+
+## Tutorial
+
+**Tutorial...** on the start screen makes a project and shows how to draw something in it, step by step. **Help > Tutorial** does the same in the project that is open. It goes through what is above: named colors, a sketch, and "Use for new drawings".
+
+- The card says what to do, and a pink line shows where. It notices when a step is done. Nothing has to be done in a certain way, and "Skip" goes on without it.
+- The number at the top is a list of all steps. The card can be dragged away.
+- `TUTORIAL.md` says how to change it.
 
 ## Onion skin
 
@@ -531,14 +551,14 @@ The output itself has one input, so connecting something else replaces what was 
 
 Every node is in the lists of both the graph and the timeline, and can be dragged to both from the Node Library. Where it goes depends on what it is for:
 
-- **Brush, Sketch, Fill and Bitmap** have drawings. None of them needs another: a Fill can be drawn with its own Line tool.
+- **Brush, Fill and Bitmap** have drawings. None of them needs another: a Fill can be drawn with its own Line tool.
 - **In the graph**, they and the Drawing preset are only added there, without a row on the timeline. Such a thing has one drawing, which shows on every frame, and can be drawn on once it is connected. "Place node" gives it a block, starting with that drawing, and N does so as well, since a second drawing needs frames. Its pegs can be used once it is on the timeline.
 - **Nothing that is added in the graph is connected at first.** F connects it to the composite, and dropping an effect on a wire puts it in there.
 - **Layers in a drawing:** with something inside of an open drawing selected, a new layer, group or node goes in there. Its frames count from the start of the drawing's block, so it moves, repeats and is copied along with that. Sounds can't be on such a layer.
 - **On the timeline**, they get a layer, or use an empty one that is selected.
 - **To share the drawings of a Brush,** connect its Timing to one of them. That one leaves the timeline and shows on the frames of the Brush. If something was drawn with it already, this is refused, so that nothing gets lost. Added on the timeline beside a Brush, they are connected already.
 - **Drawing Pegs and Draw On** work with a Brush, and say so while they aren't connected to one.
-- **Inside a drawing** there can be any number of each. The first one shares its strokes, sketches, fills and pegs with the others, and a later one, such as "Brush 2", has its own. A preset can go into a drawing, too, and nodes there can be grouped and deleted like anywhere else.
+- **Inside a drawing** there can be any number of each. The first one shares its strokes, fills and pegs with the others, and a later one, such as "Brush 2", has its own. A preset can go into a drawing, too, and nodes there can be grouped and deleted like anywhere else.
 - **On the timeline, with a layer of drawings selected,** they go into the drawing on this frame, and into no other. With nothing selected, or no drawing on this frame, they are by themselves. Only a Drawing Pegs and Draw On come with a new drawing then. What every new drawing should have belongs in its preset.
 - **Lip-Sync** decides which drawing shows. It goes into the selected drawing, or is connected to the selected Brush.
 - **Values, pegs and composites** have no block, because they work on every frame. Adding one on the timeline puts it in the graph and selects it there.

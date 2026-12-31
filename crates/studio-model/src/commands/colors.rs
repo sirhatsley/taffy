@@ -193,7 +193,7 @@ pub fn color_uses(scene: &Scene, colors: &BTreeSet<Id>) -> usize {
         Color::Fixed { .. } => false,
     };
     let art = scene.cels.values().filter_map(|c| c.art.as_ref()).flat_map(|a| a.all());
-    let shapes = art.flat_map(|a| a.strokes.iter().chain(&a.lines).chain(&a.sketches).map(|s| &s.color).chain(a.fills.iter().map(|f| &f.color)));
+    let shapes = art.flat_map(|a| a.strokes.iter().chain(&a.lines).map(|s| &s.color).chain(a.fills.iter().map(|f| &f.color)));
     let setting = |v: &Value| matches!(v, Value::Object(_)) && Color::read(v.clone()).is_ok_and(|c| used(&c));
     let settings = scene.nodes.values().flat_map(|n| &n.params).filter(|(_, v)| setting(v));
     shapes.filter(|c| used(c)).count() + settings.count()

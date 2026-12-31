@@ -2375,7 +2375,7 @@ mod tests {
         t.click(a, NONE);
         assert_eq!(t.layer.as_ref().map(|id| t.editor.scene().layers[id].name.clone()), Some("a".into()));
         t.key(NONE, Key::Tab);
-        assert_eq!(t.wires(), "Output=Brush+Sketch+Fill");
+        assert_eq!(t.wires(), "Output=Brush+Fill");
         t.key(NONE, Key::A);
         t.key(NONE, Key::X);
         assert_eq!((t.wires(), t.said.take()), (String::new(), None));
@@ -2385,7 +2385,7 @@ mod tests {
         t.click(fill, NONE);
         t.key(Modifiers::COMMAND, Key::G);
         t.key(NONE, Key::Enter);
-        assert_eq!((t.wires(), t.said.take()), ("Output=Brush+Sketch+group 1".into(), None));
+        assert_eq!((t.wires(), t.said.take()), ("Output=Brush+group 1".into(), None));
         t.editor.undo();
         t.frame(vec![], NONE);
         t.key(Modifiers::COMMAND, Key::Tab);
@@ -2649,7 +2649,7 @@ mod tests {
         let inside = t.at("a", 't');
         t.click(inside, NONE);
         t.key(NONE, Key::Tab);
-        for (text, title) in [("sketch", "Sketch 2"), ("fill", "Fill 2"), ("brush", "Brush 2"), ("brush", "Brush 3")] {
+        for (text, title) in [("fill", "Fill 2"), ("brush", "Brush 2"), ("brush", "Brush 3")] {
             t.add(pos2(120.0, 520.0), text);
             assert_eq!((t.selected(), t.said.take()), (title.into(), None));
         }
@@ -2674,7 +2674,7 @@ mod tests {
         assert_eq!(tagged(&mut t), "Brush");
         t.key(NONE, Key::A);
         t.key(NONE, Key::T);
-        assert_eq!(tagged(&mut t).matches(',').count(), 4);
+        assert_eq!(tagged(&mut t).matches(',').count(), 2);
         t.key(NONE, Key::T);
         assert_eq!(tagged(&mut t), "");
         // It gives the color that was picked last, and leaves other tags alone.
@@ -2724,6 +2724,8 @@ mod tests {
     fn a_drawing_gives_its_pegs_to_other_nodes() {
         let mut t = Test::new();
         let layer = t.editor.scene().groups[&Id::root()].rows[0].clone();
+        let drawing = t.editor.scene().placed_on(&layer)[0].clone();
+        t.editor.apply(cmd::add_part(t.editor.scene(), &drawing, studio_model::Node::new(cmd::DRAWING_PEG)).unwrap().0).unwrap();
         let cel = t.editor.scene().cel_at(&layer, 0).unwrap().clone();
         let pegs = ["elbow", "hand"].map(|n| studio_model::Peg { name: n.into(), at: [0.0; 2], extra: vec![] }).to_vec();
         t.editor.apply(cmd::edit_art(t.editor.scene(), &cel, "", |a| a.pegs = pegs).unwrap()).unwrap();

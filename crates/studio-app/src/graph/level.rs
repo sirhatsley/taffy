@@ -174,7 +174,11 @@ pub fn label(registry: &Registry, node: &Node) -> String {
         return name.clone();
     }
     let plain = || node.kind.rsplit('.').next().unwrap_or(&node.kind).to_string();
-    let name = registry.get(&node.kind, node.kind_version).map_or_else(plain, |t| t.label().to_string());
+    let kind = registry.get(&node.kind, node.kind_version);
+    let name = kind.map_or_else(plain, |t| t.title(&node.params).to_string());
+    if kind.is_some_and(|t| t.label() != name) {
+        return name;
+    }
     // The second one of a type in a drawing, and so on.
     match node.number() {
         Some(n) => format!("{name} {n}"),
@@ -664,7 +668,7 @@ mod tests {
 
         let drawing = inside(e.scene(), &a, 30).unwrap().clone();
         assert_eq!(cmd::parent(e.scene(), &drawing), Some(body.clone()));
-        assert_eq!(look(e.scene(), &drawing).0, ["Output: Composite", "Composite: Brush, Sketch, Fill"]);
+        assert_eq!(look(e.scene(), &drawing).0, ["Output: Composite", "Composite: Brush, Fill"]);
         assert_eq!(inside(e.scene(), &body, 0), Some(&body));
 
         // Once something is placed, new things get a free place near it.

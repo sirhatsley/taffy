@@ -17,7 +17,8 @@ use std::{fmt, fs, io};
 /// Format 4 added pegs, color pickers, and wires for values. Format 7 added
 /// keyframes with handles or a formula, and an order for a composite's inputs. Since
 /// format 9, a group can be only in the graph, among the nodes of the group around it.
-pub const VERSION: u32 = 9;
+/// In format 10, a sketch is a Brush node with a switch, and no longer a type of its own.
+pub const VERSION: u32 = 10;
 
 #[derive(Debug)]
 pub enum Error {

@@ -6,7 +6,6 @@ pub fn about(id: &str) -> &'static str {
     match name {
         // Drawing
         "stroke" => "The strokes of a drawing, with a library of brushes. Its timing goes to the other parts",
-        "sketch" => "Rough lines to work from, with the same brushes. They never show in a finished picture",
         "fill" => "The colored areas of a drawing",
         "drawingPeg" => "Named points on a drawing that other things can follow. Connect its output to them",
         "bitmap" => "A picture from a file on a drawing. Each drawing can have another one",

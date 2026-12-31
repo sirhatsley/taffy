@@ -1,6 +1,7 @@
 //! The records that make up a scene. Each keeps fields it doesn't know in `extra`.
 
 use crate::{Id, Tag};
+use crate::commands::{SKETCH, STROKE};
 use crate::keys::{self, Key};
 use std::collections::BTreeMap;
 use crate::json::{self, Fields, Object, Result, Value, err};
@@ -59,6 +60,11 @@ impl Node {
 }
 
 impl Node {
+    /// Whether it is a Brush whose strokes are only a sketch.
+    pub fn is_sketch(&self) -> bool {
+        self.kind == STROKE && self.params.iter().any(|(key, v)| key == SKETCH && v.as_bool() == Ok(true))
+    }
+
     /// Whether it shows something that was drawn.
     pub fn draws(&self) -> bool {
         self.drawing.is_some() || self.own.is_some()
@@ -122,7 +128,7 @@ pub fn split_part(part: &str) -> (&str, Option<&str>) {
 impl Record for Node {
     fn read(value: Value) -> Result<Self> {
         let mut f = Fields::new(value)?;
-        Ok(Node {
+        let mut node = Node {
             name: f.read_or("name", None, |v| Ok(Some(v.as_str()?.to_string())))?,
             kind: f.string("type")?,
             kind_version: f.read("typeVersion", |v| v.as_int())?,
@@ -136,7 +142,9 @@ impl Record for Node {
             position: read_position(&mut f, "position")?,
             always_active: f.read_or("alwaysActive", None, |v| v.as_bool().map(Some))?,
             extra: f.rest(),
-        })
+        };
+        node.take_sketch();
+        Ok(node)
     }
     fn write(&self) -> Value {
         let mut known = vec![
@@ -319,7 +327,7 @@ impl Record for Layer {
             z: f.read_or("z", 0, |v| v.as_int())?,
             position: read_position(&mut f, "position")?,
             preset: f.read_or("preset", None, |v| v.as_id().map(Some))?,
-            node: f.read_or("node", None, |v| Ok(Some(v.as_str()?.to_string())))?,
+            node: f.read_or("node", None, |v| Ok(Some(v.as_str()?.to_string())))?.map(|kind| if kind == OLD_SKETCH { STROKE.into() } else { kind }),
             onion_skin: f.read_or("onionSkin", true, |v| v.as_bool())?,
             sounds: f.read_or("sounds", vec![], |v| json::list(&v, |s| Sound::read(s.clone())))?,
             extra: f.rest(),
@@ -542,8 +550,6 @@ pub struct Art {
     pub lines: Vec<Stroke>,
     pub fills: Vec<Fill>,
     pub pegs: Vec<Peg>,
-    /// Rough strokes that only show while editing.
-    pub sketches: Vec<Stroke>,
     /// The file with a picture that belongs to the drawing. See [`files`](crate::files).
     pub picture: Option<String>,
     /// The art of the nodes that have their own, by the name of it.
@@ -619,6 +625,39 @@ impl Art {
     }
 }
 
+/// Before format 10, sketches had a node of their own, and a list of their own beside
+/// the strokes. Now they are the strokes of a Brush node that is marked as a sketch.
+const OLD_SKETCH: &str = "core.sketch";
+/// The art of the first one in a drawing, which had none of its own.
+const OLD_SKETCH_ART: &str = "sketch";
+/// What it drew with if nothing else was picked.
+const OLD_SKETCH_COLOR: [f32; 4] = [0.03, 0.17, 0.65, 1.0];
+
+impl Node {
+    /// Makes a Brush node of an old Sketch node, which draws like it did.
+    fn take_sketch(&mut self) {
+        if self.kind != OLD_SKETCH {
+            return;
+        }
+        self.kind = STROKE.into();
+        if self.drawing.is_some() {
+            self.own.get_or_insert(OLD_SKETCH_ART.into());
+        }
+        let color = Color::Fixed { space: "linear-srgb".into(), rgba: OLD_SKETCH_COLOR };
+        let brush = Value::Object(vec![("name".into(), Value::text("Sketch pencil"))]);
+        self.params.extend([(SKETCH.into(), Value::Bool(true)), ("color".into(), color.write()), ("brush".into(), brush)]);
+    }
+}
+
+/// The art of a node that has its own, which can be that of an old sketch.
+fn old_sketch(value: Value) -> Result<Art> {
+    let mut art = Art::read(value)?;
+    if let Some(sketch) = art.more.remove(OLD_SKETCH_ART) {
+        art.strokes.extend(sketch.strokes);
+    }
+    Ok(art)
+}
+
 /// Marks a boundary line that was made from a stroke.
 const GENERATED: &str = "generated";
 
@@ -633,16 +672,20 @@ impl Record for Art {
     fn read(value: Value) -> Result<Self> {
         let mut f = Fields::new(value)?;
         let strokes = |v: Value| json::list_owned(v, Stroke::read);
-        Ok(Art {
+        let sketches = f.read_or("sketches", vec![], strokes)?;
+        let mut art = Art {
             strokes: f.read_or("strokes", vec![], strokes)?,
             lines: f.read_or("lines", vec![], strokes)?,
             fills: f.read_or("fills", vec![], |v| json::list_owned(v, Fill::read))?,
-            sketches: f.read_or("sketches", vec![], strokes)?,
             pegs: f.read_or("pegs", vec![], |v| json::list_owned(v, Peg::read))?,
             picture: f.read_or("picture", None, |v| Ok(Some(v.as_str()?.to_string())))?,
-            more: f.read_or("more", BTreeMap::new(), |v| v.into_object()?.into_iter().map(|(own, v)| Ok((own, Art::read(v)?))).collect())?,
+            more: f.read_or("more", BTreeMap::new(), |v| v.into_object()?.into_iter().map(|(own, v)| Ok((own, old_sketch(v)?))).collect())?,
             extra: f.rest(),
-        })
+        };
+        if !sketches.is_empty() {
+            art.more.entry(OLD_SKETCH_ART.into()).or_default().strokes.extend(sketches);
+        }
+        Ok(art)
     }
     fn write(&self) -> Value {
         let strokes = |s: &[Stroke]| Value::Array(s.iter().map(Record::write).collect());
@@ -653,9 +696,6 @@ impl Record for Art {
         ];
         if !self.pegs.is_empty() {
             known.push(("pegs", Value::Array(self.pegs.iter().map(Record::write).collect())));
-        }
-        if !self.sketches.is_empty() {
-            known.push(("sketches", strokes(&self.sketches)));
         }
         known.extend(self.picture.as_ref().map(|p| ("picture", Value::text(p))));
         if !self.more.is_empty() {

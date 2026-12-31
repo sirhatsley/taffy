@@ -225,6 +225,25 @@ pub enum Input {
     List,
     /// A layer with sounds. Its ID is saved.
     Sound,
+    /// A color like `Color`, for what a tool starts with. Nothing can be connected
+    /// to it, since tools don't follow the graph.
+    Swatch { default: [f32; 4] },
+    /// Ready-made values for one of the node's tools, such as a brush. The user's own
+    /// ones for that tool are in the list too. [`read_preset`] reads it.
+    Preset { tool: &'static str, presets: &'static [ToolPreset] },
+}
+
+/// The name and the values of what a setting made with [`Setting::preset`] has. One
+/// that the user made is saved as a whole, so that a project has it wherever it is
+/// opened. One that comes with the node is only a name.
+pub fn read_preset(presets: &[ToolPreset], saved: &Value) -> Option<(String, Object)> {
+    let Value::Object(fields) = saved else { return None };
+    let name = find(fields, "name")?.as_str().ok()?.to_string();
+    let values = match find(fields, "values") {
+        Some(own) => own.clone().into_object().ok()?,
+        None => presets.iter().find(|p| p.name == name)?.object(),
+    };
+    Some((name, values))
 }
 
 impl Input {
@@ -235,7 +254,7 @@ impl Input {
             Input::Number { .. } => Some(ValueType::Number),
             Input::Color { .. } => Some(ValueType::Color),
             Input::Peg { .. } => Some(ValueType::Peg),
-            Input::Switch { .. } | Input::Choice { .. } | Input::List | Input::Sound => None,
+            Input::Switch { .. } | Input::Choice { .. } | Input::List | Input::Sound | Input::Swatch { .. } | Input::Preset { .. } => None,
         }
     }
 }
@@ -292,6 +311,14 @@ impl Setting {
     }
     pub const fn sound(name: &'static str, label: &'static str) -> Setting {
         Setting { name, label, input: Input::Sound, control: Control::Field, animates: false, hint: "" }
+    }
+    /// A color that a tool starts with. See [`Input::Swatch`].
+    pub const fn swatch(name: &'static str, label: &'static str, default: [f32; 4]) -> Setting {
+        Setting { name, label, input: Input::Swatch { default }, control: Control::Field, animates: false, hint: "" }
+    }
+    /// What else a tool starts with, such as a brush. See [`Input::Preset`].
+    pub const fn preset(name: &'static str, label: &'static str, tool: &'static str, presets: &'static [ToolPreset]) -> Setting {
+        Setting { name, label, input: Input::Preset { tool, presets }, control: Control::Field, animates: false, hint: "" }
     }
     /// For a peg: takes its position from an image input with this name, if
     /// something is connected to it.
@@ -481,6 +508,13 @@ pub struct ToolPreset {
     pub values: &'static [(&'static str, Given)],
 }
 
+impl ToolPreset {
+    /// The values as they are saved.
+    pub fn object(&self) -> Object {
+        self.values.iter().map(|(name, v)| (name.to_string(), v.value())).collect()
+    }
+}
+
 /// A value in a [`ToolPreset`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Given {
@@ -507,7 +541,7 @@ impl Setting {
             Input::Number { default, .. } => Some(Value::float(default)),
             Input::Switch { default } => Some(Value::Bool(default)),
             Input::Choice { options } => options.first().map(|o| Value::text(*o)),
-            Input::Color { .. } | Input::Peg { .. } | Input::List | Input::Sound => None,
+            Input::Color { .. } | Input::Swatch { .. } | Input::Preset { .. } | Input::Peg { .. } | Input::List | Input::Sound => None,
         }
     }
 }
@@ -774,6 +808,11 @@ pub trait NodeType: Send + Sync {
     fn label(&self) -> &str {
         self.id().rsplit('.').next().unwrap_or(self.id())
     }
+    /// What a node with these settings goes by until the user names it, if a setting
+    /// makes it something else than its type says.
+    fn title(&self, _params: &Object) -> &str {
+        self.label()
+    }
     /// The heading that the node is under where the user can add one, such as
     /// "Deform". Any name will do, and nodes with the same one come together.
     fn group(&self) -> &str {
@@ -802,8 +841,8 @@ pub trait NodeType: Send + Sync {
     }
     /// Whether it only shows in the editor, like a sketch. It is left out of
     /// finished pictures: a source shows nothing there, and an effect does
-    /// nothing.
-    fn editor_only(&self) -> bool {
+    /// nothing. `params` has the settings of the node.
+    fn editor_only(&self, _params: &Object) -> bool {
         false
     }
     /// What the user can show or hide in the View menu. `Eval::shows` has the
@@ -863,10 +902,21 @@ pub trait NodeType: Send + Sync {
     fn first_tool(&self, _eval: &Eval) -> Option<&'static str> {
         None
     }
+    /// The letter of a tool on a node with these settings. When a drawing has several
+    /// nodes of a type, this lets each of them have a letter of its own.
+    fn tool_key(&self, _params: &Object, tool: &Tool) -> Option<char> {
+        tool.key
+    }
     /// What a tool's settings start with in a project, if the defaults don't
-    /// suit its colors.
-    fn tool_starting(&self, _colors: &Swatches) -> Object {
+    /// suit its colors, or if the node says something about that in `params`.
+    fn tool_starting(&self, _colors: &Swatches, _params: &Object) -> Object {
         vec![]
+    }
+    /// The settings that `tool_starting` goes by. Nodes with the same values for them
+    /// share the settings of their tools, and others have their own. Changing one on
+    /// the node starts the tools again with what it says now.
+    fn tool_defaults(&self) -> &[&str] {
+        &[]
     }
     /// Ready-made settings for the tools, such as brushes. The Brushes panel shows
     /// them.
@@ -1219,9 +1269,9 @@ impl<'a> Eval<'a> {
     pub fn strokes(&self) -> Arc<ShapeSet> {
         self.shapes.strokes.clone()
     }
-    /// The pencil strokes in the current cel. Empty if the node has no drawing.
-    pub fn sketches(&self) -> Arc<ShapeSet> {
-        self.shapes.sketches.clone()
+    /// Whether this is for the editor, and not for a finished picture.
+    pub fn is_editing(&self) -> bool {
+        self.view.is_some()
     }
     /// The value of one of the node's view options.
     pub fn shows(&self, option: &ViewOption) -> bool {

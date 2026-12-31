@@ -3,8 +3,8 @@
 
 use crate::picker::Picker;
 use eframe::egui::{self, Response, Ui, Vec2};
-use studio_compiler::{Input, Setting, Swatches};
-use studio_model::json::Value;
+use studio_compiler::{Input, Setting, Swatches, read_preset};
+use studio_model::json::{Object, Value};
 use studio_model::{Color, Id, Record, Scene, commands as cmd};
 
 /// Every peg in the scene: what the user sees, and what is saved.
@@ -50,8 +50,41 @@ pub fn show(ui: &mut Ui, picker: &mut Picker, scene: &Scene, node: Option<&Id>, 
             });
             (list.response, (now != before).then(|| Value::text(options[now])))
         }
-        Input::Color { default } => {
-            let color = stored.and_then(|v| Color::read(v.clone()).ok()).unwrap_or_else(|| studio_compiler::pickers::wheel(default));
+        Input::Preset { tool, presets } => {
+            let now = stored.and_then(|v| read_preset(presets, v)).map(|p| p.0);
+            // Without one, the tool has its defaults, which is what the first one is.
+            let now = now.as_deref().or(presets.first().map(|p| p.name)).unwrap_or_default();
+            let response = ui.add_sized(size, egui::Button::new(now).truncate());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, setting.label));
+            let mut picked = None;
+            egui::Popup::menu(&response).show(|ui| {
+                let mut entry = |ui: &mut Ui, name: &str, hint: &str, values: Option<&Object>| {
+                    if ui.add(egui::Button::selectable(name == now, name)).on_hover_text(hint).clicked() {
+                        let own = values.map(|v| ("values".to_string(), Value::Object(v.clone())));
+                        picked = Some(Value::Object([("name".to_string(), Value::text(name))].into_iter().chain(own).collect()));
+                    }
+                };
+                let own: Vec<_> = picker.presets.iter().filter(|o| o.tool == tool).collect();
+                if !own.is_empty() {
+                    ui.menu_button("My brushes", |ui| own.iter().for_each(|o| entry(ui, &o.name, "One of yours. The project gets a copy of it", Some(&o.values))));
+                }
+                for group in presets.chunk_by(|a, b| a.group == b.group) {
+                    ui.menu_button(group[0].group, |ui| group.iter().for_each(|p| entry(ui, p.name, p.hint, None)));
+                }
+            });
+            if picked.is_some() {
+                egui::Popup::close_all(ui.ctx());
+            }
+            (response, picked)
+        }
+        Input::Color { default } | Input::Swatch { default } => {
+            // Until one is chosen, this shows what the tool starts with anyway.
+            let starts = || {
+                let node = node.and_then(|n| scene.nodes.get(n)).filter(|_| matches!(setting.input, Input::Swatch { .. }))?;
+                let values = swatches.registry().get(&node.kind, node.kind_version)?.tool_starting(swatches, &node.params);
+                values.into_iter().find(|(key, _)| key == setting.name).map(|(_, v)| v)
+            };
+            let color = stored.cloned().or_else(starts).and_then(|v| Color::read(v).ok()).unwrap_or_else(|| studio_compiler::pickers::wheel(default));
             let (response, new) = picker.button(ui, key, setting.label, &color, swatches, size);
             (response, new.map(|c| c.write()))
         }

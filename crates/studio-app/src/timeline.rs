@@ -471,11 +471,16 @@ pub struct Part<'a> {
     pub node: Option<Id>,
 }
 
-/// The name of a type, with the number in a part such as `core.fill#fill2`.
-fn numbered(label: &str, part: &str) -> String {
-    let (kind, own) = studio_model::split_part(part);
-    let node = Node { own: own.map(String::from), ..Node::new(kind) };
-    node.number().map_or(label.into(), |n| format!("{label} {n}"))
+/// What can be added to a drawing, for a menu. A type that is there already can come
+/// again, with drawings of its own. Returns the one that was picked.
+pub fn part_buttons(ui: &mut Ui, registry: &Registry) -> Option<String> {
+    let mut picked = None;
+    for kind in registry.types().filter(|t| t.in_drawing()) {
+        if ui.button(kind.label()).on_hover_text(format!("{}. It only goes into the drawing on this frame", kind.about())).clicked() {
+            picked = Some(kind.id().to_string());
+        }
+    }
+    picked
 }
 
 /// The nodes that the drawing on a frame of a layer can have, one of each type and any
@@ -488,8 +493,8 @@ pub fn parts<'a>(registry: &'a Registry, scene: &Scene, layer: &Id, frame: i32) 
     for kind in registry.types().filter(|t| t.in_drawing()) {
         let node = |part: &str| has.iter().find(|(_, n)| n.part() == part).map(|n| n.0.clone());
         out.push(Part { kind, part: kind.id().into(), name: kind.label().into(), node: node(kind.id()) });
-        let more = has.iter().map(|(id, n)| (id, n.part())).filter(|(_, p)| studio_model::split_part(p).0 == kind.id() && p != kind.id());
-        out.extend(more.map(|(id, p)| Part { kind, name: numbered(kind.label(), &p), part: p, node: Some((*id).clone()) }));
+        let more = has.iter().filter(|(_, n)| n.kind == kind.id() && n.own.is_some());
+        out.extend(more.map(|(id, n)| Part { kind, name: label(registry, n), part: n.part(), node: Some((*id).clone()) }));
     }
     out
 }
@@ -604,6 +609,15 @@ impl Timeline {
     /// Shows what is in a group.
     pub fn open_group(&mut self, id: &Id) {
         self.closed.remove(id);
+    }
+
+    /// Whether the user opened a layer, to see what is in its drawings.
+    pub fn is_open(&self, layer: &Id) -> bool {
+        self.opened.contains(layer)
+    }
+    #[cfg(test)]
+    pub fn open_layer(&mut self, layer: &Id) {
+        self.opened.insert(layer.clone());
     }
 
     fn select_blocks(&mut self, ids: impl IntoIterator<Item = Id>) {
@@ -1858,6 +1872,11 @@ impl Timeline {
                             }
                         }
                     });
+                    let more = ui.menu_button("Add to this drawing", |ui| part_buttons(ui, look.registry)).inner.flatten();
+                    if more.is_some() {
+                        ui.close();
+                    }
+                    actions.extend(more.map(|kind| Action::Part { layer: row.id.clone(), kind }));
                 }
                 ui.separator();
                 ui.menu_button("Show", |ui| self.shows.menu(ui));
@@ -2269,7 +2288,7 @@ mod tests {
         let brush = t.inside.clone().unwrap();
         let layer = t.editor.scene().layer_of(&brush).unwrap().clone();
         assert_eq!(t.rows(), "layer 1 0-1, a 4-10, b 4-10, c 4-10");
-        for (name, kind) in [("fill", cmd::FILL), ("sketch", cmd::SKETCH), ("drawing peg", cmd::DRAWING_PEG)] {
+        for (name, kind) in [("fill", cmd::FILL), ("drawing peg", cmd::DRAWING_PEG)] {
             t.selected = Some(layer.clone());
             t.add(name);
             let node = t.inside.clone().unwrap();
@@ -2289,7 +2308,7 @@ mod tests {
 
     #[test]
     fn a_fill_gets_frames_of_its_own() {
-        for (name, kind) in [("fill", cmd::FILL), ("sketch", cmd::SKETCH)] {
+        for (name, kind) in [("fill", cmd::FILL), ("brush", cmd::STROKE)] {
             let mut t = Test::new();
             let before = t.editor.scene().nodes.len();
             // Also where the selected layer has no drawing on this frame.
@@ -2338,7 +2357,7 @@ mod tests {
         t.editor.apply(cmd::set_tagged(t.editor.scene(), &all, Some(Tag::Mint)).unwrap()).unwrap();
         assert_eq!(shown(&mut t), "outer, >inner, >>a, >>b, >c");
         t.timeline.opened.insert(a.clone());
-        assert_eq!(shown(&mut t), "outer, >inner, >>a, >>>Brush, >>>Sketch, >>>Fill, >>>Drawing Pegs, >>b, >c");
+        assert_eq!(shown(&mut t), "outer, >inner, >>a, >>>Brush, >>>Fill, >>b, >c");
         t.timeline.closed.insert(inner);
         assert_eq!(shown(&mut t), "outer, >inner, >c");
         t.timeline.closed.insert(outer);
@@ -2453,13 +2472,13 @@ mod tests {
         t.go(6);
         t.click(pos2(12.0, t.name(0).y), NONE);
         t.go(6);
-        let usual = "a, >Brush, >Sketch, >Fill, >Drawing Pegs, b, c";
+        let usual = "a, >Brush, >Fill, b, c";
         assert_eq!(names(&t), usual);
         // An effect that is added while something in it is selected goes in there, on a
         // layer that counts from the start of the drawing.
-        t.click(t.name(3), NONE);
+        t.click(t.name(2), NONE);
         t.add("opacity");
-        let with = "a, >opacity, >Brush, >Sketch, >Fill, >Drawing Pegs, b, c";
+        let with = "a, >opacity, >Brush, >Fill, b, c";
         assert_eq!((names(&t).as_str(), t.said.take()), (with, None));
         let layer = t.editor.scene().groups[&first].rows[0].clone();
         let block = |t: &Test| { let b = &t.editor.scene().blocks[&t.editor.scene().layers[&layer].blocks[0]]; (b.start, b.end()) };
@@ -2472,22 +2491,22 @@ mod tests {
         assert_eq!(block(&t), (1, 5));
         // The next drawing doesn't have it. The rows below go to their places smoothly.
         let below = |t: &Test, row: usize| t.name(row).y;
-        let (six, four) = (below(&t, 6), below(&t, 5));
+        let (with_y, usual_y) = (below(&t, 4), below(&t, 3));
         t.player.seek(12);
         t.frame(vec![], NONE);
         t.frame(vec![], NONE);
         assert_eq!(names(&t), usual);
-        let now = below(&t, 5);
-        assert!(now > four && now < six, "{four} {now} {six}");
+        let now = below(&t, 3);
+        assert!(now > usual_y && now < with_y, "{usual_y} {now} {with_y}");
         t.go(12);
-        assert_eq!(below(&t, 5), four);
+        assert_eq!(below(&t, 3), usual_y);
         t.go(20);
         assert_eq!((names(&t).as_str(), below(&t, 1)), ("a, b, c", t.name(0).y + ROW));
         // Or they stay, with room for the drawing that has the most.
         t.timeline.shows.reserve = true;
-        for (frame, row) in [(6, 6), (12, 5), (20, 1)] {
+        for (frame, row) in [(6, 4), (12, 3), (20, 1)] {
             t.go(frame);
-            assert_eq!(below(&t, row), six);
+            assert_eq!(below(&t, row), with_y);
         }
         // Playing leaves the rows alone.
         t.go(6);
@@ -2527,12 +2546,12 @@ mod tests {
         key(&mut t, &drawn, "end", 0);
         key(&mut t, &drawn, "end", 3);
         key(&mut t, &blur, "radius", 7);
-        assert_eq!(names(&t), "a, >Brush, >Draw On, >Sketch, >Fill, >Drawing Pegs, b, c, Fast blur");
+        assert_eq!(names(&t), "a, >Brush, >Draw On, >Fill, b, c, Fast blur");
 
         // They are where the block shows them, and dragging one moves it there.
         t.drag(t.at(7, 2), t.at(9, 2), NONE);
         assert_eq!((frames(&t, &drawn), &t.selected, &t.inside), (vec![0, 5], &Some(a.clone()), &Some(drawn.clone())));
-        t.drag(t.at(7, 8), t.at(12, 8), NONE);
+        t.drag(t.at(7, 6), t.at(12, 6), NONE);
         assert_eq!((frames(&t, &blur), &t.selected, &t.inside), (vec![12], &None, &Some(blur.clone())));
         t.click(t.name(2), NONE);
         assert_eq!((&t.selected, &t.inside), (&Some(a.clone()), &Some(drawn.clone())));
@@ -2555,13 +2574,13 @@ mod tests {
         t.go(12);
         assert_eq!(names(&t), "a, b, c, Fast blur", "between them there are none");
         t.go(20);
-        assert_eq!(names(&t), "a, >Brush, >Draw On, >Sketch, >Fill, >Drawing Pegs, b, c, Fast blur");
+        assert_eq!(names(&t), "a, >Brush, >Draw On, >Fill, b, c, Fast blur");
         t.click(t.at(20, 2), NONE);
         assert_eq!((t.player.frame(), &t.inside), (20, &Some(other.clone())));
 
         // A row dropped on them goes below their layer.
-        t.drag(t.name(7), t.name(2), NONE);
-        assert_eq!(names(&t), "a, >Brush, >Draw On, >Sketch, >Fill, >Drawing Pegs, c, b, Fast blur");
+        t.drag(t.name(5), t.name(2), NONE);
+        assert_eq!(names(&t), "a, >Brush, >Draw On, >Fill, c, b, Fast blur");
         // The triangle hides them, and so does the menu.
         t.click(pos2(12.0, t.name(0).y), NONE);
         assert_eq!(names(&t), "a, c, b, Fast blur");
@@ -2571,8 +2590,8 @@ mod tests {
         t.go(5);
         t.click(pos2(12.0, t.name(2).y), NONE);
         t.go(5);
-        assert_eq!(names(&t), "a, c, b, >Brush, >Sketch, >Fill, >Drawing Pegs");
-        let row = t.name(5);
+        assert_eq!(names(&t), "a, c, b, >Brush, >Fill");
+        let row = t.name(4);
         t.click(row, NONE);
         let fill = t.inside.clone().unwrap();
         assert_eq!((&*t.editor.scene().nodes[&fill].kind, t.selected.clone()), (cmd::FILL, Some(layer(&t, "b"))));
@@ -2637,7 +2656,7 @@ mod tests {
         assert_eq!(keys(&t, &nodes[0]).len(), 2);
 
         // On another layer, they go to its node of the same type.
-        t.click(t.name(6), NONE);
+        t.click(t.name(4), NONE);
         paste(&mut t, 15);
         assert_eq!((keys(&t, &nodes[1]), keys(&t, &nodes[0]).len()), (vec![(1, 0.0, hold), (3, 80.0, smooth)], 2));
         paste(&mut t, 30);

@@ -610,7 +610,8 @@ pub fn show(scene: &Scene, id: &Id) -> Result<Transaction> {
     Ok(b.done("Show"))
 }
 
-/// Changes one of a node's settings.
+/// Changes one of a node's settings. A Brush that becomes a sketch goes behind the lines
+/// of its drawing.
 pub fn set_param(scene: &Scene, node_id: &Id, name: &str, value: Value) -> Result<Transaction> {
     let mut b = Builder::new(scene);
     let mut node = get(&scene.nodes, node_id)?;
@@ -618,7 +619,11 @@ pub fn set_param(scene: &Scene, node_id: &Id, name: &str, value: Value) -> Resul
         Some((_, old)) => *old = value,
         None => node.params.push((name.into(), value)),
     }
+    let becomes = name == super::SKETCH && node.is_sketch() && !scene.nodes[node_id].is_sketch();
     b.push(Edit::Node(node_id.clone(), Some(Arc::new(node))));
+    if becomes {
+        b.sketch_behind(node_id)?;
+    }
     Ok(b.done("Change setting"))
 }
 

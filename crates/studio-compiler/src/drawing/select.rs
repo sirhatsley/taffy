@@ -3,7 +3,7 @@
 
 use super::NO_ART;
 use super::restyle::{nearest, path};
-use super::stroke::On;
+use super::stroke::{here, with};
 use crate::node::{Changes, Eval, Field, FieldKind, Gesture, Line, Pointer, Preview, Style};
 use studio_model::json::Value;
 use studio_model::{Art, Stroke};
@@ -16,27 +16,27 @@ pub const REACH: [&str; 3] = ["Mostly inside", "Touched", "Completely inside"];
 type P = [f32; 2];
 
 /// Which strokes are selected.
-fn chosen(on: On, eval: &Eval) -> Vec<bool> {
+fn chosen(eval: &Eval) -> Vec<bool> {
     let saved = eval.tool_values().iter().find(|(key, _)| key == SELECTED).and_then(|(_, v)| v.as_array().ok()).unwrap_or_default();
-    on.here(eval).iter().map(|s| saved.iter().any(|id| id.as_str().is_ok_and(|id| id == s.id.as_str()))).collect()
+    here(eval).iter().map(|s| saved.iter().any(|id| id.as_str().is_ok_and(|id| id == s.id.as_str()))).collect()
 }
 
 /// The strokes that a command is for, and the ones that it leaves alone. Without
 /// a selection, or with another tool, it is for all of them.
-pub fn parted(on: On, eval: &Eval) -> (Vec<Stroke>, Vec<Stroke>) {
-    let strokes = on.here(eval);
-    let chosen = if eval.tool == Some(SELECT) { chosen(on, eval) } else { vec![] };
+pub fn parted(eval: &Eval) -> (Vec<Stroke>, Vec<Stroke>) {
+    let strokes = here(eval);
+    let chosen = if eval.tool == Some(SELECT) { chosen(eval) } else { vec![] };
     if !chosen.contains(&true) {
         return (strokes.to_vec(), vec![]);
     }
     let (yes, no): (Vec<_>, Vec<_>) = strokes.iter().zip(chosen).partition(|s| s.1);
-    let only = |all: Vec<(&Stroke, bool)>| all.into_iter().map(|s| s.0.clone()).collect();
-    (only(yes), only(no))
+    let list = |all: Vec<(&Stroke, bool)>| all.into_iter().map(|s| s.0.clone()).collect();
+    (list(yes), list(no))
 }
 
 /// Lines along the selected strokes.
-pub fn lines(on: On, eval: &Eval) -> Vec<Line> {
-    let strokes = on.here(eval).iter().zip(chosen(on, eval)).filter(|s| s.1);
+pub fn lines(eval: &Eval) -> Vec<Line> {
+    let strokes = here(eval).iter().zip(chosen(eval)).filter(|s| s.1);
     strokes.map(|(stroke, _)| {
         let mut points = path(stroke);
         if let [[x, y]] = points[..] {
@@ -51,11 +51,11 @@ pub fn lines(on: On, eval: &Eval) -> Vec<Line> {
 const SPLIT: &str = "split";
 const DELETE: &str = "delete";
 
-pub fn fields(on: On, eval: &Eval) -> Vec<Field> {
+pub fn fields(eval: &Eval) -> Vec<Field> {
     if eval.tool != Some(SELECT) || eval.art().is_none() {
         return vec![];
     }
-    let count = chosen(on, eval).into_iter().filter(|c| *c).count();
+    let count = chosen(eval).into_iter().filter(|c| *c).count();
     let button = |id: &str, label: &str, hint: &str| {
         Field { id: id.into(), label: label.into(), hint: hint.into(), kind: FieldKind::Button { enabled: count > 0, warn: false } }
     };
@@ -71,14 +71,14 @@ pub fn fields(on: On, eval: &Eval) -> Vec<Field> {
     ]
 }
 
-pub fn field(on: On, eval: &Eval, id: &str) -> Changes {
-    if !chosen(on, eval).contains(&true) {
+pub fn field(eval: &Eval, id: &str) -> Changes {
+    if !chosen(eval).contains(&true) {
         return Changes::say("Select strokes first");
     }
-    let (taken, left) = parted(on, eval);
-    let Some(art) = on.with(eval, left) else { return Changes::say(NO_ART) };
+    let (taken, left) = parted(eval);
+    let Some(art) = with(eval, left) else { return Changes::say(NO_ART) };
     match id {
-        SPLIT => Changes { new_layer: Some(on.only(taken)), ..Changes::draw("New drawing from selection", art) },
+        SPLIT => Changes { new_layer: Some(only(taken)), ..Changes::draw("New drawing from selection", art) },
         DELETE => Changes::draw("Delete strokes", art),
         _ => Changes::none(),
     }
@@ -86,7 +86,6 @@ pub fn field(on: On, eval: &Eval, id: &str) -> Changes {
 
 /// A closed line around strokes that is being drawn.
 pub struct Lasso {
-    on: On,
     reach: usize,
     points: Vec<P>,
     /// Shift adds to what is selected, and Ctrl takes away from it.
@@ -147,8 +146,8 @@ fn takes(around: &[P], stroke: &Stroke, reach: usize) -> bool {
 }
 
 impl Lasso {
-    pub fn new(on: On, eval: &Eval) -> Lasso {
-        Lasso { on, reach: eval.tool_choice("within", &REACH), points: vec![], add: false, remove: false }
+    pub fn new(eval: &Eval) -> Lasso {
+        Lasso { reach: eval.tool_choice("within", &REACH), points: vec![], add: false, remove: false }
     }
 }
 
@@ -168,7 +167,7 @@ impl Gesture for Lasso {
         if eval.art().is_none() {
             return Changes::say(NO_ART);
         }
-        let strokes = self.on.here(eval);
+        let strokes = here(eval);
         let Some(first) = self.points.first() else { return Changes::none() };
         let far = self.points.iter().map(|p| (p[0] - first[0]).hypot(p[1] - first[1])).fold(0.0, f32::max);
         let found: Vec<bool> = if far < 4.0 * eval.unit {
@@ -177,7 +176,7 @@ impl Gesture for Lasso {
         } else {
             strokes.iter().map(|s| takes(&self.points, s, self.reach)).collect()
         };
-        let now = chosen(self.on, eval).into_iter().zip(found).map(|(was, found)| match (self.remove, self.add) {
+        let now = chosen(eval).into_iter().zip(found).map(|(was, found)| match (self.remove, self.add) {
             (true, _) => was && !found,
             (_, true) => was || found,
             _ => found,
@@ -187,14 +186,9 @@ impl Gesture for Lasso {
     }
 }
 
-impl On {
-    /// Art with nothing but these strokes.
-    pub fn only(self, strokes: Vec<Stroke>) -> Art {
-        match self {
-            On::Strokes => Art { strokes, ..Art::default() },
-            On::Sketch => Art { sketches: strokes, ..Art::default() },
-        }
-    }
+/// Art with nothing but these strokes.
+pub fn only(strokes: Vec<Stroke>) -> Art {
+    Art { strokes, ..Art::default() }
 }
 
 #[cfg(test)]

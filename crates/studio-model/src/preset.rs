@@ -37,14 +37,14 @@ impl Preset {
         Id::parse("preset-drawing").expect("a valid ID")
     }
 
-    /// The drawing that the program comes with: strokes in front of a sketch and
-    /// fills, flattened so that a drawing acts as one layer, and its pegs. The
-    /// other parts get their timing from the Brush node, and the pegs go to the
-    /// composite as well.
+    /// The drawing that the program comes with: strokes in front of fills, flattened
+    /// so that a drawing acts as one layer. The fills get their timing from the Brush
+    /// node. This is only a start: each project is meant to add what it needs, such
+    /// as a sketch.
     pub fn drawing() -> Preset {
-        use crate::commands::{COMPOSITE, DRAWING_PEG, PEGS, SKETCH, STROKE};
+        use crate::commands::{COMPOSITE, FILL, STROKE};
         let id = |name: &str| Id::parse(&format!("p-{name}")).expect("a valid ID");
-        let [stroke, sketch, fill, peg, mix, root] = ["stroke", "sketch", "fill", "peg", "composite", "group"].map(id);
+        let [stroke, fill, mix, root] = ["stroke", "fill", "composite", "group"].map(id);
         let part = |kind| Node { drawing: Some(id("art")), ..Node::new(kind) };
         let flat = vec![("flatten".to_string(), Value::Bool(true))];
         let composite = Node { params: flat, ..Node::new(COMPOSITE) };
@@ -56,17 +56,16 @@ impl Preset {
             automatic,
             extra: vec![],
         };
-        let pictures = [(&stroke, &mix), (&sketch, &mix), (&fill, &mix), (&mix, &root)].map(|(from, to)| wire(from, to, IMAGE, true));
-        let timing = [&sketch, &fill, &peg].map(|to| wire(&stroke, to, TIMING, false));
-        let pegs = wire(&peg, &mix, PEGS, false);
-        let wires = pictures.into_iter().chain(timing).chain([pegs]).enumerate().map(|(i, w)| (id(&format!("w{}", i + 1)), w)).collect();
+        let pictures = [(&stroke, &mix), (&fill, &mix), (&mix, &root)].map(|(from, to)| wire(from, to, IMAGE, true));
+        let timing = wire(&stroke, &fill, TIMING, false);
+        let wires = pictures.into_iter().chain([timing]).enumerate().map(|(i, w)| (id(&format!("w{}", i + 1)), w)).collect();
         let mut group = Group::new("Drawing");
-        group.nodes = [&stroke, &sketch, &fill, &peg, &mix].map(Id::clone).to_vec();
+        group.nodes = [&stroke, &fill, &mix].map(Id::clone).to_vec();
         Preset {
             name: "Drawing".into(),
             folder: String::new(),
             wires,
-            nodes: [(stroke, Node { tag: Some(Tag::default()), ..part(STROKE) }), (sketch, part(SKETCH)), (fill, part("core.fill")), (peg, part(DRAWING_PEG)), (mix, composite)].into(),
+            nodes: [(stroke, Node { tag: Some(Tag::default()), ..part(STROKE) }), (fill, part(FILL)), (mix, composite)].into(),
             groups: [(root.clone(), group)].into(),
             root,
             layers: BTreeMap::new(),

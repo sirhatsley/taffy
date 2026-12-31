@@ -928,3 +928,51 @@ fn every_brush_shows_its_own_strokes_wherever_it_is() {
     let live = c.compile_live(e.scene(), &BTreeMap::new(), 0, &cel, &stroke(3.0));
     assert_eq!(live.shapes.len(), one + 4);
 }
+
+#[test]
+fn an_effect_that_is_always_active_also_applies_beside_others_on_its_layer() {
+    let kinds = ["core.opacity", "core.transform"];
+    // Two effects that share a layer, and the same two after each other in the graph.
+    let make = |shared: bool| {
+        let mut e = editor();
+        let layer = drawing(&mut e, &Id::root(), 1.0);
+        act(&mut e, |s| cmd::resize_block(s, &s.layers[&layer].blocks[0], 40));
+        let first = modifier(&mut e, kinds[0], 5, 5);
+        connect(&mut e, &layer, &first);
+        let one = on(&e, &first);
+        let second = if shared { first.clone() } else { modifier(&mut e, kinds[1], 20, 5) };
+        if shared {
+            run(&mut e, |s| cmd::add_node(s, &first, Node::new(kinds[1]), 20, 5));
+        } else {
+            connect(&mut e, &one, &second);
+        }
+        act(&mut e, |s| cmd::set_depth(s, &first, 3));
+        (e, layer, first, one)
+    };
+    let (mut e, layer, effects, one) = make(true);
+    let (mut other, _, _, same) = make(false);
+    let steps = |e: &Editor, frame: i32| {
+        let mut c = compiler();
+        let image = compile(&mut c, e, frame);
+        (image.layers.len(), image.shapes.len(), c.program_count(), image.params)
+    };
+    // Each only works in its own block, until one is always active.
+    assert_eq!([0, 7, 22].map(|f| steps(&e, f)), [0, 7, 22].map(|f| steps(&other, f)));
+    let before = [0, 7, 22, 30].map(|f| steps(&e, f));
+    act(&mut e, |s| cmd::set_always_active(s, &one, true));
+    act(&mut other, |s| cmd::set_always_active(s, &same, true));
+    let after = [0, 7, 22, 30].map(|f| steps(&e, f));
+    assert_eq!(after, [0, 7, 22, 30].map(|f| steps(&other, f)));
+    assert_eq!([0, 1, 2, 3].map(|i| before[i] == after[i]), [false, true, false, false]);
+    // The drawing still shows once, and nothing is reported.
+    assert!(after.iter().all(|a| (a.0, a.1) == (1, 1)));
+    assert!(compile(&mut compiler(), &e, 22).problems.is_empty());
+    assert_eq!(e.scene().effect_at(&one, 22).map(|e| e.frame), Some(17));
+
+    // Without its block it goes on in the graph, before the one that stays.
+    let block = e.scene().layers[&effects].blocks[0].clone();
+    act(&mut e, |s| cmd::remove_block(s, &block));
+    assert!(e.problems().is_empty() && e.scene().groups[&Id::root()].nodes.contains(&one));
+    assert!(e.scene().wires.values().any(|w| w.from == on(&e, &layer) && w.to == one));
+    assert_eq!([0, 7, 22, 30].map(|f| steps(&e, f)), after);
+}

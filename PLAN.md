@@ -77,6 +77,7 @@ cargo run --release -p studio-render --example brushes brushes.png
 | Shift, and Ctrl as well, with the brush | A straight line, and one in steps of 15 degrees |
 | U | Shapes: lines, rectangles and ellipses with the brush. Shift makes them even, Ctrl starts in the middle |
 | R | Reshape: push, smooth, thicken or thin strokes |
+| V | Select: draw around strokes, or click one. Shift adds more, Ctrl takes some away. "New drawing from selection", beside the tool and in the right-click menu, cuts them out and puts them on a new drawing on a layer of its own, for as long as the old drawing shows. Delete, cut and copy only take what is selected |
 | K, Y | Restyle: gives strokes the brush that is chosen now. Pick brush: goes on with that of a stroke |
 | [, ] | Smaller or larger brush or eraser. With a tool that has no size, this changes the Brush |
 | G, L | Fill, and lines that close gaps, which belong to the Fill node. Shift+click removes a fill |
@@ -418,7 +419,7 @@ These keys work while the pointer is over the timeline:
 
 **Keyframe rows.** Nodes without a block have a row for their keyframes, as soon as they have any: nodes inside drawings, such as Draw On, under their layer, and effects that are only in the graph below the rows of their group. Keyframes there are edited like all others, and a click on the name selects the node. If a layer has several drawings with the same type of node, they share a row. The triangle on the layer hides them, and "Show" → "Keyframes of other nodes" hides all of them. Trimming the start of a drawing leaves its keyframes on the same frames of the scene.
 
-**Always active.** An effect with this switch also works on frames without a block, going on from the block before. Effects made in the graph have it on, and effects made on the timeline have it off. The switch is on the node and in the block's right-click menu, and a thin line on the timeline shows it. Deleting the last block of such an effect puts it back into the graph alone. Drawings don't have this: they only show in their blocks.
+**Always active.** An effect with this switch also works on frames without a block, going on from the block before. That includes frames where its layer has a block with another effect: both apply, and the one with the block comes last. Effects made in the graph have it on, and effects made on the timeline have it off. The switch is on the node and in the block's right-click menu, and a thin line on the timeline shows it. Deleting the last block of such an effect puts it back into the graph alone. Drawings don't have this: they only show in their blocks.
 
 **Keyframes.** Any number on any effect can have them. The diamond beside a setting adds or removes one; I does it for the whole effect. Once a setting is animated, changing it on another frame adds a keyframe there. Keyframes count from the start of the block, so they move with it.
 
@@ -613,7 +614,8 @@ Tag a node, a drawing or a group with one of eight colors: Strawberry, Orange, L
 - Rows on the timeline for each animated setting, and copying keyframes in the Function Editor
 - Formulas that read other nodes. Wires can do that for now
 - Typing drawing names into the X-Sheet
-- Selecting strokes with a box, and moving their single points. Reshape and Restyle change strokes that are there
+- Moving, turning and resizing selected strokes, and moving their single points. Reshape and Restyle change strokes that are there
+- Taking the fills along when selected strokes move to a new drawing, and selecting only a part of a stroke
 - The tilt and the turn of a pen, which the window library doesn't pass on
 - Stamps drawn by the user, and pictures that are stretched along a stroke
 - A second brush inside of a brush, and blending with what is under a stroke

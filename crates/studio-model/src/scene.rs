@@ -187,14 +187,25 @@ impl Scene {
     pub fn active_block(&self, layer: &Id, frame: i32) -> Option<Active<'_>> {
         let blocks = || self.layers.get(layer).into_iter().flat_map(|l| &l.blocks).filter_map(|id| Some((id, &**self.blocks.get(id)?)));
         let on = blocks().find_map(|(block_id, block)| Some(Active { block_id, block, local: block.local_frame(frame)? }));
-        on.or_else(|| {
-            // Before the first block and between blocks, it goes on from the last
-            // one that it had, or waits for the first.
-            let always = blocks().filter(|(_, b)| self.is_always_active(&b.places) && b.content_length > 0);
-            let (block_id, block) = always.min_by_key(|(_, b)| if b.start <= frame { (0, i64::from(frame) - i64::from(b.start)) } else { (1, i64::from(b.start)) })?;
-            let local = frame.saturating_sub(block.start);
-            Some(Active { block_id, block, local: if block.looping { local.rem_euclid(block.content_length) } else { local } })
-        })
+        on.or_else(|| self.carried(layer, frame, |places| self.is_always_active(places)))
+    }
+
+    /// Where something with blocks is on a frame, whatever else its layer shows
+    /// there: in its own block, or around that if it is always active.
+    pub fn active_place(&self, places: &Id, frame: i32) -> Option<Active<'_>> {
+        let layer = self.layer_of(places)?;
+        let shown = self.active_block(layer, frame).filter(|a| a.block.places == *places);
+        shown.or_else(|| self.is_always_active(places).then(|| self.carried(layer, frame, |p| p == places))?)
+    }
+
+    /// The block that goes on around itself. Before the first one and between
+    /// them, that is the last one that there was, or else the first to come.
+    fn carried(&self, layer: &Id, frame: i32, which: impl Fn(&Id) -> bool) -> Option<Active<'_>> {
+        let blocks = self.layers.get(layer).into_iter().flat_map(|l| &l.blocks).filter_map(|id| Some((id, &**self.blocks.get(id)?)));
+        let blocks = blocks.filter(|(_, b)| which(&b.places) && b.content_length > 0);
+        let (block_id, block) = blocks.min_by_key(|(_, b)| if b.start <= frame { (0, i64::from(frame) - i64::from(b.start)) } else { (1, i64::from(b.start)) })?;
+        let local = frame.saturating_sub(block.start);
+        Some(Active { block_id, block, local: if block.looping { local.rem_euclid(block.content_length) } else { local } })
     }
 
     /// The layer with blocks that place a node or a group.
@@ -228,7 +239,8 @@ impl Scene {
     pub fn effect_at<'a>(&'a self, id: &'a Id, frame: i32) -> Option<Effect<'a>> {
         if let Some((id, node)) = self.nodes.get_key_value(id) {
             if let Some(layer) = self.layer_of(id) {
-                return self.effect_at(layer, frame).filter(|e| e.id == id);
+                let active = self.active_place(id, frame).filter(|_| !node.draws())?;
+                return Some(Effect { id, node, frame: active.local, looped: active.block.repeats(), cel: None, layer: Some(layer), now: frame });
             }
             if let Some((layer, active)) = self.follows(id, frame) {
                 let cel = self.cel_of(active.block, active.local, frame);
@@ -246,8 +258,9 @@ impl Scene {
     /// including its strokes and fills.
     pub fn effect_inside<'a>(&'a self, layer: &Id, node: &Id, frame: i32) -> Option<Effect<'a>> {
         let (layer, _) = self.layers.get_key_value(layer)?;
-        let active = self.active_block(layer, frame)?;
         let (id, node) = self.nodes.get_key_value(node)?;
+        let own = || self.active_place(id, frame).filter(|_| self.layer_of(id) == Some(layer));
+        let active = own().or_else(|| self.active_block(layer, frame))?;
         let cel = node.drawing.as_ref().and_then(|_| self.cel_of(active.block, active.local, frame));
         let here = active.block.places == *id || self.holds(&active.block.places, id);
         here.then_some(Effect { id, node, frame: active.local, looped: active.block.repeats(), cel, layer: Some(layer), now: frame })
@@ -373,6 +386,16 @@ impl Scene {
     pub fn cel_at(&self, layer: &Id, frame: i32) -> Option<&Id> {
         let active = self.active_block(layer, frame)?;
         self.cel_of(active.block, active.local, frame)
+    }
+
+    /// The frames around this one on which a layer goes on showing the same cel.
+    pub fn held(&self, layer: &Id, frame: i32) -> Option<std::ops::Range<i32>> {
+        let cel = self.cel_at(layer, frame)?;
+        let same = |f: i32| self.cel_at(layer, f) == Some(cel);
+        let last = self.info.length.max(frame.saturating_add(1));
+        let start = (0..frame).rev().take_while(|f| same(*f)).last().unwrap_or(frame);
+        let end = (frame.saturating_add(1)..last).take_while(|f| same(*f)).last().unwrap_or(frame) + 1;
+        Some(start..end)
     }
 
     /// The cel that a block shows at a frame within it, which is `now` in the

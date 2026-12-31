@@ -11,6 +11,7 @@ mod pegs;
 mod region;
 mod reshape;
 mod restyle;
+mod select;
 mod sketch;
 mod stroke;
 

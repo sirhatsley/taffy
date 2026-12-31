@@ -21,7 +21,7 @@ The graph shows **nodes** and how they are connected. The timeline shows **layer
 
 Everything that a layer's blocks place is in the graph all the time, under its own name: a drawing such as `legs-1`, or an effect such as Transform. Below that is the name of its layer. What isn't active on the current frame is fainter.
 
-**Each node has its own wires**, whatever layer it is on. Two effects on one layer can change different things. A layer only decides which of its nodes is active, never how they are connected.
+**Each node has its own wires**, whatever layer it is on. Two effects on one layer can change different things. A layer only decides which of its nodes is active, never how they are connected. The one exception is two effects with the same wires that are active together, because one is always active: they follow each other, and the one with a block there comes last.
 
 - A new node on a layer starts with the same wires as the one before it, or else the one after it. If `legs` gains a second drawing, `legs-2`, it is connected to the same deformer.
 - An input takes several wires if they come from nodes on one layer, since only one of those shows at a time.
@@ -38,7 +38,7 @@ Everything that a layer's blocks place is in the graph all the time, under its o
 | Node | Active |
 |---|---|
 | Block on a layer | Only on the frames it covers |
-| Effect set to "always active" | On every frame. Between its blocks it goes on from the one before. Default for effects made in the graph |
+| Effect set to "always active" | On every frame, also where its layer shows something else. Between its blocks it goes on from the one before. Default for effects made in the graph |
 | Node that is only in the graph, such as a composite | On every frame, unless "always active" is turned off |
 
 On frames where nothing is active:

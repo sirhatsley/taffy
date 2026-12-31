@@ -10,15 +10,27 @@ use std::sync::Arc;
 
 impl Builder {
     /// An effect that is always active stays in the graph when its last block is
-    /// deleted, unless something else on its layer goes on doing its job.
+    /// deleted. What is left on its layer comes after it.
     pub(super) fn return_to_graph(&mut self, block: &Block, layer: &Id) -> Result<()> {
-        let empty = self.scene.layers.get(layer).is_some_and(|l| l.blocks.is_empty());
-        let Some(home) = parent(&self.scene, layer).filter(|_| empty && self.scene.is_always_active(&block.places)) else { return Ok(()) };
+        let Some(home) = parent(&self.scene, layer).filter(|_| self.scene.is_always_active(&block.places)) else { return Ok(()) };
         if !layers_with(&self.scene, &block.places).is_empty() {
             return Ok(());
         }
         self.edit_node(&block.places, |n| n.keys.values_mut().flatten().for_each(|k| k.frame = k.frame.saturating_add(block.start)))?;
-        self.edit_group(&home, |g| g.nodes.push(block.places.clone()))
+        self.edit_group(&home, |g| g.nodes.push(block.places.clone()))?;
+        // Two that did the same job would now both show what they change.
+        let id = &block.places;
+        let ends = |scene: &Scene, id: &Id| -> [BTreeSet<Id>; 2] {
+            let images = || scene.wires.values().filter(|w| w.is_image());
+            [images().filter(|w| w.to == *id).map(|w| w.from.clone()).collect(), images().filter(|w| w.from == *id).map(|w| w.to.clone()).collect()]
+        };
+        let own = ends(&self.scene, id);
+        let beside: Vec<Id> = self.scene.placed_on(layer).into_iter().filter(|o| !own[0].is_empty() && ends(&self.scene, o) == own).cloned().collect();
+        if !beside.is_empty() {
+            self.unwire(|w| w.is_image() && (w.from == *id || beside.contains(&w.to)));
+            beside.iter().for_each(|o| self.wire(id, o, "image", false));
+        }
+        Ok(())
     }
 
     /// The frontmost row that feeds something, or else the front.

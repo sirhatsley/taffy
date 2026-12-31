@@ -2,6 +2,7 @@
 //! editor.
 
 use super::brushes::PRESETS;
+use super::select;
 use super::stroke::{self, BRUSH, BrushNode, On, tools};
 use super::*;
 use crate::node::{ToolPreset, ViewOption};
@@ -85,10 +86,16 @@ impl NodeType for Sketch {
     fn overlay(&self, eval: &Eval) -> Overlay {
         if eval.shows(&SHOW) { stroke::overlay(On::Sketch, eval) } else { Overlay::default() }
     }
+    fn fields(&self, eval: &Eval) -> Vec<Field> {
+        if eval.shows(&SHOW) { select::fields(On::Sketch, eval) } else { vec![] }
+    }
+    fn field(&self, eval: &Eval, id: &str, _input: &FieldInput) -> Changes {
+        select::field(On::Sketch, eval, id)
+    }
 
     fn copy(&self, eval: &Eval) -> Option<Value> {
-        let art = eval.art().filter(|a| !a.sketches.is_empty())?;
-        Some(Art { sketches: art.sketches.clone(), ..Art::default() }.write())
+        eval.art().filter(|a| !a.sketches.is_empty())?;
+        Some(On::Sketch.only(select::parted(On::Sketch, eval).0).write())
     }
     fn paste(&self, eval: &Eval, value: &Value) -> Changes {
         let Some(mut art) = eval.art().cloned() else { return Changes::say(NO_ART) };
@@ -101,7 +108,7 @@ impl NodeType for Sketch {
     }
     fn clear(&self, eval: &Eval) -> Changes {
         let Some(mut art) = eval.art().cloned() else { return Changes::say(NO_ART) };
-        art.sketches = vec![];
+        art.sketches = select::parted(On::Sketch, eval).1;
         Changes::draw("Clear sketch", art)
     }
 

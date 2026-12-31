@@ -412,6 +412,66 @@ fn pegs_leave_a_drawing_through_its_composite_or_not_at_all() {
 }
 
 #[test]
+fn pegs_go_along_with_a_picture_and_can_be_read_anywhere_on_the_way() {
+    let mut t = Test::new();
+    t.e.set_catalog(Registry::builtin().catalog().into());
+    let root = Id::root();
+    let layer = t.drawings("a", &[(0, &[("elbow", [5.0, 0.0]), ("hand", [10.0, 0.0])])]);
+    let other = t.drawings("b", &[(0, &[("foot", [1.0, 2.0])])]);
+    let [slide, grow] = [("x", 100.0), ("x", 1000.0)].map(|(name, by)| t.node("core.transform", &[(name, float(by))]));
+    t.act(|s| Ok(cmd::connect(s, &layer, &slide, "image")));
+    t.act(|s| Ok(cmd::connect(s, &slide, &grow, "image")));
+    let drawing = t.e.scene().placed_on(&layer)[0].clone();
+    let inside = cmd::composite(t.e.scene(), &drawing).unwrap();
+    let get = t.node("core.getPeg", &[]);
+    let at = |t: &Test| t.number(&get, "x", 0);
+    let used = |t: &Test| t.e.scene().nodes[&get].params.iter().find_map(|(_, v)| cmd::read_peg_reference(v)).map(|p| p.1);
+    // The place is the one at that point: in the drawing, and after each transform.
+    for (from, x) in [(&inside, 5.0), (&drawing, 5.0), (&slide, 105.0), (&grow, 1105.0)] {
+        t.act(|s| cmd::connect_value(s, from, IMAGE, &get, "peg"));
+        assert_eq!((at(&t), used(&t).as_deref()), (x, Some("elbow")));
+    }
+    t.act(|s| cmd::set_param(s, &get, "peg", cmd::peg_reference(&layer, "hand")));
+    assert_eq!(at(&t), 1110.0);
+    // Another point keeps the choice.
+    t.act(|s| cmd::connect_value(s, &slide, IMAGE, &get, "peg"));
+    assert_eq!((at(&t), used(&t).as_deref()), (110.0, Some("hand")));
+    let names = |t: &Test| cmd::pegs_for(t.e.scene(), &get, "peg", "from").map(|all| all.into_iter().map(|p| p.1).collect::<Vec<_>>());
+    assert_eq!(names(&t), Some(vec!["elbow".to_string(), "hand".into()]));
+    // A composite has those of everything in it, and hands them on.
+    let main = cmd::composite(t.e.scene(), &root).unwrap();
+    t.act(|s| cmd::connect_value(s, &main, IMAGE, &get, "peg"));
+    assert_eq!((names(&t).unwrap().len(), at(&t)), (3, 1110.0));
+    t.act(|s| cmd::set_param(s, &get, "peg", cmd::peg_reference(&other, "foot")));
+    assert_eq!(at(&t), 1.0);
+    // Taking the wire away leaves nothing.
+    let wire = t.e.scene().wires.iter().find(|(_, w)| w.to == get).unwrap().0.clone();
+    t.act(|s| cmd::disconnect(s, &wire));
+    assert_eq!((names(&t), used(&t), t.output(&get, "x", 0)), (None, None, None));
+
+    // Another drawing on the layer has them too.
+    let block = t.e.scene().layers[&layer].blocks[0].clone();
+    t.act(|s| cmd::resize_block(s, &block, 5));
+    t.run(|s| cmd::add_drawing(s, &layer, 5));
+    let cel = t.e.scene().cel_at(&layer, 5).unwrap().clone();
+    t.act(|s| cmd::edit_art(s, &cel, "", |a| a.pegs = vec![Peg { name: "elbow".into(), at: [7.0, 0.0], extra: vec![] }]));
+    t.act(|s| cmd::connect_value(s, &drawing, IMAGE, &get, "peg"));
+    assert_eq!([0, 5].map(|f| t.number(&get, "x", f)), [5.0, 7.0]);
+
+    // What follows a peg takes a picture as well.
+    let follow = t.node(cmd::FOLLOW_PEG, &[("rest", float(1.0))]);
+    t.act(|s| Ok(cmd::connect(s, &other, &follow, "image")));
+    t.act(|s| cmd::connect_value(s, &slide, IMAGE, &follow, "peg"));
+    near(t.shows(&other, [0.0, 0.0], 0), [0.0, 0.0]);
+    near(t.shows(&other, [0.0, 0.0], 5), [2.0, 0.0]);
+    // Without the wire into the composite, the picture has none.
+    let peg = t.e.scene().nodes.iter().find(|(id, n)| n.kind == cmd::DRAWING_PEG && cmd::parent(t.e.scene(), id).as_ref() == Some(&drawing)).unwrap().0.clone();
+    let into = t.e.scene().wires.iter().find(|(_, w)| w.from == peg).unwrap().0.clone();
+    t.act(|s| cmd::disconnect(s, &into));
+    assert!(t.output(&get, "x", 0).is_none());
+}
+
+#[test]
 fn a_path_is_drawn_closed_edited_and_travelled() {
     let mut t = Test::new();
     let ball = t.drawings("ball", &[]);

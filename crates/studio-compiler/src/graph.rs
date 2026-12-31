@@ -550,7 +550,7 @@ impl<'a> Walker<'a> {
     pub fn eval<R>(&mut self, id: &'a Id, place: Place<'a>, view: View, shapes: &CelShapes, f: impl FnOnce(&dyn NodeType, &Eval) -> R) -> Option<R> {
         let node = self.scene.nodes.get(id)?;
         let kind = self.registry.get(&node.kind, node.kind_version)?;
-        let picked = kind.settings().iter().filter(|s| matches!(s.input, Input::Peg { .. }) && node.params.iter().any(|p| p.0 == s.name));
+        let picked = kind.settings().iter().filter(|s| matches!(s.input, Input::Peg { seen_from } if node.params.iter().any(|p| p.0 == s.name) || self.value_wires(id).any(|w| w.socket == seen_from)));
         let wired: Vec<&str> = self.value_wires(id).map(|w| &*w.socket).chain(picked.map(|s| s.name)).collect();
         let tool = view.tool.or(self.tool.filter(|t| t.0 == *id).map(|t| &*t.1));
         // Only tools need these.
@@ -637,15 +637,22 @@ impl<'a> Walker<'a> {
             },
         };
         let wires: Vec<&Wire> = self.value_wires(id).filter(|w| w.socket == name && w.output != cmd::PEGS).collect();
-        if !wires.is_empty() {
+        // A picture brings its pegs, and says where to see them.
+        let seen = wires.iter().any(|w| w.output == IMAGE) && self.registry.input_type(node, name) == Some(ValueType::Peg);
+        if !wires.is_empty() && !seen {
             let wanted = self.registry.input_type(node, name).filter(|k| *k != ValueType::Image)?;
             // Of several on one layer, the active one has something.
             return wires.into_iter().find_map(|w| self.value(&w.from, &w.output, place))?.to(wanted);
         }
-        let Input::Peg { seen_from } = kind.settings().iter().find(|s| s.name == name)?.input else { return None };
-        let (layer, peg) = cmd::read_peg_reference(&node.params.iter().find(|(key, _)| key == name)?.1)?;
+        let seen_from = match kind.settings().iter().find(|s| s.name == name).map(|s| s.input) {
+            _ if seen => name,
+            Some(Input::Peg { seen_from }) => seen_from,
+            _ => return None,
+        };
         let until = self.value_wires(id).filter(|w| w.socket == seen_from).map(|w| &w.from);
         let until = until.min_by_key(|from| self.layers.contains_key(from) && self.placed(from, frame).is_none());
+        let chosen = node.params.iter().find(|(key, _)| key == name).and_then(|(_, v)| cmd::read_peg_reference(v));
+        let (layer, peg) = chosen.or_else(|| cmd::pegs_in(scene, &self.inputs, until?).into_iter().next())?;
         let found = self.peg(id, &layer, &peg, until, frame);
         match found {
             Ok(peg) => peg.map(Data::Peg),

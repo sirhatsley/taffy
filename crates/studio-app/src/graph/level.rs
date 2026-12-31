@@ -243,9 +243,7 @@ impl<'a> Level<'a> {
             } else {
                 continue;
             };
-            // A drawing gives its pegs to what is outside of it.
-            let gives = on.filter(|l| item.inside.is_some() && !cmd::pegs_on(scene, l).is_empty() && cmd::has_pegs(scene, id));
-            let mut outputs: Vec<Port> = gives.map(|_| Port { name: cmd::PEGS, label: "Pegs", kind: ValueType::Pegs, down: 0.0 }).into_iter().collect();
+            let mut outputs: Vec<Port> = vec![];
             if item.inside.is_some() && cmd::gives_timing(scene, id) {
                 outputs.push(Port { name: studio_model::TIMING, label: "Timing", kind: ValueType::Timing, down: 0.0 });
             }
@@ -259,9 +257,10 @@ impl<'a> Level<'a> {
             let settings = kind.settings().iter().filter_map(|s| Some(Port { name: s.name, label: "", kind: s.input.kind()?, down: 0.0 }));
             item.inputs.extend(settings);
             item.outputs = kind.outputs().iter().map(port).collect();
-            // Only the composite of a drawing with pegs has something to do with them.
-            if item.kind == Kind::Composite && !gathers {
-                item.inputs.retain(|p| p.kind != ValueType::Pegs);
+            // The pegs leave a composite with the picture. Only the one of a drawing
+            // takes them.
+            if item.kind == Kind::Composite {
+                item.inputs.retain(|p| gathers || p.kind != ValueType::Pegs);
                 item.outputs.retain(|p| p.kind != ValueType::Pegs);
             }
             if has_rows && matches!(item.kind, Kind::Effect | Kind::Source) {
@@ -565,7 +564,8 @@ impl<'a> Level<'a> {
     pub fn ends(&self, link: usize) -> ([f32; 2], [f32; 2]) {
         let l = &self.links[link];
         if let Some((output, socket)) = l.value {
-            // Seeing a picture is a value, but it comes from the usual output.
+            // Seeing a picture is a value, but it comes from the usual output, and
+            // so do the pegs of a drawing.
             let start = self.items[l.from].outputs.iter().find(|p| p.name == output).map_or(self.start(l.from), |p| self.port(l.from, p, true));
             let end = self.items[l.to].inputs.iter().find(|p| p.name == socket).map_or(self.end(l.to, 0), |p| self.port(l.to, p, false));
             return (start, end);

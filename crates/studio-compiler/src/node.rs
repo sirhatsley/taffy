@@ -644,6 +644,10 @@ pub struct Changes {
     pub settings: Object,
     /// Replaces what is on the drawing. Only for nodes that show one.
     pub art: Option<Art>,
+    /// Puts this on a new drawing on a layer of its own, just in front of this one.
+    /// It shows on the same frames as the drawing that is there now, in a node of
+    /// the same type, and is selected.
+    pub new_layer: Option<Art>,
     /// Gives a peg another name, on all drawings of the layer and in the nodes
     /// that follow it.
     pub rename_peg: Option<(String, String)>,

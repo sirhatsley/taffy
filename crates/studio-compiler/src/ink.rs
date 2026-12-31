@@ -170,6 +170,19 @@ fn choice(brush: &Object, name: &str, options: &[&str]) -> usize {
     options.iter().position(|o| Some(*o) == saved).unwrap_or(0)
 }
 
+/// Makes a stroke wider, and everything along with it that has a size.
+pub fn widen(stroke: &mut Stroke, factor: f32) {
+    match &mut stroke.pencil {
+        Some(width) => *width *= factor,
+        None => stroke.points.iter_mut().for_each(|p| p.width *= factor),
+    }
+    for (_, value) in stroke.brush.iter_mut().filter(|(key, _)| [FULL, "grainSize"].contains(&&**key)) {
+        if let Ok(n) = value.as_float() {
+            *value = Value::float(n * factor);
+        }
+    }
+}
+
 /// The width at full pressure.
 pub fn full(stroke: &Stroke) -> f32 {
     let saved = find(&stroke.brush, FULL).and_then(|v| v.as_float().ok()).filter(|n| *n > 0.0);

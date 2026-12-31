@@ -6,12 +6,13 @@ use super::brushes::PRESETS;
 use super::erase::{Amount, Eraser};
 use super::reshape::Reshaping;
 use super::restyle::{self, Restyling};
+use super::select::{self, Lasso, SELECT};
 use super::{NO_ART, SOFT_BLACK, copied, shapes_area, tolerance};
 use crate::area::Area;
 use crate::color::Swatches;
 use crate::ink;
 use crate::node::{
-    Changes, Data, Eval, Gesture, GpuType, GpuValue, Line, NodeType, Overlay, Pointer, ToolPreset, Preview, Role, Section, Setting, Socket, Style,
+    Changes, Data, Eval, Field, FieldInput, Gesture, GpuType, GpuValue, Line, NodeType, Overlay, Pointer, ToolPreset, Preview, Role, Section, Setting, Socket, Style,
     Tool, ValueType,
 };
 use crate::shape::Shape;
@@ -159,7 +160,7 @@ fn drawn(points: &[([f32; 2], Option<f32>)], hand: &Brush, values: &Object, id: 
 macro_rules! tools {
     ($key:literal, $label:literal, $hint:literal, $icon:expr, $color:expr) => {
         const {
-            use $crate::drawing::{reshape::HOW, restyle::WHAT, stroke::*};
+            use $crate::drawing::{reshape::HOW, restyle::WHAT, select::{REACH, SELECT}, stroke::*};
             use $crate::{icons, ink};
             const COLOR: Setting = Setting::color("color", "Color", $color);
             &[
@@ -211,6 +212,12 @@ macro_rules! tools {
                     ..Tool::new(RESTYLE, "Restyle", "Click strokes, or draw across them, to give them the brush that is chosen now", icons::RESTYLE)
                 },
                 Tool {
+                    key: Some('V'),
+                    settings: &[Setting::choice("within", "Select", &REACH).hint("How much of a stroke has to be inside of the line")],
+                    stays: true,
+                    ..Tool::new(SELECT, "Select", "Draw around strokes to select them, or click one. Shift adds more, and Ctrl takes some away", icons::LASSO)
+                },
+                Tool {
                     key: Some('Y'),
                     stays: true,
                     ..Tool::new(PICK, "Pick brush", "Click a stroke to go on with its brush, size and color", icons::PICK)
@@ -233,6 +240,7 @@ pub fn gesture(on: On, eval: &Eval) -> Option<Box<dyn Gesture>> {
         SHAPES => Some(Box::new(Forming { on, form: eval.tool_choice("form", &FORMS), from: None, to: [0.0; 2], even: false, middle: false, id: Id::new("s") })),
         RESHAPE => Some(Box::new(Reshaping::new(on, eval))),
         RESTYLE => Some(Box::new(Restyling::new(on, eval))),
+        SELECT => Some(Box::new(Lasso::new(on, eval))),
         _ => None,
     }
 }
@@ -242,8 +250,11 @@ pub fn pointer(on: On, eval: &Eval, pointer: &Pointer) -> Changes {
     if eval.tool == Some(PICK) { restyle::pick(on, eval, pointer, BRUSH) } else { Changes::none() }
 }
 
-/// Shows which stroke would be picked.
+/// Shows which stroke would be picked, and which are selected.
 pub fn overlay(on: On, eval: &Eval) -> Overlay {
+    if eval.tool == Some(SELECT) {
+        return Overlay { lines: select::lines(on, eval), handles: vec![] };
+    }
     let strokes = on.here(eval);
     let near = eval.pointer.filter(|_| eval.tool == Some(PICK)).and_then(|p| restyle::nearest(strokes, p, 12.0 * eval.unit));
     let lines = near.map(|i| Line { points: restyle::path(&strokes[i]), style: Style::Main }).into_iter().collect();
@@ -308,10 +319,16 @@ impl NodeType for BrushNode {
     fn overlay(&self, eval: &Eval) -> Overlay {
         overlay(On::Strokes, eval)
     }
+    fn fields(&self, eval: &Eval) -> Vec<Field> {
+        select::fields(On::Strokes, eval)
+    }
+    fn field(&self, eval: &Eval, id: &str, _input: &FieldInput) -> Changes {
+        select::field(On::Strokes, eval, id)
+    }
 
     fn copy(&self, eval: &Eval) -> Option<Value> {
-        let art = eval.art().filter(|a| !a.strokes.is_empty())?;
-        Some(Art { strokes: art.strokes.clone(), ..Art::default() }.write())
+        eval.art().filter(|a| !a.strokes.is_empty())?;
+        Some(On::Strokes.only(select::parted(On::Strokes, eval).0).write())
     }
     fn paste(&self, eval: &Eval, value: &Value) -> Changes {
         let Some(mut art) = eval.art().cloned() else { return Changes::say(NO_ART) };
@@ -324,7 +341,7 @@ impl NodeType for BrushNode {
     }
     fn clear(&self, eval: &Eval) -> Changes {
         let Some(mut art) = eval.art().cloned() else { return Changes::say(NO_ART) };
-        art.strokes = vec![];
+        art.strokes = select::parted(On::Strokes, eval).1;
         Changes::draw("Clear strokes", art)
     }
 

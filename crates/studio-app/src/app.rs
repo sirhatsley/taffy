@@ -47,6 +47,8 @@ const SAVE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::S)
 
 /// The type of the node that is selected when a layer with drawings is.
 const STROKE: &str = cmd::STROKE;
+/// The button of a node that moves the selected strokes to a new drawing.
+const SPLIT: &str = "split";
 const SAVE_ICON: studio_compiler::Icon = studio_compiler::Icon {
     lines: &[&[[4.0, 4.0], [16.0, 4.0], [20.0, 8.0], [20.0, 20.0], [4.0, 20.0], [4.0, 4.0]], &[[8.0, 4.0], [8.0, 9.0], [15.0, 9.0], [15.0, 4.0]], &[[7.5, 20.0], [7.5, 13.5], [16.5, 13.5], [16.5, 20.0]]],
     filled: &[],
@@ -660,7 +662,11 @@ impl Open {
             self.say(text);
         }
         if let Some((kind, new)) = out.settings {
-            self.brushes.forget(&kind);
+            // What is selected says nothing about the brush.
+            let brush = |name: &str| self.compiler.registry().get(&kind, 1).is_some_and(|k| k.tools().iter().any(|t| t.all_settings().any(|s| s.name == name)));
+            if new.iter().any(|(name, _)| brush(name)) {
+                self.brushes.forget(&kind);
+            }
             let values = self.tool_values.entry(kind).or_default();
             for (name, value) in new {
                 match values.iter_mut().find(|(key, _)| *key == name) {
@@ -668,6 +674,9 @@ impl Open {
                     None => values.push((name, value)),
                 }
             }
+        }
+        if let Some((layer, part)) = out.added.filter(|(layer, _)| self.editor.scene().layers.contains_key(layer)) {
+            self.pick(Pick::Part(layer, part));
         }
         if out.new_drawing {
             self.new_drawing();
@@ -819,6 +828,7 @@ impl Open {
                 self.with_controls(1.0, 1.0, |controls, _, cx, out| controls.change(cx, false, out, |with, effect| cx.compiler.clear(with, effect)));
             }
             menu::Command::NewDrawing => self.new_drawing(),
+            menu::Command::Split => self.split(),
             menu::Command::Fit => self.viewport.fit(),
             menu::Command::SavePreset => {
                 if let Some(id) = self.selected.clone() {
@@ -834,6 +844,23 @@ impl Open {
                 }
             }
         }
+    }
+
+    /// Whether there are strokes that are selected with the tool that is used.
+    fn selects(&mut self) -> bool {
+        self.with_controls(1.0, 1.0, |_, _, cx, _| {
+            let Some(effect) = cx.target.and_then(|t| t.effect(cx.scene, cx.frame)) else { return false };
+            let split = |f: &studio_compiler::Field| f.id == SPLIT && matches!(f.kind, studio_compiler::FieldKind::Button { enabled: true, .. });
+            cx.compiler.fields(&cx.usage(cx.scene, 1.0), &effect).iter().any(split)
+        })
+    }
+
+    /// Moves the selected strokes to a new drawing on a layer of its own.
+    fn split(&mut self) {
+        self.player.pause();
+        self.with_controls(1.0, 1.0, |controls, _, cx, out| {
+            controls.change(cx, false, out, |with, effect| cx.compiler.field(with, effect, SPLIT, &studio_compiler::FieldInput::Pressed));
+        });
     }
 
     /// Makes what is selected follow pegs, from this frame on.
@@ -2054,7 +2081,7 @@ impl Open {
                     controls.accept(cx, action, keys, out);
                 }
             }
-            if !out.changes.is_empty() {
+            if !out.changes.is_empty() || out.settings.is_some() {
                 // What is drawn over the picture follows in the next redraw.
                 ui.ctx().request_repaint();
             }
@@ -2068,6 +2095,10 @@ impl Open {
         });
         if over && !typing {
             self.clipboard(ui);
+            let pressed = |i: &egui::InputState| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace);
+            if ui.input(pressed) && self.selects() {
+                self.run(ui.ctx(), menu::Command::Clear);
+            }
         }
         self.show_tagged(ui, &scene);
         self.show_menu(ui, &scene);
@@ -2153,9 +2184,10 @@ impl Open {
 
     fn show_menu(&mut self, ui: &Ui, scene: &Scene) {
         let Some(mut menu) = self.menu.take() else { return };
+        let selects = self.selects();
         let selected = menu::Selected { row: self.selected.as_ref(), part: &self.part, node: self.node.as_ref() };
         let draws = self.drawing_part().is_some();
-        let answer = menu.show(ui, scene, self.compiler.registry(), selected, self.frame(), self.copied.is_some(), draws);
+        let answer = menu.show(ui, scene, self.compiler.registry(), selected, self.frame(), self.copied.is_some(), draws, selects);
         match answer {
             menu::Answer::Waiting => self.menu = Some(menu),
             menu::Answer::Closed => {}
@@ -2705,7 +2737,7 @@ mod tests {
         let changes = open.with_controls(1.0, 1.0, |_, _, cx, _| {
             cx.compiler.field(&studio_compiler::Use::new(cx.scene), &target.effect(cx.scene, 14).unwrap(), "from", &studio_compiler::FieldInput::Number(0.0))
         });
-        let change = crate::controls::changes_of(open.editor.scene(), &target, 14, changes);
+        let change = crate::controls::changes_of(&open.compiler, open.editor.scene(), &target, 14, changes);
         assert!(open.apply(change));
         assert!(settled(&mut open, 13, 10));
         // Something that can't be used changes nothing.
@@ -2760,6 +2792,129 @@ mod tests {
         open.undo(false);
         open.undo(false);
         assert_eq!(open.editor.scene().layers.values().map(|l| l.sounds.len()).sum::<usize>(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn selected_strokes_move_to_a_drawing_on_a_layer_of_their_own() {
+        let (dir, mut open) = fresh();
+        let strokes = |open: &Open| current_cel(open).unwrap().art.as_ref().unwrap().strokes.clone();
+        let line = |y: f32| (0..=20).map(|x| ([100.0 + x as f32 * 10.0, y], Some(1.0))).collect::<Vec<_>>();
+        for y in [100.0, 200.0, 300.0] {
+            draw(&mut open, STROKE, "brush", &line(y), false);
+        }
+        let old = open.selected.clone().unwrap();
+        let (block, cel) = {
+            let scene = open.editor.scene();
+            (scene.layers[&old].blocks[0].clone(), scene.cel_at(&old, 0).unwrap().clone())
+        };
+        let change = cmd::resize_block(open.editor.scene(), &block, 6);
+        assert!(open.apply(change));
+        let all = strokes(&open);
+        let around = |x: [f32; 2], y: [f32; 2]| [[x[0], y[0]], [x[1], y[0]], [x[1], y[1]], [x[0], y[1]]].map(|p| (p, None));
+        let selected = |open: &mut Open| -> Vec<Id> {
+            open.with_controls(1.0, 1.0, |_, _, cx, _| {
+                let effect = cx.target.unwrap().effect(cx.scene, cx.frame).unwrap();
+                let count = cx.compiler.overlay(&cx.usage(cx.scene, 1.0), &effect).lines.len();
+                let copied = cx.compiler.copy(&cx.usage(cx.scene, 1.0), &effect).unwrap();
+                let ids: Vec<Id> = studio_model::Art::read(copied).unwrap().strokes.into_iter().map(|s| s.id).collect();
+                if count == 0 { vec![] } else { ids }
+            })
+        };
+        let ids = |which: &[usize]| which.iter().map(|i| all[*i].id.clone()).collect::<Vec<_>>();
+        // Around one, then another with Shift, a click on one, and next to all.
+        draw(&mut open, STROKE, "select", &around([80.0, 320.0], [80.0, 120.0]), false);
+        assert_eq!(selected(&mut open), ids(&[0]));
+        draw(&mut open, STROKE, "select", &around([80.0, 320.0], [280.0, 320.0]), true);
+        assert_eq!(selected(&mut open), ids(&[0, 2]));
+        draw(&mut open, STROKE, "select", &[([200.0, 201.0], None)], false);
+        assert_eq!(selected(&mut open), ids(&[1]));
+        draw(&mut open, STROKE, "select", &[([200.0, 400.0], None)], false);
+        assert!(selected(&mut open).is_empty() && !open.selects());
+        // Selecting isn't a change, and without a selection nothing is moved.
+        let before = open.editor.scene().clone();
+        open.split();
+        assert!(open.editor.scene().is_same(&before) && open.hint.is_some());
+
+        // On a held frame, the new drawing shows for as long as the old one.
+        open.player.seek(3);
+        draw(&mut open, STROKE, "select", &around([80.0, 320.0], [80.0, 220.0]), false);
+        assert!(open.selects());
+        open.split();
+        let new = open.selected.clone().unwrap();
+        assert!(new != old);
+        assert_eq!(strokes(&open), all[..2]);
+        let scene = open.editor.scene();
+        assert_eq!(scene.cels[&cel].art.as_ref().unwrap().strokes, all[2..]);
+        assert_eq!((scene.held(&new, 3), scene.held(&old, 3)), (Some(0..6), Some(0..6)));
+        let rows = &scene.groups[&cmd::parent(scene, &old).unwrap()].rows;
+        assert_eq!(rows.iter().position(|r| *r == new).unwrap() + 1, rows.iter().position(|r| *r == old).unwrap());
+        // They stay selected there, and Delete only takes them.
+        assert_eq!(selected(&mut open), ids(&[0, 1]));
+        // All of it is one step.
+        open.undo(false);
+        assert_eq!(open.editor.scene(), &before);
+        open.undo(true);
+        assert_eq!(open.editor.scene().layers.len(), before.layers.len() + 1);
+        open.save().unwrap();
+        assert_eq!(Open::load(&dir, 0).unwrap().editor.scene(), open.editor.scene());
+        open.undo(false);
+
+        open.select_row(old.clone());
+        draw(&mut open, STROKE, "select", &[([200.0, 201.0], None)], false);
+        open.run(&egui::Context::default(), menu::Command::Clear);
+        assert_eq!(strokes(&open), [all[0].clone(), all[2].clone()]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn strokes_stay_in_place_when_the_layer_they_leave_is_transformed() {
+        let (dir, mut open) = fresh();
+        set(&mut open, STROKE, &[("size", Value::float(20.0)), ("lightest", Value::float(100.0))]);
+        draw(&mut open, STROKE, "brush", &(0..=20).map(|x| ([100.0 + x as f32 * 10.0, 100.0], None)).collect::<Vec<_>>(), false);
+        let old = open.selected.clone().unwrap();
+        let scene = open.editor.scene().clone();
+        let mut bigger = Node::new("core.transform");
+        bigger.params = [("x", 50.0), ("scaleX", 2.0), ("scaleY", 2.0)].map(|(name, n)| (name.to_string(), Value::float(n))).to_vec();
+        let home = cmd::parent(&scene, &old).unwrap();
+        let (t, node) = cmd::add_graph_node(&scene, &home, bigger, None).unwrap();
+        let composite = cmd::composite(&scene, &home).unwrap();
+        let change = t.then(&scene, |s| cmd::insert(s, &node, &old, &composite));
+        assert!(open.apply(change));
+        let shown = |open: &Open| {
+            let layer = open.selected.clone().unwrap();
+            let target = part_of(open.editor.scene(), &layer, STROKE, 0).unwrap();
+            let route = target.route(&open.compiler, open.editor.scene(), 0).unwrap();
+            let art = current_cel(open).unwrap().art.clone().unwrap();
+            let s = &art.strokes[0];
+            (s.points.iter().map(|p| open.compiler.to_picture(&route, p.path.position).unwrap()).collect::<Vec<_>>(), s.points[0].width)
+        };
+        let (before, width) = shown(&open);
+        draw(&mut open, STROKE, "select", &[(before[0], None)], false);
+        assert!(open.selects(), "the tool works through the transform");
+        open.split();
+        assert_ne!(open.selected, Some(old));
+        let (after, wider) = shown(&open);
+        assert!(before.iter().zip(&after).all(|(a, b)| (a[0] - b[0]).abs() + (a[1] - b[1]).abs() < 0.01), "{before:?} {after:?}");
+        assert!((wider - 2.0 * width).abs() < 0.01, "{width} {wider}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_sketch_moves_to_a_sketch_on_the_new_layer() {
+        let (dir, mut open) = fresh();
+        let layer = open.selected.clone().unwrap();
+        open.add_part(&layer, cmd::SKETCH);
+        let line: Vec<_> = (0..=20).map(|x| ([100.0 + x as f32 * 10.0, 100.0], None)).collect();
+        draw(&mut open, cmd::SKETCH, "brush", &line, false);
+        let art = |open: &Open| current_cel(open).unwrap().art.clone().unwrap();
+        let old = art(&open).sketches;
+        draw(&mut open, cmd::SKETCH, "select", &[([200.0, 100.0], None)], false);
+        open.split();
+        assert!(open.selected != Some(layer.clone()) && open.part == cmd::SKETCH);
+        assert_eq!((art(&open).sketches, art(&open).strokes.len()), (old, 0));
+        open.select_row(layer);
+        assert!(art(&open).sketches.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

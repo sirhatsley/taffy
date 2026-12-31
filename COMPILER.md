@@ -118,7 +118,7 @@ What the user sees over the picture is part of the node type, so plugins have th
 - **Fields** are buttons, names and notes that aren't settings, such as "Generate lines" or the names of pegs.
 - **Lists** are settings with many numbers that a tool changes and that move together (`Setting::list`), such as the grid of the Displacement Brush. `Eval::list` returns the numbers on the current frame, and `Changes::list` changes them. One keyframe holds the whole list.
 - **Jobs** are for work that takes a while. A field or tool returns `Changes::job`, the program does it in the background, and `done(eval, result)` turns the result into changes. Finding mouths for a voice is the only one so far.
-- **Art:** a node with a drawing reads it with `Eval::art`, and changes it with `Changes::draw`.
+- **Art:** a node with a drawing reads it with `Eval::art`, and changes it with `Changes::draw`. `Changes::new_layer` puts art on a new drawing on a layer of its own, as one step with the rest. It keeps its place in the picture, whatever comes after the old drawing.
 - **Saved data** is anything a tool wants to keep, such as a drawn curve. `Changes::save` stores it with the node, and `Eval::value` reads it.
 - **More numbers**, from `more_numbers(eval)`, are for a node with as many as the user makes, such as points. They can have keyframes like settings, and get one keyframe button together.
 - **Starting values** can depend on the size of the page, such as a pivot in the middle, and on the frame.

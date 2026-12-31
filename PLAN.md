@@ -77,6 +77,7 @@ cargo run --release -p studio-render --example brushes brushes.png
 | Shift, and Ctrl as well, with the brush | A straight line, and one in steps of 15 degrees |
 | U | Shapes: lines, rectangles and ellipses with the brush. Shift makes them even, Ctrl starts in the middle |
 | R | Reshape: push, smooth, thicken or thin strokes |
+| V | Select: draw around strokes, or click one. Shift adds more, Ctrl takes some away. "New drawing from selection", beside the tool and in the right-click menu, cuts them out and puts them on a new drawing on a layer of its own, for as long as the old drawing shows. Delete, cut and copy only take what is selected |
 | K, Y | Restyle: gives strokes the brush that is chosen now. Pick brush: goes on with that of a stroke |
 | [, ] | Smaller or larger brush or eraser. With a tool that has no size, this changes the Brush |
 | G, L | Fill, and lines that close gaps, which belong to the Fill node. Shift+click removes a fill |
@@ -612,7 +613,8 @@ Tag a node, a drawing or a group with one of eight colors: Strawberry, Orange, L
 - Rows on the timeline for each animated setting, and copying keyframes in the Function Editor
 - Formulas that read other nodes. Wires can do that for now
 - Typing drawing names into the X-Sheet
-- Selecting strokes with a box, and moving their single points. Reshape and Restyle change strokes that are there
+- Moving, turning and resizing selected strokes, and moving their single points. Reshape and Restyle change strokes that are there
+- Taking the fills along when selected strokes move to a new drawing, and selecting only a part of a stroke
 - The tilt and the turn of a pen, which the window library doesn't pass on
 - Stamps drawn by the user, and pictures that are stretched along a stroke
 - A second brush inside of a brush, and blending with what is under a stroke

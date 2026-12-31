@@ -28,6 +28,8 @@ pub enum Command {
     Paste,
     Clear,
     NewDrawing,
+    /// Moves the selected strokes to a new drawing on a layer of its own.
+    Split,
     Fit,
     SavePreset,
     /// Puts a node after what is selected, which follows these pegs.
@@ -170,7 +172,7 @@ impl Menu {
     }
 
     #[expect(clippy::too_many_arguments)]
-    pub fn show(&mut self, ui: &Ui, scene: &Scene, registry: &Registry, selected: Selected, frame: i32, can_paste: bool, draws: bool) -> Answer {
+    pub fn show(&mut self, ui: &Ui, scene: &Scene, registry: &Registry, selected: Selected, frame: i32, can_paste: bool, draws: bool, selects: bool) -> Answer {
         let mut answer = Answer::Waiting;
         let screen = ui.ctx().content_rect();
         let all = nodes(scene, registry, selected, frame);
@@ -185,7 +187,7 @@ impl Menu {
             egui::Frame::menu(ui.style()).show(ui, |ui| {
                 ui.set_width(190.0);
                 ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                    if let Some(command) = self.commands(ui, scene, registry, selected, can_paste, draws) {
+                    if let Some(command) = self.commands(ui, scene, registry, selected, can_paste, draws, selects) {
                         answer = Answer::Do(command);
                     }
                 });
@@ -199,7 +201,8 @@ impl Menu {
         if matches!(answer, Answer::Waiting) && (escape || click) { Answer::Closed } else { answer }
     }
 
-    fn commands(&mut self, ui: &mut Ui, scene: &Scene, registry: &Registry, selected: Selected, can_paste: bool, draws: bool) -> Option<Command> {
+    #[expect(clippy::too_many_arguments)]
+    fn commands(&mut self, ui: &mut Ui, scene: &Scene, registry: &Registry, selected: Selected, can_paste: bool, draws: bool, selects: bool) -> Option<Command> {
         let button = |ui: &mut Ui, enabled: bool, name: &str, keys: &str| ui.add_enabled(enabled, egui::Button::new(name).shortcut_text(keys)).clicked();
         if let Some((which, chosen)) = &mut self.pegs {
             let (kind, name, settings) = FOLLOW[*which];
@@ -267,6 +270,9 @@ impl Menu {
         ui.separator();
         if button(ui, draws || selected.row.is_none_or(|r| scene.groups.contains_key(r)), "New drawing", "N") {
             out = Some(Command::NewDrawing);
+        }
+        if selects && button(ui, true, "New drawing from selection", "") {
+            out = Some(Command::Split);
         }
         for part in selected.row.into_iter().flat_map(|row| crate::timeline::parts(registry, scene, row)).filter(|p| !p.on) {
             let hint = format!("Adds a {} node to every drawing on this layer", part.name);

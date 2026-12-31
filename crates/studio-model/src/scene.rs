@@ -375,6 +375,16 @@ impl Scene {
         self.cel_of(active.block, active.local, frame)
     }
 
+    /// The frames around this one on which a layer goes on showing the same cel.
+    pub fn held(&self, layer: &Id, frame: i32) -> Option<std::ops::Range<i32>> {
+        let cel = self.cel_at(layer, frame)?;
+        let same = |f: i32| self.cel_at(layer, f) == Some(cel);
+        let last = self.info.length.max(frame.saturating_add(1));
+        let start = (0..frame).rev().take_while(|f| same(*f)).last().unwrap_or(frame);
+        let end = (frame.saturating_add(1)..last).take_while(|f| same(*f)).last().unwrap_or(frame) + 1;
+        Some(start..end)
+    }
+
     /// The cel that a block shows at a frame within it, which is `now` in the
     /// scene. That follows its own list, unless a node times the drawing.
     pub fn cel_of<'a>(&'a self, block: &'a Block, local: i32, now: i32) -> Option<&'a Id> {

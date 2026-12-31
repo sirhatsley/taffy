@@ -15,11 +15,11 @@ pub fn write(dir: &Path) -> Result<()> {
     new_folder(dir)?;
     let mut project = Project::new("Demo");
     let model = Id::new("cm");
-    let mut colors = ColorModel { name: "Walker".into(), colors: Default::default(), extra: vec![] };
+    let mut colors = ColorModel::new("Walker");
     let mut color = |name: &str, rgba| {
         let id = Id::new("k");
-        let named = NamedColor { name: name.into(), space: "linear-srgb".into(), rgba, extra: vec![] };
-        colors.colors.insert(id.clone(), named);
+        let named = NamedColor::new(name, rgba);
+        colors.add(id.clone(), named);
         Color::Named { model: model.clone(), color: id }
     };
     let line = color("Line", [0.01, 0.01, 0.03, 1.0]);

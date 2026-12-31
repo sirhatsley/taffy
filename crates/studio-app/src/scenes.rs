@@ -92,7 +92,7 @@ impl Open {
     /// Shows a scene, and puts away the one that shows now.
     fn show(&mut self, id: Id, next: Parked) {
         self.player.pause();
-        let presets = self.editor.scene().presets.clone();
+        let (presets, colors) = (self.editor.scene().presets.clone(), self.editor.scene().colors.clone());
         let old = Parked {
             editor: std::mem::replace(&mut self.editor, next.editor),
             saved: std::mem::replace(&mut self.saved, next.saved),
@@ -103,6 +103,7 @@ impl Open {
         self.scenes.parked.insert(old.editor.scene().info.id.clone(), old);
         // They belong to the project, and may have changed since.
         self.editor.set_presets(presets);
+        self.editor.set_colors(colors);
         if let Some(saved) = &mut self.saved {
             saved.presets = self.editor.scene().presets.clone();
         }

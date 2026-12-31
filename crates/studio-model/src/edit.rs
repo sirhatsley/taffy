@@ -1,7 +1,7 @@
 use crate::record::*;
 use crate::scene::{Scene, SceneInfo, Table};
 use crate::validate::{Problem, validate, validate_cel};
-use crate::Id;
+use crate::{ColorModel, ColorModels, Id};
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
@@ -17,6 +17,8 @@ pub enum Edit {
     Block(Id, Option<Arc<Block>>),
     Drawing(Id, Option<Arc<Drawing>>),
     Cel(Id, Option<Arc<Cel>>),
+    /// A group of the project's named colors.
+    Colors(Id, Option<Box<ColorModel>>),
 }
 
 fn swap<T>(table: &mut Table<T>, id: &Id, value: Option<Arc<T>>) -> Option<Arc<T>> {
@@ -44,6 +46,14 @@ impl Scene {
             Edit::Block(id, v) => set!(Block, blocks, id, v),
             Edit::Drawing(id, v) => set!(Drawing, drawings, id, v),
             Edit::Cel(id, v) => set!(Cel, cels, id, v),
+            Edit::Colors(id, v) => {
+                let all = Arc::make_mut(&mut self.colors);
+                let old = match v {
+                    Some(new) => all.insert(id.clone(), *new),
+                    None => all.remove(&id),
+                };
+                Edit::Colors(id, old.map(Box::new))
+            }
         }
     }
 }
@@ -59,7 +69,8 @@ impl Edit {
             | Edit::Layer(id, _)
             | Edit::Block(id, _)
             | Edit::Drawing(id, _)
-            | Edit::Cel(id, _) => Some(id),
+            | Edit::Cel(id, _)
+            | Edit::Colors(id, _) => Some(id),
         };
         (std::mem::discriminant(self), id)
     }
@@ -131,6 +142,20 @@ impl Editor {
     /// Replaces the project's presets, which isn't something to undo.
     pub fn set_presets(&mut self, presets: Arc<crate::Presets>) {
         self.scene.presets = presets;
+    }
+    /// Hands over the project's named colors, which another scene may have changed
+    /// meanwhile. Steps from before that would bring back old colors, so they no
+    /// longer change any.
+    pub fn set_colors(&mut self, colors: Arc<ColorModels>) {
+        if self.scene.colors != colors {
+            for steps in [&mut self.undo, &mut self.redo] {
+                for step in steps.iter_mut() {
+                    step.reverse.retain(|e| !matches!(e, Edit::Colors(..)));
+                }
+                steps.retain(|s| !s.reverse.is_empty());
+            }
+        }
+        self.scene.colors = colors;
     }
     pub fn problems(&self) -> &BTreeSet<Problem> {
         &self.problems

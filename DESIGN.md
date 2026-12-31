@@ -238,6 +238,7 @@ Neighboring fills must share exactly the same boundary curve, so no gap shows be
 - A color is saved as **a color picker and that picker's own values**, never as the color itself. It is worked out each time it is shown.
 - Pickers are plugins, like nodes. The built-in ones are a hue and saturation wheel with sliders, a **color model** made of PNG pictures, and the project's named colors.
 - A color from a color model is a place on a picture. Painting over the picture, in any program, changes everything that uses it.
+- Named colors are in groups, and a color has the same ID in whichever group it is. Moving it never changes a drawing.
 - A color whose picker or picture is missing shows in magenta, and keeps its values.
 
 ### Groups

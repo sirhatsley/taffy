@@ -26,7 +26,7 @@ pub use id::Id;
 pub use expression::Expression;
 pub use keys::{Ease, Key, Side, When, handles, list_at, read_list, value_at, write_list};
 pub use preset::{Preset, Presets};
-pub use project::{ColorModel, NamedColor, Project};
+pub use project::{ColorModel, ColorModels, NamedColor, Project, sorted_models};
 pub use record::*;
 pub use scene::{Active, Effect, Note, Scene, SceneInfo};
 pub use validate::Problem;

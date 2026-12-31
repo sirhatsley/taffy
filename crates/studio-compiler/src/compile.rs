@@ -258,6 +258,11 @@ impl Compiler {
         self.images = images;
     }
 
+    /// Call after the project's named colors changed.
+    pub fn colors_changed(&mut self) {
+        self.known.get_mut().forget();
+    }
+
     /// The colors of the project, for color pickers.
     pub fn swatches<'a>(&'a self, models: &'a BTreeMap<Id, ColorModel>) -> Swatches<'a> {
         Swatches::new(&self.registry, models, &self.images)

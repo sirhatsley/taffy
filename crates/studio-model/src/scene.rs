@@ -22,6 +22,9 @@ pub struct Scene {
     /// The project's node group presets. New drawings are made from them. They
     /// aren't part of the scene, and aren't saved with it.
     pub presets: Arc<crate::Presets>,
+    /// The project's named colors. They aren't part of the scene either, and are
+    /// here so that changing them can be undone.
+    pub colors: Arc<crate::ColorModels>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -120,6 +123,7 @@ impl Scene {
             drawings: Table::default(),
             cels: Table::default(),
             presets: Arc::default(),
+            colors: Arc::default(),
         }
     }
 

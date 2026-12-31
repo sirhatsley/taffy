@@ -1779,7 +1779,7 @@ impl Graph {
         let opens = level.items.iter().any(|i| i.inside.is_some() && chosen.contains(i.id));
         let tags: Vec<_> = level.items.iter().filter(|i| chosen.contains(i.id)).map(|i| i.tag).collect();
         let bypassed = any && chosen.iter().all(|id| self.bypassed.contains(id));
-        let named = level.items.iter().any(|i| i.kind != Kind::Output && chosen.contains(i.id)) && level.has_rows;
+        let named = level.items.iter().any(|i| i.kind != Kind::Output && chosen.contains(i.id));
         let mut entry = |ui: &mut Ui, enabled: bool, name: &str, keys: &str, command| {
             if ui.add_enabled(enabled, egui::Button::new(name).shortcut_text(keys)).clicked() {
                 commands.push(command);
@@ -2146,6 +2146,17 @@ mod tests {
         node: Option<Id>,
         at_frame: i32,
         time: f64,
+        /// Where each text was painted last.
+        texts: Vec<(String, Pos2)>,
+    }
+
+    /// The texts among some shapes, with the middle of each.
+    fn texts(shape: &Shape, out: &mut Vec<(String, Pos2)>) {
+        match shape {
+            Shape::Vec(all) => all.iter().for_each(|s| texts(s, out)),
+            Shape::Text(t) => out.push((t.galley.text().into(), t.visual_bounding_rect().center())),
+            _ => {}
+        }
     }
 
     impl Test {
@@ -2168,6 +2179,7 @@ mod tests {
                 node: None,
                 at_frame: 0,
                 time: 0.0,
+                texts: vec![],
             };
             test.frame(vec![Event::PointerMoved(pos2(5.0, 595.0))], Modifiers::NONE);
             test.frame(vec![], Modifiers::NONE);
@@ -2194,6 +2206,8 @@ mod tests {
                 });
             });
             output.textures_delta.clear();
+            self.texts.clear();
+            output.shapes.iter().for_each(|s| texts(&s.shape, &mut self.texts));
             for action in actions {
                 match action {
                     Action::Change(Ok(t)) => {
@@ -2676,6 +2690,33 @@ mod tests {
         let mut all = colors(&mut t);
         all.sort();
         assert!(all.len() > 1 && all.pop() == Some(Tag::Grape) && all.iter().all(|c| *c == Tag::Lime), "{all:?}");
+    }
+
+    #[test]
+    fn nodes_inside_a_drawing_can_be_renamed_from_the_menu() {
+        let mut t = Test::new();
+        let inside = t.at("a", 't');
+        t.click(inside, NONE);
+        t.key(NONE, Key::Tab);
+        t.key(NONE, Key::Home);
+        for (title, name) in [("Brush", "Lines"), ("Fill", "Colors"), ("Composite", "Everything")] {
+            let press = |t: &mut Test, pos: Pos2, button: PointerButton| {
+                for pressed in [true, false] {
+                    t.frame(vec![Event::PointerMoved(pos), Event::PointerButton { pos, button, pressed, modifiers: NONE }], NONE);
+                }
+                t.frame(vec![], NONE);
+                t.frame(vec![], NONE);
+            };
+            let at = t.at(title, 't');
+            press(&mut t, at, PointerButton::Secondary);
+            let button = t.texts.iter().find(|x| x.0 == "Rename").unwrap().1;
+            press(&mut t, button, LEFT);
+            t.frame(vec![Event::Text(name.into())], NONE);
+            t.key(NONE, Key::Enter);
+            t.look(|_, level| assert!(level.items.iter().any(|i| i.title == name), "{name}"));
+            t.time += 1.0;
+        }
+        assert!(t.editor.problems().is_empty());
     }
 
     #[test]

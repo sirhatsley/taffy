@@ -625,7 +625,7 @@ impl Art {
     }
 }
 
-/// Before format 10, sketches had a node of their own, and a list of their own beside
+/// Before format 11, sketches had a node of their own, and a list of their own beside
 /// the strokes. Now they are the strokes of a Brush node that is marked as a sketch.
 const OLD_SKETCH: &str = "core.sketch";
 /// The art of the first one in a drawing, which had none of its own.

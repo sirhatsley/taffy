@@ -280,7 +280,7 @@ fn drawings_from_before_the_brush_had_a_timing_are_changed_when_they_are_opened(
     store::save_scene(&dir, &old, None).unwrap();
     let path = dir.join("scenes").join(old.info.id.to_string()).join("scene.json");
     let text = std::fs::read_to_string(&path).unwrap();
-    std::fs::write(&path, text.replacen(r#""version": 10"#, r#""version": 7"#, 1)).unwrap();
+    std::fs::write(&path, text.replacen(r#""version": 11"#, r#""version": 7"#, 1)).unwrap();
     let new = store::load_scene(&dir, &old.info.id).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(new.problems.is_empty(), "{:?}", new.problems);
@@ -466,7 +466,7 @@ fn a_new_scene_has_an_output_and_a_composite() {
 }
 
 #[test]
-fn a_sketch_from_before_format_10_becomes_a_brush_that_is_marked_as_one() {
+fn a_sketch_from_before_format_11_becomes_a_brush_that_is_marked_as_one() {
     let mut e = Editor::new(Scene::new("Shot", 48));
     let layer = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "a", 0));
     to_all(&mut e, &layer, Node::new(cmd::STROKE));
@@ -494,7 +494,7 @@ fn a_sketch_from_before_format_10_becomes_a_brush_that_is_marked_as_one() {
     let json::Value::Object(node) = &mut all.iter_mut().find(|(id, _)| *id == second.to_string()).unwrap().1 else { panic!() };
     node.retain(|(k, _)| k != "own");
     node.iter_mut().find(|(k, _)| k == "type").unwrap().1 = json::Value::text("core.sketch");
-    std::fs::write(&file, json::write(&json::Value::Object(fields)).replacen(r#""version": 10"#, r#""version": 9"#, 1)).unwrap();
+    std::fs::write(&file, json::write(&json::Value::Object(fields)).replacen(r#""version": 11"#, r#""version": 9"#, 1)).unwrap();
     let art = json::write(&line("s-rough").write());
     change(folder.join("cels").join(format!("{cel}.json")), r#""fills""#, &format!(r#""sketches": [{art}], "fills""#));
 

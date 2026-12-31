@@ -133,7 +133,7 @@ The brush, eraser, sketch, peg, fill and line tools are part of the Brush, Sketc
 
 ### Values and pegs
 
-`inputs()` and `outputs()` list sockets for values, and `output(eval, name)` works one out. In `Eval`, `number`, `point`, `color` and `peg` return what is connected, or the node's own value. `number_on` and `peg_on` do so on any frame of the scene. Values are only worked out when something asks, and are kept until the scene changes. `pegs.rs`, `path.rs` and `values.rs` have examples. A node in a drawing can also give only values, as Drawing Peg does. Its output has the type `Pegs`, which only a setting for a peg and a composite take. The compiler finds the place of the one that is chosen itself, so such a node has nothing to work out.
+`inputs()` and `outputs()` list sockets for values, and `output(eval, name)` works one out. In `Eval`, `number`, `point`, `color` and `peg` return what is connected, or the node's own value. `number_on` and `peg_on` do so on any frame of the scene. Values are only worked out when something asks, and are kept until the scene changes, together with any problems on the way. An output must give the type that the node lists for it: anything else counts as nothing, and is reported. `pegs.rs`, `path.rs` and `values.rs` have examples. A node in a drawing can also give only values, as Drawing Peg does. Its output has the type `Pegs`, which only a setting for a peg and a composite take. The compiler finds the place of the one that is chosen itself, so such a node has nothing to work out.
 
 ### Color pickers
 

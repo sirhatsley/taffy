@@ -4,7 +4,7 @@ use crate::color::{Image, MISSING, Swatches};
 use crate::media::Media;
 use crate::graph::{Expr, Files, Item, Known, Live, NOTHING, Place, Step, Tools, View, Walker};
 use crate::node::{
-    Changes, Data, Drag, Eval, Field, FieldInput, Gesture, GpuValue, MapResult, NodeType, Overlay, Pointer, Preview, Registry,
+    Changes, Data, Drag, Eval, Field, FieldInput, Gesture, GpuValue, MapResult, NodeType, Overlay, Pointer, Preview, Registry, checked_output,
 };
 use crate::shader::Programs;
 use crate::shape::{Kind, Shape, ShapeSet};
@@ -328,7 +328,7 @@ impl Compiler {
 
     /// The value of one of a node's outputs.
     pub fn output(&self, with: &Use, effect: &Effect, name: &str) -> Option<Data> {
-        self.eval(with, effect, |kind, eval| kind.output(eval, name))?
+        self.eval(with, effect, |kind, eval| checked_output(kind, eval, name))?.ok()?
     }
 
     /// What a node draws over the picture, in its output.

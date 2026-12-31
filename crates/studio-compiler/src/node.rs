@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use studio_model::json::{Object, Value};
 use studio_model::commands::NodeChange;
-use studio_model::{Art, Cel, Color, Effect, Id, Key, MATTE, Record, Scene, Stroke, When, list_at, read_list, timing_at, value_at};
+use studio_model::{Art, Cel, Color, Effect, IMAGE, Id, Key, MATTE, Record, Scene, Stroke, When, list_at, read_list, timing_at, value_at};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -1204,6 +1204,18 @@ pub struct Registry {
     pickers: Vec<Box<dyn ColorPicker>>,
 }
 
+/// The value of one of a node's outputs. It fails if that isn't what the node says
+/// it has there. An output that it doesn't have gives nothing.
+pub(crate) fn checked_output(node: &dyn NodeType, eval: &Eval, name: &str) -> Result<Option<Data>, String> {
+    let Some(socket) = node.outputs().iter().find(|s| s.name == name) else { return Ok(None) };
+    match node.output(eval, name) {
+        Some(data) if data.kind() != socket.kind => {
+            Err(format!("{} returned a {} for \"{name}\", which is a {}", node.id(), data.kind().label(), socket.kind.label()))
+        }
+        data => Ok(data),
+    }
+}
+
 fn has_matte(node: &dyn NodeType) -> bool {
     node.inputs().iter().any(|s| s.name == MATTE && s.kind == ValueType::Image)
 }
@@ -1342,6 +1354,10 @@ impl Registry {
         let sockets = || node.inputs().iter().map(|s| s.name).chain(node.settings().iter().map(|s| s.name));
         if let Some(twice) = sockets().enumerate().find_map(|(i, s)| (s == "image" || sockets().take(i).any(|o| o == s)).then_some(s)) {
             return Err(format!("{name}: there are two inputs called \"{twice}\""));
+        }
+        let outputs = || node.outputs().iter().map(|s| s.name);
+        if let Some(twice) = outputs().enumerate().find_map(|(i, s)| (s == IMAGE || outputs().take(i).any(|o| o == s)).then_some(s)) {
+            return Err(format!("{name}: there are two outputs called \"{twice}\""));
         }
         // A node without an image is never drawn.
         let none = "fn sample(p: vec2f, ctx: Ctx) -> vec4f { return vec4f(0.0); }";

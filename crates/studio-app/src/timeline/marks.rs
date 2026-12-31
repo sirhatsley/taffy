@@ -57,7 +57,7 @@ impl Timeline {
     }
 
     /// The corner above the names.
-    pub(super) fn corner(&mut self, ui: &mut Ui, area: Rect) {
+    pub(super) fn corner(&mut self, ui: &mut Ui, area: Rect, selected: Option<&Id>, actions: &mut Vec<Action>) {
         ui.painter().rect_filled(area, 0.0, crate::theme::BAR);
         let [markers, rates] = self.marks_height();
         let weak = ui.visuals().weak_text_color();
@@ -76,6 +76,18 @@ impl Timeline {
         let button = egui::containers::menu::MenuButton::new("Show")
             .config(egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside));
         button.ui(&mut inner, |ui| self.shows.menu(ui)).0.on_hover_text("What the timeline shows");
+        inner.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 1.0;
+            for what in [NewRow::Group, NewRow::Layer] {
+                let (rect, response) = ui.allocate_exact_size(vec2(22.0, 20.0), Sense::click());
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, what.label()));
+                let color = theme::paint_button(ui, rect, &response, false);
+                paint_icon(ui.painter(), rect.center(), 0.62, what.icon(), color);
+                if response.on_hover_text(format!("{} ({})", what.label(), ui.ctx().format_shortcut(&what.keys()))).clicked() {
+                    actions.push(Action::New { what, above: selected.cloned() });
+                }
+            }
+        });
     }
 
     /// The markers of the onion skin.

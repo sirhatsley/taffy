@@ -89,6 +89,7 @@ cargo run --release -p studio-render --example brushes brushes.png
 | Space+drag, middle drag, wheel | Move or zoom the view with any tool |
 | F | Fit the page |
 | N | New drawing on this frame |
+| Ctrl+Shift+N, Ctrl+Shift+G | New layer, new group. They go above the selected row, or into the selected group. Buttons for both are above the names on the timeline, and in the playback bar |
 | Click a layer | Choose what to draw on |
 | I | Add a keyframe to the selected effect |
 | Ctrl+Z, Ctrl+Shift+Z, Ctrl+S | Undo, redo, save |
@@ -417,7 +418,7 @@ These keys work while the pointer is over the timeline:
 | Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste blocks or keyframes at the current frame. Keyframes go back to their own node, or to another one of the same type if you select that or its layer |
 | Drag a name | Reorder rows, or move them into and out of groups |
 | Double-click a name, or F2 | Rename |
-| Right click | New layer, loop, make unique, remove a drawing, add keyframes, and the type of a keyframe. Below the names, it adds a layer at the front |
+| Right click | New layer, new group, loop, make unique, remove a drawing, add keyframes, and the type of a keyframe. Below the names, it adds a layer at the front |
 
 **Keyframe rows.** Nodes without a block have a row for their keyframes, as soon as they have any: nodes inside drawings, such as Draw On, under their layer, and effects that are only in the graph below the rows of their group. Keyframes there are edited like all others, and a click on the name selects the node. If a layer has several drawings with the same type of node, they share a row. The triangle on the layer hides them, and "Show" → "Keyframes of other nodes" hides all of them. Trimming the start of a drawing leaves its keyframes on the same frames of the scene.
 

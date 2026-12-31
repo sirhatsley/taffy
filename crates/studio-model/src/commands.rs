@@ -4,8 +4,7 @@
 use crate::edit::{Edit, Transaction};
 use crate::record::*;
 use crate::scene::Scene;
-use crate::{Id, Tag, ValueType};
-use std::collections::BTreeMap;
+use crate::{Id, ValueType};
 use std::fmt;
 
 mod cels;
@@ -73,6 +72,8 @@ pub enum Refused {
     SameColor,
     /// Several drawings for something without a block to say when each one shows.
     NotPlaced,
+    /// A sound on a layer in a group with a block.
+    SoundInside,
 }
 
 impl fmt::Display for Refused {
@@ -100,6 +101,7 @@ impl fmt::Display for Refused {
             Refused::Loop => write!(f, "That would make a loop"),
             Refused::HasLayers => write!(f, "This preset has layers, which need a place on the timeline. Add it outside of the drawing"),
             Refused::NoPreset => write!(f, "This can't be used as a preset"),
+            Refused::SoundInside => write!(f, "Sounds go by the scene, so they can't be on a layer inside of a drawing"),
             Refused::NotPlaced => write!(f, "Put this on the timeline first, with Place node (Shift+P). Without that, it has one drawing for every frame"),
             Refused::TooShort => write!(f, "A block must be at least one frame long"),
         }
@@ -156,21 +158,21 @@ impl Builder {
         Ok(())
     }
 
-    /// Adds a drawing block one frame long. Returns the block.
+    /// Adds a drawing block one frame long, at a frame of the scene. Returns the block.
     fn add_drawing(&mut self, layer_id: &Id, frame: i32) -> Result<Id> {
+        let now = frame;
+        let frame = self.scene.frame_on(layer_id, frame);
         let mut layer = get(&self.scene.layers, layer_id)?;
         if let Some(kind) = &layer.node {
             // Set up like the one before it.
             let like = self.scene.placed_on(layer_id).into_iter().rev().filter_map(|n| self.scene.nodes.get(n)).find(|n| n.kind == *kind);
             let node = like.map_or(Node::new(kind), |n| Node { position: None, ..Node::clone(n) });
-            return Ok(self.add_single(layer_id, node, frame)?.0);
+            return Ok(self.add_single(layer_id, node, now)?.0);
         }
         let name = next_name(&layer.name, self.scene.groups.values().map(|g| g.name.as_str()));
 
         let preset = drawing_preset(&self.scene, layer.preset.as_ref());
         let group_id = self.use_preset(&preset, &name, frame)?;
-        self.own_parts(&group_id, &layer)?;
-        self.tag_like(&group_id, layer_id)?;
 
         let block_id = Id::new("b");
         self.push(Edit::Block(block_id.clone(), Some(Arc::new(Block::new(group_id.clone(), frame, 1)))));
@@ -179,23 +181,6 @@ impl Builder {
         self.wire_new(&group_id, layer_id, frame)?;
         self.add_cel(&block_id, 0)?;
         Ok(block_id)
-    }
-
-    /// Tags a new drawing and its nodes like the ones on the layer.
-    fn tag_like(&mut self, group: &Id, layer: &Id) -> Result<()> {
-        let scene = self.scene.clone();
-        let Some(like) = scene.placed_on(layer).into_iter().last().filter(|p| scene.groups.contains_key(*p)) else { return Ok(()) };
-        let tags: BTreeMap<String, Tag> = scene.nodes_in(like).into_iter().filter_map(|n| scene.nodes.get(n)).filter_map(|n| Some((n.part(), n.tag?))).collect();
-        for id in scene.nodes_in(group) {
-            let tag = tags.get(&scene.nodes[id].part()).copied();
-            if tag != scene.nodes[id].tag {
-                self.edit_node(id, |n| n.tag = tag)?;
-            }
-        }
-        match scene.groups[like].tag {
-            Some(tag) => self.edit_group(group, |g| g.tag = Some(tag)),
-            None => Ok(()),
-        }
     }
 
     /// Starts an empty cel at a frame within a block. Returns the cel.
@@ -350,6 +335,7 @@ pub fn add_node(scene: &Scene, layer_id: &Id, node: Node, start: i32, length: i3
     }
     let mut b = Builder::new(scene);
     let mut layer = get(&scene.layers, layer_id)?;
+    let start = scene.frame_on(layer_id, start);
     let node_id = Id::new("n");
     b.push(Edit::Node(node_id.clone(), Some(Arc::new(node))));
     let block_id = Id::new("b");

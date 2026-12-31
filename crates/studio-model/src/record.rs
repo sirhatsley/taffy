@@ -293,11 +293,6 @@ pub struct Layer {
     pub preset: Option<Id>,
     /// The type of the node that each new drawing is, if that isn't a group of them.
     pub node: Option<String>,
-    /// Nodes that new drawings get besides those, such as a sketch. See
-    /// [`Node::part`].
-    pub parts: Vec<String>,
-    /// Types of nodes that new drawings leave out, although their preset has them.
-    pub without: Vec<String>,
     /// Whether its drawings on other frames can show in the onion skin.
     pub onion_skin: bool,
     /// Sounds don't depend on the blocks, so any layer can have them.
@@ -307,13 +302,17 @@ pub struct Layer {
 
 impl Layer {
     pub fn new(name: &str) -> Layer {
-        Layer { name: name.into(), blocks: vec![], z: 0, position: None, preset: None, node: None, parts: vec![], without: vec![], onion_skin: true, sounds: vec![], extra: vec![] }
+        Layer { name: name.into(), blocks: vec![], z: 0, position: None, preset: None, node: None, onion_skin: true, sounds: vec![], extra: vec![] }
     }
 }
 
 impl Record for Layer {
     fn read(value: Value) -> Result<Self> {
         let mut f = Fields::new(value)?;
+        // Until format 9, a layer said what each of its drawings had.
+        for old in ["parts", "without"] {
+            f.read_or(old, (), |_| Ok(()))?;
+        }
         Ok(Layer {
             name: f.string("name")?,
             blocks: f.read_or("blocks", vec![], ids)?,
@@ -321,8 +320,6 @@ impl Record for Layer {
             position: read_position(&mut f, "position")?,
             preset: f.read_or("preset", None, |v| v.as_id().map(Some))?,
             node: f.read_or("node", None, |v| Ok(Some(v.as_str()?.to_string())))?,
-            parts: f.read_or("parts", vec![], |v| json::list(&v, |p| p.as_str().map(String::from)))?,
-            without: f.read_or("without", vec![], |v| json::list(&v, |p| p.as_str().map(String::from)))?,
             onion_skin: f.read_or("onionSkin", true, |v| v.as_bool())?,
             sounds: f.read_or("sounds", vec![], |v| json::list(&v, |s| Sound::read(s.clone())))?,
             extra: f.rest(),
@@ -332,12 +329,6 @@ impl Record for Layer {
         let mut known = vec![("name", Value::text(&self.name)), ("blocks", write_ids(&self.blocks))];
         known.extend(self.preset.as_ref().map(|p| ("preset", Value::id(p))));
         known.extend(self.node.as_ref().map(|n| ("node", Value::text(n))));
-        if !self.parts.is_empty() {
-            known.push(("parts", Value::Array(self.parts.iter().map(Value::text).collect())));
-        }
-        if !self.without.is_empty() {
-            known.push(("without", Value::Array(self.without.iter().map(Value::text).collect())));
-        }
         if !self.onion_skin {
             known.push(("onionSkin", Value::Bool(false)));
         }

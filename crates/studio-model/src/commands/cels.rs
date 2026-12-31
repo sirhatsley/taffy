@@ -1,6 +1,6 @@
 //! Single drawings: which one shows where, copies of them, and their names.
 
-use super::{Builder, Place, Refused, Result, add_part_to_layer, get, move_row, next_name, parent};
+use super::{Builder, Place, Refused, Result, add_part, get, move_row, next_name, parent};
 use crate::edit::{Edit, Transaction};
 use crate::record::*;
 use crate::scene::{Note, Scene, SceneInfo};
@@ -89,9 +89,9 @@ pub fn draw_on_new_layer(scene: &Scene, layer: &Id, frame: i32, node: &Id, name:
         Some(to) => to,
         None => {
             let new = Node { own: None, drawing: None, position: None, tag: None, ..node.clone() };
-            let added = add_part_to_layer(&b.scene, &id, &new)?;
+            let (added, new) = add_part(&b.scene, &places, new)?;
             added.edits.into_iter().for_each(|e| b.push(e));
-            find(&b.scene).ok_or(Refused::NotHere)?
+            new
         }
     };
     b.edit_node(&to, |n| n.params = node.params.clone())?;

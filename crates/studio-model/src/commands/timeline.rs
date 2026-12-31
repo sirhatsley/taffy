@@ -265,8 +265,12 @@ pub fn trim_start(scene: &Scene, id: &Id, start: i32) -> Result<Transaction> {
         // Copies share keyframes, so those can only move with a single block.
         let copies = scene.blocks.values().filter(|o| o.places == block.places).count();
         // The nodes inside a drawing go by its block too.
-        let inside = scene.groups.get(&block.places).into_iter().flat_map(|g| &g.nodes);
-        let animated = inside.chain([&block.places]).filter(|id| scene.nodes.get(*id).is_some_and(|n| !n.keys.is_empty()));
+        let inside = scene.nodes_in(&block.places);
+        for inner in blocks_inside(scene, &block.places).into_iter().filter(|_| copies == 1) {
+            let record = get(&scene.blocks, &inner)?;
+            b.set_block(&inner, Block { start: record.start.saturating_sub(by), ..record });
+        }
+        let animated = inside.into_iter().chain([&block.places]).filter(|id| scene.nodes.get(*id).is_some_and(|n| !n.keys.is_empty()));
         for id in animated.filter(|_| copies == 1) {
             b.edit_node(id, |n| n.keys.values_mut().flatten().for_each(|k| k.frame = k.frame.saturating_sub(by)))?;
         }
@@ -343,24 +347,48 @@ pub fn make_unique(scene: &Scene, id: &Id) -> Result<Transaction> {
         }
         b.edit_node(new, |n| n.drawing = Some(drawings[&drawing].clone()))?;
     }
-    for (_, cel) in &mut block.cels {
-        *cel = cels.get(cel).cloned().ok_or_else(|| Refused::NotFound(cel.clone()))?;
+    let renamed = |block: &mut Block| {
+        block.cels.iter_mut().try_for_each(|(_, cel)| {
+            *cel = cels.get(cel).cloned().ok_or_else(|| Refused::NotFound(cel.clone()))?;
+            Ok(())
+        })
+    };
+    renamed(&mut block)?;
+    // What is on the layers in it, too.
+    let places: BTreeSet<&Id> = names.values().collect();
+    let inner: Vec<(Id, Block)> = b.scene.blocks.iter().filter(|(_, b)| places.contains(&b.places)).map(|(id, b)| (id.clone(), Block::clone(b))).collect();
+    for (id, mut block) in inner {
+        renamed(&mut block)?;
+        b.set_block(&id, block);
     }
     b.set_block(id, block);
     Ok(b.done("Make unique"))
+}
+
+/// The blocks on the layers in something that a block places. What those place has
+/// layers of its own, which count from there.
+fn blocks_inside(scene: &Scene, places: &Id) -> Vec<Id> {
+    let (mut out, mut stack, mut left) = (vec![], vec![places], scene.groups.len() + 1);
+    while let Some(group) = stack.pop().and_then(|id| scene.groups.get(id)).filter(|_| left > 0) {
+        left -= 1;
+        out.extend(group.rows.iter().filter_map(|r| scene.layers.get(r)).flat_map(|l| l.blocks.iter().cloned()));
+        stack.extend(&group.rows);
+    }
+    out
 }
 
 fn scene_drawing(scene: &Scene, node: &Id) -> Option<Id> {
     scene.nodes.get(node)?.drawing.clone()
 }
 
-/// Adds an effect to a layer, in the whole free space around a frame. Returns
+/// Adds an effect to a layer, in the whole free space around a frame of the scene. Returns
 /// the block.
 pub fn add_effect(scene: &Scene, layer: &Id, node: Node, frame: i32) -> Result<(Transaction, Id)> {
     let blocks = get(&scene.layers, layer)?.blocks;
     let blocks = || blocks.iter().filter_map(|b| scene.blocks.get(b));
+    let frame = scene.frame_on(layer, frame);
     let start = blocks().map(|b| b.end()).filter(|end| *end <= frame).max().unwrap_or(0).min(frame);
-    let end = blocks().map(|b| b.start).filter(|s| *s > frame).min().unwrap_or(scene.info.length).max(frame.saturating_add(1));
+    let end = blocks().map(|b| b.start).filter(|s| *s > frame).min().unwrap_or(scene.length_on(layer)).max(frame.saturating_add(1));
     let mut b = Builder::new(scene);
     let (node_id, block_id) = (Id::new("n"), Id::new("b"));
     b.push(Edit::Node(node_id.clone(), Some(Arc::new(node))));
@@ -380,7 +408,7 @@ pub fn move_row(scene: &Scene, row: &Id, to: &Place) -> Result<Transaction> {
     // A group can't go into itself.
     let mut above = Some(group.clone());
     while let Some(id) = above {
-        if id == *row {
+        if id == *row || scene.layer_of(&id) == Some(row) {
             return Err(Refused::NotHere);
         }
         above = parent(scene, &id);
@@ -395,6 +423,19 @@ pub fn move_row(scene: &Scene, row: &Id, to: &Place) -> Result<Transaction> {
         g.rows.insert(if matches!(to, Place::Below(_)) { at + 1 } else { at }, row.clone());
     })?;
     if group != home {
+        // It stays on the same frames of the scene. Sounds only count from there.
+        let around = |g: &Id| scene.placed_with(g).and_then(|p| scene.blocks.values().filter(|b| b.places == *p).map(|b| b.start).min());
+        let (old, new) = (around(&home), around(&group));
+        let layers: Vec<&Id> = if scene.layers.contains_key(row) { vec![row] } else { vec![] };
+        if new.is_some() && super::layers_in(scene, row).iter().any(|l| !scene.layers[l].sounds.is_empty()) {
+            return Err(Refused::SoundInside);
+        }
+        let blocks = layers.into_iter().flat_map(|l| scene.layers[l].blocks.iter().cloned()).chain(blocks_inside(scene, row).into_iter().filter(|_| scene.groups.contains_key(row)));
+        for id in blocks.collect::<Vec<_>>() {
+            let block = get(&scene.blocks, &id)?;
+            let start = block.start.saturating_add(old.unwrap_or(0)).saturating_sub(new.unwrap_or(0));
+            b.set_block(&id, Block { start, ..block });
+        }
         for id in super::ends(scene, row) {
             b.rehome(&id)?;
         }

@@ -359,7 +359,8 @@ fn shaders_can_be_built_while_something_else_is_drawn() {
 fn a_pencil_stroke_has_one_width_and_its_opacity_changes_along_the_way() {
     let mut e = editor();
     let layer = square(&mut e, [200.0, 0.0], 1.0, [0.0, 0.0, 0.0, 1.0]);
-    act(&mut e, |s| cmd::add_part_to_layer(s, &layer, &Node::new("core.sketch")));
+    let group = e.scene().placed_on(&layer)[0].clone();
+    add(&mut e, |s| cmd::add_part(s, &group, Node::new("core.sketch")));
     let cel = e.scene().cel_at(&layer, 0).unwrap().clone();
     // With handles at a third of the way, the opacity changes evenly.
     let point = |x: f32, before: f32, after: f32, opacity| {

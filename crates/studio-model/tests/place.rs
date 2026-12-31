@@ -181,3 +181,58 @@ fn drawings_from_the_graph_show_everywhere_until_they_are_placed() {
     run(&mut e, |s| cmd::ungroup(s, &both));
     assert!(cmd::is_free(e.scene(), &group) && !e.scene().groups.contains_key(&both));
 }
+
+#[test]
+fn layers_in_a_group_go_by_its_block() {
+    let mut e = Editor::new(Scene::new("Shot", 48));
+    let root = Id::root();
+    let layer = run(&mut e, |s| cmd::add_drawing_layer(s, &root, "legs", 10));
+    let first = on(&e, &layer);
+    act(&mut e, |s| cmd::resize_block(s, &s.layers[&layer].blocks[0], 10));
+    run(&mut e, |s| cmd::add_drawing(s, &layer, 20));
+    let second = e.scene().placed_on(&layer)[1].clone();
+    // A layer with a drawing, and one with an effect, in the first of them.
+    let inner = run(&mut e, |s| cmd::add_drawing_layer(s, &first, "shoe", 13));
+    let fx = run(&mut e, |s| cmd::add_layer(s, &first, "fade"));
+    run(&mut e, |s| cmd::add_effect(s, &fx, Node::new("core.opacity"), 12));
+    assert_eq!((blocks(&e, &inner), blocks(&e, &fx)), (vec![(3, 4)], vec![(0, 10)]));
+    assert_eq!((e.scene().groups[&first].rows.len(), e.scene().groups[&second].rows.len()), (2, 0));
+    assert_eq!(cmd::layers_in(e.scene(), &layer).len(), 3);
+    let shown = |e: &Editor, l: &Id| (0..48).filter(|f| e.scene().active_block(l, *f).is_some()).collect::<Vec<_>>();
+    assert_eq!((shown(&e, &inner), shown(&e, &fx)), (vec![13], (10..20).collect()));
+    let shoe = on(&e, &inner);
+    assert_eq!((e.scene().whole(&shoe), next(&e, &shoe)), (&shoe, vec![cmd::composite(e.scene(), &first).unwrap()]));
+    // Everything moves along with it, repeats with it, and is copied with it.
+    let block = e.scene().layers[&layer].blocks[0].clone();
+    act(&mut e, |s| cmd::move_blocks(s, &[(block.clone(), 5, layer.clone())]));
+    assert_eq!((shown(&e, &inner), e.scene().origin(&inner, 9)), (vec![8], 5));
+    act(&mut e, |s| cmd::set_looping(s, &block, true));
+    act(&mut e, |s| cmd::resize_block(s, &block, 15));
+    assert_eq!((shown(&e, &inner), e.scene().origin(&inner, 18)), (vec![8, 18], 15));
+    e.undo();
+    e.undo();
+    let copy = run(&mut e, |s| cmd::copy_block(s, &block, &layer, 30));
+    assert_eq!((shown(&e, &inner), e.scene().origins(&inner)), (vec![8, 33], vec![5, 30]));
+    act(&mut e, |s| cmd::make_unique(s, &copy));
+    let new = e.scene().blocks[&copy].places.clone();
+    assert_eq!((shown(&e, &inner), shown(&e, &e.scene().groups[&new].rows[1])), (vec![8], vec![33]));
+    assert_ne!(e.scene().cel_at(&inner, 8), e.scene().cel_at(&e.scene().groups[&new].rows[1], 33));
+    // Trimming leaves things where they are.
+    act(&mut e, |s| cmd::trim_start(s, &block, 7));
+    assert_eq!(shown(&e, &inner), [8]);
+    // So does dragging the layer out, and back in. It can't go into itself.
+    act(&mut e, |s| cmd::move_row(s, &inner, &cmd::Place::Above(layer.clone())));
+    assert_eq!((shown(&e, &inner), next(&e, &shoe)), (vec![8], vec![cmd::composite(e.scene(), &root).unwrap()]));
+    act(&mut e, |s| cmd::move_row(s, &inner, &cmd::Place::Into(first.clone())));
+    assert_eq!(shown(&e, &inner), [8]);
+    assert!(cmd::move_row(e.scene(), &layer, &cmd::Place::Into(first.clone())).is_err());
+    // An effect in the group becomes a block there. Sounds go by the scene.
+    let blur = run(&mut e, |s| cmd::add_graph_node(s, &first, Node::new("core.blur"), None));
+    let placed = run(&mut e, |s| cmd::place(s, &blur, None, "blur", 9, 4));
+    assert_eq!((blocks(&e, &placed), cmd::parent(e.scene(), &placed)), (vec![(2, 6)], Some(first)));
+    assert!(cmd::add_sound(e.scene(), &inner, Sound::new("x", "x", 0, 5)).is_err());
+    let dir = std::env::temp_dir().join(format!("studio-inner-{}", Id::new("t")));
+    store::save_scene(&dir, e.scene(), None).unwrap();
+    assert_eq!(&store::load_scene(&dir, &e.scene().info.id).unwrap().value, e.scene());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

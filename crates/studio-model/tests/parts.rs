@@ -11,37 +11,41 @@ fn act(e: &mut Editor, f: impl FnOnce(&Scene) -> Result<Transaction, cmd::Refuse
     run(e, |s| Ok((f(s)?, ())));
 }
 
+/// Adds a node to every drawing on a layer.
+fn to_all(e: &mut Editor, layer: &Id, node: Node) {
+    let groups: Vec<Id> = e.scene().placed_on(layer).into_iter().cloned().collect();
+    groups.iter().for_each(|g| drop(run(e, |s| cmd::add_part(s, g, node.clone()))));
+}
+
 #[test]
-fn a_sketch_is_added_to_every_drawing_on_a_layer() {
+fn a_node_goes_into_one_drawing_and_not_the_others_on_its_layer() {
     let mut e = Editor::new(Scene::new("Shot", 48));
     let layer = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "a", 0));
     run(&mut e, |s| cmd::add_drawing(s, &layer, 5));
-    act(&mut e, |s| cmd::add_part_to_layer(s, &layer, &Node::new("core.boilLines")));
-    // Drawings that come later get one too.
+    let [first, second]: [Id; 2] = e.scene().placed_on(&layer).into_iter().cloned().collect::<Vec<_>>().try_into().unwrap();
+    let new = run(&mut e, |s| cmd::add_part(s, &first, Node::new("core.boilLines")));
+    // Neither do the ones that come later.
     run(&mut e, |s| cmd::cel_for_stroke(s, &layer, 9, true));
+    let third = e.scene().placed_on(&layer)[2].clone();
+    let kinds = |e: &Editor, group: &Id| e.scene().groups[group].nodes.iter().map(|n| e.scene().nodes[n].kind.trim_start_matches("core.").to_string()).collect::<Vec<_>>().join(" ");
+    let usual = "stroke sketch fill drawingPeg composite";
+    assert_eq!([&first, &second, &third].map(|g| kinds(&e, g)), ["stroke boilLines sketch fill drawingPeg composite", usual, usual]);
     let s = e.scene();
-    assert_eq!(s.layers[&layer].blocks.len(), 3);
-    for block in &s.layers[&layer].blocks {
-        let group = &s.groups[&s.blocks[block].places];
-        let kinds: Vec<_> = group.nodes.iter().map(|n| s.nodes[n].kind.as_str()).collect();
-        assert_eq!(kinds, ["core.stroke", "core.boilLines", "core.sketch", "core.fill", "core.drawingPeg", "core.composite"]);
-        let [stroke, boil, sketch] = [0, 1, 2].map(|i| &group.nodes[i]);
-        assert_eq!(s.nodes[stroke].drawing, s.nodes[sketch].drawing);
-        // One that isn't known works with the strokes. The others only need the timing.
-        for (node, what) in [(boil, "strokes"), (sketch, "timing")] {
-            let from: Vec<_> = s.wires.values().filter(|w| w.to == *node).map(|w| (&w.from, &*w.output, &*w.socket)).collect();
-            assert_eq!(from, [(stroke, what, what)]);
-        }
-        assert!(s.wires.values().any(|w| w.from == *sketch && w.to == group.nodes[5] && w.is_image()));
+    let [stroke, boil, sketch] = [0, 1, 2].map(|i| &s.groups[&first].nodes[i]);
+    assert_eq!((boil, &s.nodes[stroke].drawing), (&new, &s.nodes[sketch].drawing));
+    // One that isn't known works with the strokes. The others only need the timing.
+    for (node, what) in [(boil, "strokes"), (sketch, "timing")] {
+        let from: Vec<_> = s.wires.values().filter(|w| w.to == *node).map(|w| (&w.from, &*w.output, &*w.socket)).collect();
+        assert_eq!(from, [(stroke, what, what)]);
     }
+    assert!(s.wires.values().any(|w| w.from == *sketch && w.to == s.groups[&first].nodes[5] && w.is_image()));
+    // The same goes for taking one out, and for tags.
+    let sketch = sketch.clone();
+    act(&mut e, |s| cmd::remove_items(s, std::slice::from_ref(&sketch), false));
+    assert_eq!([&first, &second].map(|g| kinds(&e, g)), ["stroke boilLines fill drawingPeg composite", usual]);
+    act(&mut e, |s| cmd::set_tagged(s, std::slice::from_ref(&new), Some(Tag::Lime)));
+    assert_eq!(e.scene().nodes.values().filter(|n| n.tag == Some(Tag::Lime)).count(), 1);
     assert!(e.problems().is_empty());
-    // Doing it again changes nothing.
-    let before = e.scene().nodes.len();
-    act(&mut e, |s| cmd::add_part_to_layer(s, &layer, &Node::new("core.boilLines")));
-    assert_eq!(e.scene().nodes.len(), before);
-    act(&mut e, |s| cmd::remove_part_from_layer(s, &layer, "core.boilLines"));
-    assert!(e.problems().is_empty() && e.scene().layers[&layer].parts.is_empty());
-    assert!(e.scene().nodes.values().all(|n| n.kind != "core.boilLines"));
 }
 
 #[test]
@@ -66,7 +70,7 @@ fn rates_hold_pictures_from_where_they_start() {
     // Rates, the onion skin and sketches survive being saved.
     let layer = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "a", 0));
     act(&mut e, |s| cmd::set_onion_skin(s, &layer, false));
-    act(&mut e, |s| cmd::add_part_to_layer(s, &layer, &Node::new("core.boilLines")));
+    to_all(&mut e, &layer, Node::new("core.boilLines"));
     let cel = e.scene().cel_at(&layer, 0).unwrap().clone();
     let point = StrokePoint { path: PathPoint::default(), width: 0.5 };
     let color = Color::Fixed { space: "linear-srgb".into(), rgba: [0.0; 4] };
@@ -93,30 +97,17 @@ fn a_group_is_put_into_the_onion_skin_as_a_whole() {
 }
 
 #[test]
-fn a_part_of_the_preset_can_be_left_out_on_a_layer() {
+fn a_drawing_gets_its_parts_from_the_preset_and_can_lose_and_get_them() {
     let mut e = Editor::new(Scene::new("Shot", 48));
     let layer = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "a", 0));
-    let kinds = |s: &Scene| {
-        let last = s.layers[&layer].blocks.last().unwrap();
-        s.groups[&s.blocks[last].places].nodes.iter().map(|n| s.nodes[n].kind.trim_start_matches("core.").to_string()).collect::<Vec<_>>().join(" ")
-    };
-    assert_eq!(kinds(e.scene()), "stroke sketch fill drawingPeg composite");
-    act(&mut e, |s| cmd::remove_part_from_layer(s, &layer, "core.sketch"));
-    run(&mut e, |s| cmd::add_drawing(s, &layer, 5));
-    assert_eq!(kinds(e.scene()), "stroke fill drawingPeg composite");
-    assert_eq!(cmd::new_parts(e.scene(), &layer), ["core.stroke", "core.fill", "core.drawingPeg"]);
-    assert!(e.problems().is_empty());
-    // Adding it again brings it back everywhere, and later drawings have one.
-    act(&mut e, |s| cmd::add_part_to_layer(s, &layer, &Node::new("core.sketch")));
-    run(&mut e, |s| cmd::add_drawing(s, &layer, 9));
-    assert_eq!(e.scene().nodes.values().filter(|n| n.kind == "core.sketch").count(), 3);
-    assert!(e.scene().layers[&layer].parts.is_empty() && e.scene().layers[&layer].without.is_empty());
+    assert_eq!(cmd::new_parts(e.scene(), &layer), ["core.stroke", "core.sketch", "core.fill", "core.drawingPeg"]);
+    let old = e.scene().nodes.iter().find(|(_, n)| n.kind == cmd::DRAWING_PEG).unwrap().0.clone();
+    act(&mut e, |s| cmd::remove_items(s, std::slice::from_ref(&old), false));
+    to_all(&mut e, &layer, Node::new(cmd::DRAWING_PEG));
     // Its pegs go to the composite, but no picture does.
-    act(&mut e, |s| cmd::remove_part_from_layer(s, &layer, cmd::DRAWING_PEG));
-    act(&mut e, |s| cmd::add_part_to_layer(s, &layer, &Node::new(cmd::DRAWING_PEG)));
     let s = e.scene();
     let pegs: Vec<&Id> = s.nodes.iter().filter(|(_, n)| n.kind == cmd::DRAWING_PEG).map(|n| n.0).collect();
-    assert!(pegs.len() == 3 && pegs.iter().all(|p| s.wires.values().filter(|w| w.from == **p).map(|w| (&*w.output, &*s.nodes[&w.to].kind)).eq([(cmd::PEGS, cmd::COMPOSITE)]) && s.wires.values().any(|w| w.to == **p && w.socket == TIMING)));
+    assert!(pegs.len() == 1 && pegs.iter().all(|p| s.wires.values().filter(|w| w.from == **p).map(|w| (&*w.output, &*s.nodes[&w.to].kind)).eq([(cmd::PEGS, cmd::COMPOSITE)]) && s.wires.values().any(|w| w.to == **p && w.socket == TIMING)));
     // Every part gets its timing from the Brush node.
     let parts = s.nodes.iter().filter(|(_, n)| n.drawing.is_some() && n.kind != cmd::STROKE);
     assert!(parts.into_iter().all(|(id, _)| s.wires.values().any(|w| w.to == *id && w.socket == TIMING && s.nodes[&w.from].kind == cmd::STROKE)));
@@ -143,10 +134,8 @@ fn pictures_go_on_frames_like_strokes_do() {
     e.apply(cmd::place_pictures(e.scene(), &layer, 4, &files(&["d"])).unwrap()).unwrap();
     assert_eq!(shown(&e), "abccdd");
     // Strokes can be added in front, and go on the same drawings.
-    let t = cmd::add_part_to_layer(e.scene(), &layer, &Node::new(cmd::FILL)).unwrap();
-    e.apply(t).unwrap();
-    let t = cmd::add_part_to_layer(e.scene(), &layer, &Node::new(cmd::STROKE)).unwrap();
-    e.apply(t).unwrap();
+    to_all(&mut e, &layer, Node::new(cmd::FILL));
+    to_all(&mut e, &layer, Node::new(cmd::STROKE));
     let group = &e.scene().groups[&e.scene().blocks[&block].places];
     let kinds: Vec<&str> = group.nodes.iter().map(|n| &*e.scene().nodes[n].kind).collect();
     assert_eq!(kinds, [cmd::STROKE, cmd::FILL, cmd::BITMAP, cmd::COMPOSITE]);
@@ -239,7 +228,7 @@ fn pegs_are_wired_to_what_uses_them() {
 fn drawings_from_before_the_brush_had_a_timing_are_changed_when_they_are_opened() {
     let mut e = Editor::new(Scene::new("Shot", 48));
     let layer = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "a", 0));
-    act(&mut e, |s| cmd::add_part_to_layer(s, &layer, &Node::new("core.drawOn")));
+    to_all(&mut e, &layer, Node::new("core.drawOn"));
     let get = run(&mut e, |s| cmd::add_graph_node(s, &Id::root(), Node::new("core.getPeg"), [0.0; 2]));
     act(&mut e, |s| cmd::set_param(s, &get, "peg", cmd::peg_reference(&layer, "hand")));
     let mut old = e.scene().clone();
@@ -310,12 +299,6 @@ fn a_drawing_can_have_several_nodes_of_a_type_with_art_of_their_own() {
     let next = run(&mut e, |s| cmd::add_part(s, &group, Node::new(cmd::STROKE)));
     assert_eq!(art(e.scene(), &next), Art::default());
 
-    // For a whole layer, later drawings have it, too.
-    let own = cmd::own_for(e.scene(), &layer, cmd::FILL);
-    act(&mut e, |s| cmd::add_part_to_layer(s, &layer, &Node { own: own.clone(), ..Node::new(cmd::FILL) }));
-    run(&mut e, |s| cmd::add_drawing(s, &layer, 9));
-    let part = Node { own, ..Node::new(cmd::FILL) }.part();
-    assert_eq!(e.scene().nodes.values().filter(|n| n.part() == part).count(), 2);
     assert!(e.problems().is_empty());
 }
 
@@ -413,26 +396,24 @@ fn a_tag_decides_which_node_stands_for_a_drawing() {
     assert_eq!(mains(&e), [cmd::STROKE; 2]);
     let find = |e: &Editor, kind: &str| e.scene().nodes.iter().find(|(_, n)| n.kind == kind).unwrap().0.clone();
     let [brush, fill] = [cmd::STROKE, cmd::FILL].map(|k| find(&e, k));
-    // It goes for all drawings on the layer, and the ones that come later.
+    // It only goes for that drawing.
+    let first = e.scene().placed_on(&layer).iter().position(|p| e.scene().holds(p, &brush)).unwrap();
+    let fill = if e.scene().holds(e.scene().placed_on(&layer)[first], &fill) { fill } else { e.scene().nodes_in(e.scene().placed_on(&layer)[first]).into_iter().find(|n| e.scene().nodes[*n].kind == cmd::FILL).unwrap().clone() };
     act(&mut e, |s| cmd::set_tagged(s, std::slice::from_ref(&fill), Some(Tag::Lime)));
     assert_eq!(mains(&e), [cmd::STROKE; 2], "the first one counts");
     act(&mut e, |s| cmd::set_tagged(s, std::slice::from_ref(&brush), None));
-    assert_eq!(mains(&e), [cmd::FILL; 2]);
-    run(&mut e, |s| cmd::add_drawing(s, &layer, 9));
-    assert_eq!(mains(&e), [cmd::FILL; 3]);
-    assert_eq!(e.scene().nodes.values().filter(|n| n.tag == Some(Tag::Lime)).count(), 3, "with the same color");
+    assert_eq!((mains(&e)[first].as_str(), mains(&e)[1 - first].as_str()), (cmd::FILL, cmd::STROKE));
     act(&mut e, |s| cmd::set_tagged(s, std::slice::from_ref(&fill), None));
-    assert_eq!(mains(&e), [cmd::STROKE; 3], "without any tag");
+    assert_eq!(mains(&e), [cmd::STROKE; 2], "without any tag");
     // Another Brush doesn't take over from the first one, though it is in front.
     act(&mut e, |s| cmd::set_tagged(s, std::slice::from_ref(&brush), Some(Tag::Lime)));
-    let group = e.scene().placed_on(&layer)[0].clone();
+    let group = e.scene().placed_on(&layer)[first].clone();
     let second = run(&mut e, |s| cmd::add_part(s, &group, Node::new(cmd::STROKE)));
     act(&mut e, |s| cmd::set_tagged(s, std::slice::from_ref(&second), Some(Tag::Lime)));
     assert!(e.scene().nodes[e.scene().main_node(&group).unwrap()].own.is_none());
     // The layer itself has one of its own.
     assert!(!e.scene().is_tagged(&layer));
     act(&mut e, |s| cmd::set_tagged(s, std::slice::from_ref(&layer), Some(Tag::Lime)));
-    run(&mut e, |s| cmd::add_drawing(s, &layer, 12));
     assert!(e.scene().placed_on(&layer).iter().all(|p| e.scene().tag(p) == Some(Tag::Lime)));
     assert!(e.problems().is_empty());
 }

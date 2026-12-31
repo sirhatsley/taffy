@@ -78,13 +78,14 @@ pub fn place(scene: &Scene, item: &Id, layer: Option<&Id>, name: &str, frame: i3
     let mut b = Builder::new(scene);
     let id = Id::new("b");
     if let Some(on) = layers_with(scene, item).first() {
+        let (frame, last) = (scene.frame_on(on, frame), scene.length_on(on));
         let blocks = || scene.layers[on].blocks.iter().filter_map(|b| scene.blocks.get(b));
         // Like the block before it.
         let like = |b: &&Arc<Block>| b.places == *item;
         let before = blocks().filter(like).filter(|b| b.start <= frame).max_by_key(|b| b.start);
         let mut block = Block::clone(before.or(blocks().find(like)).ok_or(Refused::NotHere)?);
         let next = blocks().map(|b| b.start).filter(|s| *s > frame).min().unwrap_or(i32::MAX);
-        let next = if frame < scene.info.length { next.min(scene.info.length) } else { next };
+        let next = if frame < last { next.min(last) } else { next };
         block.start = frame;
         block.visible_length = block.visible_length.min(next - frame);
         if !block.looping {
@@ -99,7 +100,8 @@ pub fn place(scene: &Scene, item: &Id, layer: Option<&Id>, name: &str, frame: i3
     let node = scene.nodes.get(item);
     // The parts of a drawing are placed together, and composites hold a group
     // together. What follows another drawing goes by that.
-    if node.is_some_and(|n| n.kind == super::COMPOSITE || n.draws() && n.drawing.is_none()) || !super::is_free(scene, item) {
+    let inside = scene.placed_with(&home).is_some() && node.is_some_and(|n| !n.draws());
+    if node.is_some_and(|n| n.kind == super::COMPOSITE || n.draws() && n.drawing.is_none()) || !super::is_free(scene, item) && !inside {
         return Err(Refused::NotHere);
     }
     let drawn = scene.drawing_of(item).and_then(|d| scene.drawings.get(d));
@@ -116,6 +118,7 @@ pub fn place(scene: &Scene, item: &Id, layer: Option<&Id>, name: &str, frame: i3
             new
         }
     };
+    let frame = b.scene.frame_on(&on, frame);
     b.edit_group(&home, |g| g.nodes.retain(|n| n != item))?;
     // Its keyframes count from the block, and stay on the same frames.
     let nodes = if node.is_some() { vec![item] } else { scene.nodes_in(item) };
@@ -168,21 +171,10 @@ pub fn always_active(scene: &Scene, id: &Id) -> Option<bool> {
 }
 
 /// Tags nodes, groups or layers, or takes the tags away with `None`. What is tagged stays on
-/// the timeline while its group is closed there. In a drawing, this goes for the
-/// same node in all drawings on the layer.
+/// the timeline while its group is closed there. A layer stands for everything on it.
 pub fn set_tagged(scene: &Scene, ids: &[Id], tag: Option<Tag>) -> Result<Transaction> {
     let mut b = Builder::new(scene);
-    let mut all: BTreeSet<Id> = BTreeSet::new();
-    for id in ids {
-        all.extend(super::ends(scene, id));
-        let Some(places) = scene.placed_with(id) else { continue };
-        let beside = scene.layer_of(places).into_iter().flat_map(|l| scene.placed_on(l));
-        if id == places {
-            all.extend(beside.cloned());
-        } else if let Some(node) = scene.nodes.get(id) {
-            all.extend(beside.flat_map(|p| scene.nodes_in(p)).filter(|n| scene.nodes.get(n).is_some_and(|n| n.part() == node.part())).cloned());
-        }
-    }
+    let all: BTreeSet<Id> = ids.iter().flat_map(|id| super::ends(scene, id)).collect();
     for id in all {
         if scene.nodes.contains_key(&id) {
             b.edit_node(&id, |n| n.tag = tag)?;

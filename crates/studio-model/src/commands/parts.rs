@@ -123,24 +123,6 @@ impl Builder {
         }
         Ok(Some(id))
     }
-
-    /// The parts that a layer adds to a new drawing, or leaves out.
-    pub(super) fn own_parts(&mut self, group: &Id, layer: &Layer) -> Result<()> {
-        for part in &layer.parts {
-            let (kind, own) = split_part(part);
-            self.add_part(group, Node { own: own.map(String::from), ..Node::new(kind) })?;
-        }
-        let nodes: Vec<Id> = self.scene.nodes_in(group).into_iter().cloned().collect();
-        for id in nodes.iter().filter(|_| !layer.without.is_empty()) {
-            if self.scene.nodes.get(id).is_some_and(|n| n.drawing.is_some() && layer.without.contains(&n.part())) {
-                let home = self.scene.group_of(id).unwrap_or(group).clone();
-                self.edit_group(&home, |g| g.nodes.retain(|n| n != id))?;
-                self.unwire(|w| w.from == *id || w.to == *id);
-                self.push(Edit::Node(id.clone(), None));
-            }
-        }
-        Ok(())
-    }
 }
 
 /// A name for art that nothing in some drawings has or had. It counts nodes of the
@@ -149,22 +131,10 @@ fn next_own(scene: &Scene, drawings: &BTreeSet<&Id>, kind: &str) -> String {
     let kind = kind.rsplit('.').next().unwrap_or(kind);
     let here = |id: &Id| scene.drawings_for(id).iter().any(|d| drawings.contains(d));
     let mut used: BTreeSet<&str> = scene.nodes.iter().filter(|(_, n)| n.own.is_some()).filter(|(id, _)| here(id)).filter_map(|(_, n)| n.own.as_deref()).collect();
-    let parts = scene.layers.iter().filter(|(id, _)| scene.placed_on(id).iter().any(|p| scene.drawing_of(p).is_some_and(|d| drawings.contains(d))));
-    used.extend(parts.flat_map(|(_, l)| &l.parts).filter_map(|p| split_part(p).1));
     // What was drawn with a node that is gone doesn't come back with another.
     let cels = drawings.iter().filter_map(|d| scene.drawings.get(*d)).flat_map(|d| &d.cels);
     used.extend(cels.filter_map(|c| scene.cels.get(c)?.art.as_ref()).flat_map(|a| a.more.keys()).map(String::as_str));
     (2..).map(|n: u32| format!("{kind}{n}")).find(|n| !used.contains(n.as_str())).unwrap_or_default()
-}
-
-/// What a new node of a type on a layer has as [`Node::own`]: nothing if some
-/// drawing there can still get the first one of that type.
-pub fn own_for(scene: &Scene, layer: &Id, kind: &str) -> Option<String> {
-    let placed = scene.placed_on(layer);
-    let has = |g: &&Id| scene.nodes_in(g).into_iter().any(|n| scene.nodes.get(n).is_some_and(|n| n.part() == kind));
-    let full = if placed.is_empty() { new_parts(scene, layer).iter().any(|p| p == kind) } else { placed.iter().all(has) };
-    let drawings: BTreeSet<&Id> = placed.iter().filter_map(|p| scene.drawing_of(p)).collect();
-    full.then(|| next_own(scene, &drawings, kind))
 }
 
 /// The nodes with a drawing that new drawings on a layer have. See [`Node::part`].
@@ -174,8 +144,8 @@ pub fn new_parts(scene: &Scene, layer: &Id) -> Vec<String> {
         return vec![kind.clone()];
     }
     let preset = super::drawing_preset(scene, layer.preset.as_ref());
-    let own = preset.groups[&preset.root].nodes.iter().filter_map(|n| preset.nodes.get(n)).filter(|n| n.drawing.is_some()).map(|n| n.part());
-    let mut all: Vec<String> = own.chain(layer.parts.iter().cloned()).filter(|k| !layer.without.contains(k)).collect();
+    let own = preset.groups[&preset.root].nodes.iter().filter_map(|n| preset.nodes.get(n)).filter(|n| n.drawing.is_some());
+    let mut all: Vec<String> = own.map(Node::part).collect();
     let mut seen = BTreeSet::new();
     all.retain(|k| seen.insert(k.clone()));
     all
@@ -211,7 +181,7 @@ pub fn add_timing(scene: &Scene, group: &Id, node: Node) -> Result<(Transaction,
 }
 
 /// Adds a layer with a new drawing that has a node: a part of drawings, or one that
-/// decides which cels show. For a part, the drawings to come on the layer have it, too.
+/// decides which cels show.
 /// Returns the layer and the node.
 pub fn add_drawing_with(scene: &Scene, parent: &Id, name: &str, frame: i32, node: Node) -> Result<(Transaction, [Id; 2])> {
     let (first, layer) = super::add_drawing_layer(scene, parent, name, frame)?;
@@ -224,9 +194,13 @@ pub fn add_drawing_with(scene: &Scene, parent: &Id, name: &str, frame: i32, node
             found = Some(id);
             return Ok(t);
         }
-        let t = add_part_to_layer(s, &layer, &node)?;
-        let after = s.with(&t);
-        found = after.groups.get(&group).and_then(|g| g.nodes.iter().find(|n| after.nodes.get(n).is_some_and(|n| n.part() == node.part()))).cloned();
+        // The preset may have it.
+        found = s.nodes_in(&group).into_iter().find(|n| s.nodes[*n].part() == node.part()).cloned();
+        if found.is_some() {
+            return Ok(Transaction::new("", vec![]));
+        }
+        let (t, id) = add_part(s, &group, node)?;
+        found = Some(id);
         Ok(t)
     })?;
     Ok((Transaction { label: "Add drawing".into(), ..all }, [layer, found.ok_or(Refused::NotHere)?]))
@@ -289,6 +263,7 @@ impl Builder {
         self.push(Edit::Drawing(drawing.clone(), Some(Arc::default())));
         node.drawing = Some(drawing);
         self.push(Edit::Node(id.clone(), Some(Arc::new(node))));
+        let frame = self.scene.frame_on(layer, frame);
         self.push(Edit::Block(block.clone(), Some(Arc::new(Block::new(id.clone(), frame, 1)))));
         self.edit_layer(layer, |l| l.blocks.push(block.clone()))?;
         self.wire_new(&id, layer, frame)?;
@@ -315,50 +290,7 @@ pub fn add_follower(scene: &Scene, layer: &Id, mut node: Node) -> Result<(Transa
     Ok((b.done("Add node"), id))
 }
 
-/// Adds a type of node to every drawing on a layer, and to the ones that will be
-/// made there.
-pub fn add_part_to_layer(scene: &Scene, layer: &Id, node: &Node) -> Result<Transaction> {
-    let mut b = Builder::new(scene);
-    let mut record = get(&scene.layers, layer)?;
-    let groups: BTreeSet<&Id> = record.blocks.iter().filter_map(|b| Some(&scene.blocks.get(b)?.places)).collect();
-    if groups.iter().any(|g| !scene.groups.contains_key(g)) {
-        return Err(Refused::NotADrawing);
-    }
-    for group in groups.into_iter().filter(|g| scene.groups.contains_key(g)) {
-        b.add_part(group, node.clone())?;
-    }
-    if !new_parts(scene, layer).contains(&node.part()) {
-        record.without.retain(|k| *k != node.part());
-        // It may be part of the preset, and was only left out.
-        b.push(Edit::Layer(layer.clone(), Some(Arc::new(record.clone()))));
-        if !new_parts(&b.scene, layer).contains(&node.part()) {
-            record.parts.push(node.part());
-        }
-        b.push(Edit::Layer(layer.clone(), Some(Arc::new(record))));
-    }
-    Ok(b.done("Add to drawings"))
-}
-
-/// Removes a type of node from every drawing on a layer, and from the ones that
-/// will be made there. What was drawn with it stays in the drawings, and is back
-/// if the node is.
-pub fn remove_part_from_layer(scene: &Scene, layer: &Id, kind: &str) -> Result<Transaction> {
-    let mut record = get(&scene.layers, layer)?;
-    let groups = record.blocks.iter().filter_map(|b| Some(&scene.blocks.get(b)?.places));
-    let nodes: BTreeSet<Id> = groups.flat_map(|g| scene.nodes_in(g)).filter(|n| scene.nodes.get(n).is_some_and(|n| n.part() == kind && n.drawing.is_some())).cloned().collect();
-    let nodes: Vec<Id> = nodes.into_iter().collect();
-    let first = if nodes.is_empty() { Transaction::new("", vec![]) } else { super::remove_items(scene, &nodes, false)? };
-    let preset = super::drawing_preset(scene, record.preset.as_ref());
-    record.parts.retain(|p| p != kind);
-    if !record.without.iter().any(|p| p == kind) && preset.nodes.values().any(|n| n.part() == kind && n.drawing.is_some()) {
-        record.without.push(kind.into());
-    }
-    let edit = Edit::Layer(layer.clone(), Some(Arc::new(record)));
-    let all = first.then(scene, |_| Ok(Transaction::new("", vec![edit])))?;
-    Ok(Transaction { label: "Remove from drawings".into(), ..all })
-}
-
-/// The layers in a row, which is a layer itself or a group.
+/// The layers in a row, which is a layer itself or a group, however deep.
 pub fn layers_in(scene: &Scene, row: &Id) -> Vec<Id> {
     let (mut out, mut seen, mut stack) = (vec![], BTreeSet::new(), vec![row]);
     while let Some(id) = stack.pop().filter(|_| seen.len() < 100_000) {
@@ -368,7 +300,9 @@ pub fn layers_in(scene: &Scene, row: &Id) -> Vec<Id> {
         if scene.layers.contains_key(id) {
             out.push(id.clone());
         }
-        stack.extend(scene.groups.get(id).into_iter().flat_map(|g| g.rows.iter().rev()));
+        // Also those in the groups on a layer.
+        let placed = scene.placed_on(id).into_iter().filter(|p| scene.groups.contains_key(*p));
+        stack.extend([id].into_iter().chain(placed).filter_map(|id| scene.groups.get(id)).flat_map(|g| g.rows.iter().rev()));
     }
     out
 }

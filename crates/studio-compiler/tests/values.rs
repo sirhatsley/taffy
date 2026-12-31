@@ -395,7 +395,7 @@ fn a_drawing_peg_works_through_what_changes_its_drawing() {
     // The pegs change on the same frames as the strokes.
     assert_eq!([0, 4, 5, 30].map(shown), [[10.0, 0.0], [10.0, 0.0], [20.0, 0.0], [20.0, 0.0]]);
     // Reading the peg still works if the drawing has no such node.
-    t.act(|s| cmd::remove_part_from_layer(s, &layer, cmd::DRAWING_PEG));
+    t.act(|s| cmd::remove_items(s, std::slice::from_ref(&peg), false));
     let get = t.node("core.getPeg", &[("peg", cmd::peg_reference(&layer, "hand"))]);
     assert_eq!(t.number(&get, "x", 5), 120.0);
 }

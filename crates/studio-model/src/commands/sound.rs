@@ -15,6 +15,9 @@ fn put(b: &mut Builder, layer: &Id, sound: Sound) -> Result<()> {
     if sound.length < 1 || sound.start < 0 || sound.from < 0 {
         return Err(Refused::TooShort);
     }
+    if b.scene.group_around(layer).is_some() {
+        return Err(Refused::SoundInside);
+    }
     if get(&b.scene.layers, layer)?.sounds.iter().any(|s| s.start < sound.end() && sound.start < s.end()) {
         return Err(Refused::Overlap);
     }

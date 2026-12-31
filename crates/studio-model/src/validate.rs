@@ -133,6 +133,15 @@ pub(crate) fn validate(s: &Scene) -> BTreeSet<Problem> {
             }
         }
     }
+    for (id, layer) in s.layers.iter() {
+        for b in layer.blocks.iter().filter_map(|b| s.blocks.get(b)) {
+            if let Some((places, _)) = s.groups.get_key_value(&b.places)
+                && parents.insert(places, id).is_some_and(|other| other != id)
+            {
+                bad(places, "this group is in more than one place".into());
+            }
+        }
+    }
     for id in parents.keys() {
         let (mut at, mut steps) = (*id, 0);
         while let Some(parent) = parents.get(at) {

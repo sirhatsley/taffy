@@ -217,6 +217,16 @@ impl Compiler {
         &self.registry
     }
 
+    /// Uses other node types from now on, such as after a plugin was added, changed or
+    /// removed. Shapes that were converted are kept. Call `prepare` again afterwards,
+    /// and don't use a `Route` or a `Gesture` from before.
+    pub fn set_registry(&mut self, registry: Registry) {
+        // Both refer to types by their place in the registry.
+        self.programs = Programs::default();
+        self.known.get_mut().forget();
+        self.registry = registry;
+    }
+
     /// Leaves layers, groups and nodes out of the picture. This is for editing:
     /// it isn't part of the scene, and exports ignore it. An effect that is left
     /// out passes on its input, and anything else isn't shown.

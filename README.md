@@ -23,6 +23,7 @@ Taffy is a free, open-source 2D animation program for people who like to play. D
 - **Your own workspace**, with panels that dock, share tabs or float
 - **Pictures and videos** beside your drawings, one by one, as sequences or as files that ffmpeg can read
 - **Sound**, with lip-sync through [Rhubarb](https://github.com/DanielSWolf/rhubarb-lip-sync) (a separate download)
+- **Plugins** that add nodes, from a file or from your own folder
 - **Rendering** to MP4 (needs [ffmpeg](https://ffmpeg.org), as videos do), AVI or PNG pictures
 
 ![Eight brushes on a drawing, and the library they come from. All of them are vectors](docs/brushes.png)
@@ -55,6 +56,7 @@ cargo run --release -p studio-app -- my-demo
 | [DESIGN.md](DESIGN.md) | Goals and decisions |
 | [PLAN.md](PLAN.md) | What is built, how to use it, and what is missing |
 | [NODES.md](NODES.md) | The nodes, and ideas for more |
+| [PLUGINS.md](PLUGINS.md) | Installing plugins, and making them |
 | [COMPILER.md](COMPILER.md) | How nodes become shaders, and how to write a node |
 | [TIMELINE.md](TIMELINE.md) | How the timeline works |
 | [DATA_MODEL.md](DATA_MODEL.md) | The project files |

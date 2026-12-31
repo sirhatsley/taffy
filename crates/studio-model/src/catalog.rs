@@ -58,6 +58,25 @@ impl ValueType {
     }
 }
 
+/// What the types of nodes that come with the program start with, as in
+/// `core.blur`.
+pub const CORE: &str = "core";
+
+/// The plugin that a type of node is from, which is the part of its ID before the
+/// dot. `None` for one that comes with the program.
+pub fn plugin_of(kind: &str) -> Option<&str> {
+    kind.split_once('.').map(|(plugin, _)| plugin).filter(|p| *p != CORE)
+}
+
+/// Whether something can be the ID of a plugin: lowercase letters, digits and single
+/// `-`, starting with a letter. It is also the name of a folder.
+pub fn is_plugin_id(id: &str) -> bool {
+    let fits = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    // Windows can't have files with these names.
+    let reserved = ["con", "prn", "aux", "nul"].contains(&id) || id.strip_prefix("com").or(id.strip_prefix("lpt")).is_some_and(|n| n.len() == 1 && n != "0" && n.as_bytes()[0].is_ascii_digit());
+    id.starts_with(|c: char| c.is_ascii_lowercase()) && !id.ends_with('-') && !id.contains("--") && id.len() <= 40 && id.chars().all(fits) && !reserved
+}
+
 /// What one type of node says.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NodeInfo {

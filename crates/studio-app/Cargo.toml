@@ -19,6 +19,7 @@ studio-compiler = { path = "../studio-compiler" }
 studio-export = { path = "../studio-export" }
 studio-media = { path = "../studio-media" }
 studio-model = { path = "../studio-model" }
+studio-plugins = { path = "../studio-plugins" }
 studio-render = { path = "../studio-render" }
 studio-sound = { path = "../studio-sound" }
 

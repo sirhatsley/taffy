@@ -11,6 +11,7 @@ use crate::panels::Panels;
 use crate::pen;
 use crate::picker::Picker;
 use crate::player::Player;
+use crate::plugins;
 use crate::prefs::Prefs;
 use crate::audio::Audio;
 use crate::imports::{self, Imports};
@@ -81,6 +82,7 @@ pub struct App {
     /// The side button of the pen.
     side: pen::Shared,
     dock: Dock,
+    plugins: plugins::Manager,
 }
 
 /// The space bar, while it is held.
@@ -209,16 +211,16 @@ impl Open {
     #[cfg(test)]
     pub fn empty(dir: &Path) -> Open {
         create_drawn(dir);
-        Open::load(dir, 0).unwrap()
+        Open::load(dir, 0, Registry::builtin()).unwrap()
     }
 
-    fn load(dir: &Path, scene_index: usize) -> Result<Open, String> {
+    fn load(dir: &Path, scene_index: usize, registry: Registry) -> Result<Open, String> {
         let project = store::load_project(dir).map_err(|e| e.to_string())?;
         let id = project.value.scenes.get(scene_index).ok_or("This project has no scenes.")?;
         let mut scene = store::load_scene(dir, id).map_err(|e| e.to_string())?;
         let presets = store::load_presets(dir);
         scene.value.presets = std::sync::Arc::new(presets.value);
-        let compiler = Compiler::new(Registry::builtin());
+        let compiler = Compiler::new(registry);
         scene.value.catalog = std::sync::Arc::new(compiler.registry().catalog());
         scene.value.colors = std::sync::Arc::new(project.value.color_models.clone());
         let problems = project.problems.iter().chain(&scene.problems).chain(&presets.problems).map(|p| p.to_string()).collect();
@@ -703,7 +705,7 @@ impl Open {
         }
         if let Some((kind, new)) = out.settings {
             // What is selected says nothing about the brush.
-            let brush = |name: &str| self.compiler.registry().get(&kind, 1).is_some_and(|k| k.tools().iter().any(|t| t.all_settings().any(|s| s.name == name)));
+            let brush = |name: &str| self.compiler.registry().newest(&kind).is_some_and(|k| k.tools().iter().any(|t| t.all_settings().any(|s| s.name == name)));
             if new.iter().any(|(name, _)| brush(name)) {
                 self.brushes.forget(&kind);
             }
@@ -769,7 +771,7 @@ impl Open {
     /// Adds a type of node to the drawing that a layer shows, and selects it. If that has
     /// one, this one gets art of its own.
     fn add_part(&mut self, layer: &Id, kind: &str) -> bool {
-        let Some(node) = self.compiler.registry().get(kind, 1) else { return false };
+        let Some(node) = self.compiler.registry().newest(kind) else { return false };
         let label = node.label().to_string();
         let node = crate::search::new_node(node, self.project.resolution, self.frame());
         let scene = self.editor.scene();
@@ -916,7 +918,7 @@ impl Open {
     fn follow(&mut self, kind: &str, mut pegs: Vec<(&'static str, Value)>) {
         let node = self.effect_node();
         let Some(item) = node.as_ref().map(|n| n.id.clone()).or(self.selected.clone()) else { return };
-        let Some(kind) = self.compiler.registry().get(kind, 1) else { return };
+        let Some(kind) = self.compiler.registry().newest(kind) else { return };
         let mut new = crate::search::new_node(kind, self.project.resolution, self.frame());
         let first = pegs.remove(0);
         new.params.extend(pegs.into_iter().map(|(name, v)| (name.to_string(), v)));
@@ -934,7 +936,7 @@ impl Open {
     fn follow_path(&mut self) {
         let node = self.effect_node();
         let Some(item) = node.as_ref().map(|n| n.id.clone()).or(self.selected.clone()) else { return };
-        let new = |kind: &str| self.compiler.registry().get(kind, 1).map(|k| crate::search::new_node(k, self.project.resolution, self.frame()));
+        let new = |kind: &str| self.compiler.registry().newest(kind).map(|k| crate::search::new_node(k, self.project.resolution, self.frame()));
         let (Some(follower), Some(path)) = (new(cmd::FOLLOW_PEG), new("core.pathPeg")) else { return };
         match cmd::follow_node(self.editor.scene(), &item, follower, "peg", path, "peg") {
             Ok((change, id)) => {
@@ -953,7 +955,7 @@ impl Open {
         let node = self.effect_node();
         let Some(item) = node.as_ref().map(|n| n.id.clone()).or(self.selected.clone()) else { return };
         let now = self.frame();
-        let new = |kind: &str, frame: i32| self.compiler.registry().get(kind, 1).map(|k| crate::search::new_node(k, self.project.resolution, frame));
+        let new = |kind: &str, frame: i32| self.compiler.registry().newest(kind).map(|k| crate::search::new_node(k, self.project.resolution, frame));
         // The mark on this frame counts right away, so that the peg shows what it does.
         let rest = if marks { (now - 1).max(0) } else { now };
         let (Some(step), Some(peg), Some(timing)) = (new(cmd::TIMED_TRANSFORM, rest), new(cmd::PEG, now), new(cmd::TIMING_MARKS, now)) else { return };
@@ -1052,15 +1054,17 @@ impl App {
         });
         theme::install(&cc.egui_ctx);
         side.borrow_mut().wakes(&cc.egui_ctx);
-        let mut app = App { gpu, open: None, message: None, waiting: None, closing: false, prefs: Prefs::load(), saved_prefs: Prefs::load(), logo: None, start: Start::default(), side, dock: Dock::default() };
-        if let Some(dir) = dir {
+        let mut app = App { gpu, open: None, message: None, waiting: None, closing: false, prefs: Prefs::load(), saved_prefs: Prefs::load(), logo: None, start: Start::default(), side, dock: Dock::default(), plugins: plugins::installed(studio_plugins::folder()) };
+        if let Some(file) = dir.as_ref().filter(|p| plugins::is_plugin(p)) {
+            app.plugins.import(file);
+        } else if let Some(dir) = dir {
             app.load(&cc.egui_ctx, &dir, 0);
         }
         app
     }
 
     fn load(&mut self, ctx: &egui::Context, dir: &Path, scene: usize) {
-        match Open::load(dir, scene) {
+        match Open::load(dir, scene, self.plugins.registry()) {
             Ok(mut open) => {
                 (open.graph.organize, open.graph.hide_inactive) = (self.prefs.organize, self.prefs.hide_inactive);
                 (open.timeline.shows, open.timeline.onion) = (self.prefs.timeline, self.prefs.onion.clone());
@@ -1169,6 +1173,10 @@ impl App {
                     && let Some(open) = &mut self.open
                 {
                     open.render.show = true;
+                }
+                ui.separator();
+                if ui.button("Plugins...").on_hover_text("Add nodes that others have made, and turn them on and off").clicked() {
+                    self.plugins.show = true;
                 }
                 ui.separator();
                 if ui.button("Quit").clicked() {
@@ -1311,6 +1319,9 @@ impl App {
                 if ui.button("Open project...").clicked() {
                     to = Some(Leave::Choose);
                 }
+                if ui.button("Plugins...").clicked() {
+                    self.plugins.show = true;
+                }
             });
             if recent.is_empty() {
                 return;
@@ -1345,6 +1356,12 @@ impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         self.side.borrow_mut().add_to(input, ctx.pixels_per_point(), ctx.input(|i| i.modifiers));
         window::resize(ctx, input);
+        // Whatever else is dropped goes to the open project.
+        let (new, others): (Vec<_>, Vec<_>) = std::mem::take(&mut input.dropped_files).into_iter().partition(|f| plugins::is_plugin(f.path()));
+        input.dropped_files = others;
+        if let Some(file) = new.first() {
+            self.plugins.import(file.path());
+        }
         if let Some(open) = &mut self.open
             && open.graph.has_keys()
             && ctx.memory(|m| m.focused().is_none())
@@ -1403,6 +1420,8 @@ impl eframe::App for App {
         }
         let Some(open) = &mut self.open else {
             egui::CentralPanel::default().frame(egui::Frame::NONE.fill(theme::DEEP)).show(ui, |ui| self.welcome(ui));
+            let now = ui.input(|i| i.time);
+            self.plugins.ui(ui, None, now);
             window::resize_cursor(ui.ctx());
             return;
         };
@@ -1465,6 +1484,7 @@ impl eframe::App for App {
         }
         open.scene_windows(ui);
         open.render_window(ui);
+        self.plugins.ui(ui, Some(open), now);
         open.speech_window(ui);
         open.change_colors(ui);
         open.picker.tidy();
@@ -2445,7 +2465,7 @@ mod tests {
         // Saving keeps the brushes.
         let before = strokes(&open);
         open.save().unwrap();
-        let mut again = Open::load(&dir, 0).unwrap();
+        let mut again = Open::load(&dir, 0, Registry::builtin()).unwrap();
         again.selected = open.selected.clone();
         assert_eq!(strokes(&again), before);
         std::fs::remove_dir_all(dir).unwrap();
@@ -2456,7 +2476,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("studio-app-{}", Id::new("t")));
         std::fs::create_dir(&dir).unwrap();
         create(&dir).unwrap();
-        let mut open = Open::load(&dir, 0).unwrap();
+        let mut open = Open::load(&dir, 0, Registry::builtin()).unwrap();
         for again in [false, true] {
             if again {
                 open.new_scene();
@@ -2541,7 +2561,7 @@ mod tests {
         create_drawn(&dir);
         assert!(create(&dir).unwrap_err().contains("empty folder"));
 
-        let mut open = Open::load(&dir, 0).unwrap();
+        let mut open = Open::load(&dir, 0, Registry::builtin()).unwrap();
         let line = |open: &mut Open, y: f32| {
             let path: Vec<_> = (1..20).map(|x| ([x as f32 * 10.0, y], (x > 1).then_some(x as f32 / 20.0))).collect();
             draw(open, STROKE, "brush", &path, false);
@@ -2577,7 +2597,7 @@ mod tests {
         open.save().unwrap();
         assert!(!open.unsaved());
 
-        let again = Open::load(&dir, 0).unwrap();
+        let again = Open::load(&dir, 0, Registry::builtin()).unwrap();
         assert_eq!((again.editor.scene(), again.problems.len()), (open.editor.scene(), 0));
         let layer = again.selected.clone().unwrap();
         for (frame, y) in [(0, 50.0), (9, 70.0)] {
@@ -2647,7 +2667,7 @@ mod tests {
         open.save().unwrap();
         assert!(!open.unsaved());
         let names = |open: &Open| open.every_scene().unwrap().iter().map(|s| s.info.name.clone()).collect::<Vec<_>>();
-        let mut again = Open::load(&dir, 1).unwrap();
+        let mut again = Open::load(&dir, 1, Registry::builtin()).unwrap();
         assert_eq!((names(&again), strokes(&again)), (vec!["Scene 1".to_string(), "Chase".into(), "Chase copy 1".into()], 1));
         // Looking at a scene isn't a change.
         again.show_scene(2);
@@ -2655,7 +2675,7 @@ mod tests {
         again.delete_scene();
         assert_eq!((again.scene_index, names(&again).len(), again.unsaved()), (1, 2, true));
         again.save().unwrap();
-        assert_eq!(names(&Open::load(&dir, 0).unwrap()), ["Scene 1", "Chase"]);
+        assert_eq!(names(&Open::load(&dir, 0, Registry::builtin()).unwrap()), ["Scene 1", "Chase"]);
         again.show_scene(0);
         again.delete_scene();
         again.delete_scene();
@@ -2734,11 +2754,11 @@ mod tests {
         let art_now = current_cel(&open).unwrap().art.clone().unwrap();
         assert!(art_now.strokes.len() == 1 && art_now.picture.is_some());
         open.save().unwrap();
-        assert_eq!(Open::load(&dir, 0).unwrap().editor.scene(), open.editor.scene());
+        assert_eq!(Open::load(&dir, 0, Registry::builtin()).unwrap().editor.scene(), open.editor.scene());
 
         // A file that isn't there is only reported.
         std::fs::remove_file(dir.join("media/tree 1.png")).unwrap();
-        let mut again = Open::load(&dir, 0).unwrap();
+        let mut again = Open::load(&dir, 0, Registry::builtin()).unwrap();
         let mut problems = vec![];
         while problems.is_empty() {
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -2914,7 +2934,7 @@ mod tests {
         open.undo(true);
         assert_eq!(open.editor.scene().layers.len(), before.layers.len() + 1);
         open.save().unwrap();
-        assert_eq!(Open::load(&dir, 0).unwrap().editor.scene(), open.editor.scene());
+        assert_eq!(Open::load(&dir, 0, Registry::builtin()).unwrap().editor.scene(), open.editor.scene());
         open.undo(false);
 
         open.select_row(old.clone());
@@ -2995,7 +3015,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("studio-app-{}", Id::new("t")));
         std::fs::create_dir(&dir).unwrap();
         create_drawn(&dir);
-        let mut open = Open::load(&dir, 0).unwrap();
+        let mut open = Open::load(&dir, 0, Registry::builtin()).unwrap();
         let color = |r| Color::Fixed { space: "linear-srgb".into(), rgba: [r, 0.0, 0.0, 1.0] };
         set(&mut open, STROKE, &[("size", Value::float(4.0)), ("lightest", Value::float(100.0)), ("color", color(0.0).write())]);
         set(&mut open, FILL, &[("gap", Value::float(10.0)), ("color", color(0.2).write())]);
@@ -3023,7 +3043,7 @@ mod tests {
         assert_eq!((fills.len(), &fills[0].color), (1, &color(0.8)));
 
         open.save().unwrap();
-        assert_eq!(Open::load(&dir, 0).unwrap().editor.scene(), open.editor.scene());
+        assert_eq!(Open::load(&dir, 0, Registry::builtin()).unwrap().editor.scene(), open.editor.scene());
         fill(&mut open, [200.0, 200.0], true);
         assert_eq!(art(&open).fills.len(), 0);
         fill(&mut open, [200.0, 200.0], true);
@@ -3089,7 +3109,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("studio-app-{}", Id::new("t")));
         std::fs::create_dir(&dir).unwrap();
         create_drawn(&dir);
-        let mut open = Open::load(&dir, 0).unwrap();
+        let mut open = Open::load(&dir, 0, Registry::builtin()).unwrap();
         let mut screen = Screen { ctx: egui::Context::default(), time: 0.0 };
         for _ in 0..3 {
             screen.redraw(&mut open, vec![]);
@@ -3170,7 +3190,7 @@ mod tests {
         screen.drag(&mut open, &[[600.0, 500.0], [700.0, 500.0], [800.0, 470.0]]);
         assert_eq!(current_cel(&open).unwrap().art.as_ref().unwrap().strokes.len(), 1);
         open.save().unwrap();
-        assert_eq!(Open::load(&dir, 0).unwrap().editor.scene(), open.editor.scene());
+        assert_eq!(Open::load(&dir, 0, Registry::builtin()).unwrap().editor.scene(), open.editor.scene());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -3211,7 +3231,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("studio-app-{}", Id::new("t")));
         std::fs::create_dir(&dir).unwrap();
         create_drawn(&dir);
-        let open = Open::load(&dir, 0).unwrap();
+        let open = Open::load(&dir, 0, Registry::builtin()).unwrap();
         (dir, open)
     }
     /// The types of the nodes in the drawing that shows on the selected layer.
@@ -3602,7 +3622,7 @@ mod tests {
         open.keep_preset(&layer, "drawing");
         assert!(!open.presets.is_open() && open.editor.scene().presets.len() == 2);
         open.save().unwrap();
-        let mut again = Open::load(&dir, 0).unwrap();
+        let mut again = Open::load(&dir, 0, Registry::builtin()).unwrap();
         again.new_row(NewRow::Layer, again.selected.clone());
         again.new_drawing();
         assert_eq!(parts(&again).len(), 6);

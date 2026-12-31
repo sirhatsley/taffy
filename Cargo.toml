@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/studio-model", "crates/studio-compiler", "crates/studio-render", "crates/studio-sound", "crates/studio-media", "crates/studio-export", "crates/studio-cli", "crates/studio-app"]
+members = ["crates/studio-model", "crates/studio-compiler", "crates/studio-render", "crates/studio-sound", "crates/studio-media", "crates/studio-plugins", "crates/studio-export", "crates/studio-cli", "crates/studio-app"]
 
 [workspace.package]
 version = "0.1.0"

@@ -3,7 +3,7 @@
 use crate::Result;
 use std::path::Path;
 use std::sync::Arc;
-use studio_compiler::{Compiler, Images, Registry};
+use studio_compiler::{Compiler, Images};
 use studio_media::Library;
 use studio_model::store;
 use studio_render::{Renderer, View};
@@ -19,7 +19,7 @@ pub fn write(dir: &Path, frame: &str, file: &Path) -> Result<()> {
     let number = frame.parse().ok().filter(|n| (1..=length).contains(n));
     let number: i32 = number.ok_or_else(|| format!("the frame must be a number from 1 to {length}"))?;
 
-    let mut compiler = Compiler::new(Registry::builtin());
+    let mut compiler = Compiler::new(crate::plugin::registry());
     compiler.set_images(Images::load(dir).all().clone());
     compiler.set_page(project.resolution, project.frame_rate);
     compiler.set_media(Arc::new(Library::waiting(dir)));

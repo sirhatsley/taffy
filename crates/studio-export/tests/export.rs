@@ -38,6 +38,7 @@ fn job(format: Format, to: PathBuf) -> Job {
     e.apply(cmd::add_sound(e.scene(), &layer, Sound::new("beep", "beep.wav", 12, 24)).unwrap()).unwrap();
     let beep = (0..48_000).map(|i| [((i as f32 * 0.05).sin() * 9000.0) as i16; 2]).collect();
     Job {
+        registry: studio_compiler::Registry::builtin(),
         scenes: vec![e.scene().clone()],
         frames: None,
         resolution: [161, 90],

@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use studio_model::json::{Object, Value};
 use studio_model::commands::NodeChange;
-use studio_model::{Art, Catalog, Cel, Color, Effect, IMAGE, Id, Key, MATTE, NodeInfo, Record, Scene, Stroke, When, list_at, read_list, timing_at, value_at};
+use studio_model::{Art, CORE, Catalog, Cel, Color, Effect, IMAGE, Id, Key, MATTE, NodeInfo, Record, Scene, Stroke, When, list_at, plugin_of, read_list, timing_at, value_at};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -1238,11 +1238,13 @@ pub(crate) struct Registered {
     pub kernel: Kernel,
 }
 
-/// The node types available to a compiler.
+/// The node types available to a compiler. A copy shares the types with the
+/// original, so it costs little.
+#[derive(Clone)]
 pub struct Registry {
-    pub(crate) types: Vec<Registered>,
+    pub(crate) types: Vec<Arc<Registered>>,
     index: BTreeMap<(String, u32), usize>,
-    pickers: Vec<Box<dyn ColorPicker>>,
+    pickers: Vec<Arc<dyn ColorPicker>>,
 }
 
 /// The value of one of a node's outputs. It fails if that isn't what the node says
@@ -1376,7 +1378,7 @@ impl Registry {
         if self.picker(picker.id(), picker.version()).is_some() {
             return Err(format!("{}@{} is already registered", picker.id(), picker.version()));
         }
-        self.pickers.push(picker);
+        self.pickers.push(picker.into());
         Ok(())
     }
     /// The color pickers, in the order they were added.
@@ -1424,8 +1426,43 @@ impl Registry {
         let code = if node.role() == Role::Value { none } else { node.kernel() };
         let kernel = Kernel::parse(code, node.role(), has_matte(&*node)).map_err(|e| format!("{name}: {e}"))?;
         self.index.insert(key, self.types.len());
-        self.types.push(Registered { node, kernel });
+        self.types.push(Arc::new(Registered { node, kernel }));
         Ok(())
+    }
+
+    /// Adds everything that a plugin has, or nothing if something in it is wrong.
+    /// Its types must be called `<plugin>.<name>`, so that two plugins never get in
+    /// each other's way, and a missing type says which plugin it is from.
+    pub fn add_plugin(&mut self, plugin: &str, nodes: Vec<Box<dyn NodeType>>) -> Result<(), String> {
+        if plugin == CORE || !studio_model::is_plugin_id(plugin) {
+            return Err(format!("\"{plugin}\" can't be the ID of a plugin"));
+        }
+        let mut new = self.clone();
+        for node in nodes {
+            if plugin_of(node.id()) != Some(plugin) {
+                return Err(format!("{} must start with \"{plugin}.\"", node.id()));
+            }
+            new.add(node)?;
+        }
+        *self = new;
+        Ok(())
+    }
+
+    /// The whole WGSL for one node type with nothing connected to it, to check it by
+    /// itself. `None` if it isn't there or makes no picture.
+    pub fn shader(&self, id: &str, version: u32) -> Option<Arc<str>> {
+        crate::shader::alone(self, self.find(id, version)?)
+    }
+
+    /// The newest version of every node type, for lists to add one from. Scenes can
+    /// still have the older ones.
+    pub fn newest_types(&self) -> impl Iterator<Item = &dyn NodeType> {
+        self.types().filter(|t| self.newest(t.id()).is_some_and(|n| n.version() == t.version()))
+    }
+    /// The newest version of a node type, for a new node.
+    pub fn newest(&self, id: &str) -> Option<&dyn NodeType> {
+        let of_id = (id.to_string(), 0)..=(id.to_string(), u32::MAX);
+        self.index.range(of_id).next_back().map(|(_, i)| &*self.types[*i].node)
     }
 
     /// Every node type, in the order they were added.

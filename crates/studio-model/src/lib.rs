@@ -23,7 +23,7 @@ pub mod store;
 mod tag;
 mod validate;
 
-pub use catalog::{Catalog, NodeInfo, ValueType};
+pub use catalog::{CORE, Catalog, NodeInfo, ValueType, is_plugin_id, plugin_of};
 pub use edit::{Edit, Editor, Rejected, Transaction};
 pub use id::Id;
 pub use expression::Expression;

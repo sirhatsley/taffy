@@ -143,6 +143,8 @@ The commands that change a scene are in `studio-model`, which doesn't know the n
 - A node whose type isn't installed keeps its wires, but gets no new ones.
 - Bad wires in a file are kept as well, and reported when a frame is compiled.
 - Without a catalog, as in a program that only reads scenes, nothing is checked.
+- `Registry::newest` is for new nodes, and `Registry::get` for those of a scene, which save their version.
+- `Compiler::set_registry` changes the types while a scene is open. Set the editor's catalog again as well.
 
 ### Color pickers
 
@@ -192,7 +194,7 @@ A stroke being drawn is compiled as its own small list of shapes in front of the
 - **Replaces `input_image`** with a direct call to the next node in the chain.
 - **Asks each node for its area**, so tiles can skip its layers. A node that doesn't say is drawn everywhere, which is correct but slower.
 - **Generates the parameter loader** from the declared parameters.
-- **Checks each kernel** when the plugin loads, so errors name the plugin. Common mistakes are caught now; wgpu checks the rest when the shader is built.
+- **Checks each kernel** when it is added, for common mistakes. For a plugin, `Registry::shader` gives the whole shader with only one of its nodes, and `studio-plugins` validates that before anything uses it.
 
 Renaming works on tokens. Every use of a name defined by the plugin changes together, including any local variable that shares it, so the meaning stays the same. Struct members are recognised by position and left alone.
 

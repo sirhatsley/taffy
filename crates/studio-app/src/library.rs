@@ -42,7 +42,7 @@ impl Library {
     /// Returns a node that the user wants to add.
     pub fn ui(&mut self, ui: &mut Ui, registry: &Registry) -> Option<Item> {
         let mut add = None;
-        let kinds: Vec<&dyn NodeType> = registry.types().collect();
+        let kinds: Vec<&dyn NodeType> = registry.newest_types().collect();
         let entries: Vec<Entry> = kinds.iter().map(|k| Entry::of(*k)).collect();
         egui::Frame::NONE.inner_margin(8.0).show(ui, |ui| {
             let search = egui::TextEdit::singleline(&mut self.text).hint_text("Search nodes...").desired_width(f32::INFINITY);

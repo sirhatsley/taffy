@@ -256,7 +256,8 @@ A preset is a group of nodes to start from. New drawings are made from the one c
 
 ## 8. Plugins
 
-- A plugin has a manifest, shader code for `kernel()`, and CPU code for the rest. Nodes, with their tools, and color pickers use one registry. Panels and importers can later.
+- A plugin has a manifest, shader code for `kernel()`, and CPU code for the rest. Nodes, with their tools, and color pickers use one registry. Panels and importers can later. The first version has a manifest and shaders, and no CPU code: see `PLUGINS.md`.
+- The part of a node's ID before the dot is the ID of its plugin. `core` is the program itself.
 - Node types have a permanent ID and version, such as `core.transform@1`, with upgrade functions for old projects.
 - A missing plugin leaves a placeholder that keeps all parameters and connections.
 - CPU code is proposed to run as sandboxed WebAssembly, so a crash can't take down the app and one build runs on every OS.

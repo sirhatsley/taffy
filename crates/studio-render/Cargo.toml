@@ -16,3 +16,4 @@ wgpu = "30"
 
 [dev-dependencies]
 studio-model = { path = "../studio-model" }
+studio-plugins = { path = "../studio-plugins" }

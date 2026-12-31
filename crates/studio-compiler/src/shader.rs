@@ -1,7 +1,7 @@
 //! Generates WGSL for the chains of nodes a scene uses.
 
 use crate::graph::Expr;
-use crate::node::{GpuType, Registry};
+use crate::node::{GpuType, Registry, Role};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::sync::Arc;
@@ -142,6 +142,21 @@ impl Programs {
         );
         [include_str!("host.wgsl"), "\n", &self.code, &dispatch].concat()
     }
+}
+
+/// The shader for one type of node. Its pictures are empty.
+pub(crate) fn alone(registry: &Registry, kind: usize) -> Option<Arc<str>> {
+    let registered = &registry.types[kind];
+    let empty = |has: bool| has.then(|| Box::new(Expr::Flat(vec![])));
+    let input = match registered.node.role() {
+        Role::Value | Role::Composite => return None,
+        Role::Source => false,
+        Role::PerLayer | Role::Flatten => true,
+    };
+    let expr = Expr::Node { kind, values: vec![], live: None, input: empty(input), matte: empty(registered.takes_matte()) };
+    let mut programs = Programs::default();
+    programs.program(registry, &expr);
+    Some(programs.shader())
 }
 
 fn node_key(kind: usize, input: &[usize]) -> String {

@@ -273,6 +273,7 @@ impl Open {
             Err(e) => return self.render.ended = Some((e, false)),
         };
         let job = Job {
+            registry: self.compiler.registry().clone(),
             scenes,
             frames: self.render.some.filter(|_| !self.render.every_scene).map(|[first, last]| first - 1..last),
             resolution: self.project.resolution,

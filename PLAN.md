@@ -31,8 +31,9 @@ Status: 2026-12-30. The goal is one thin path through the whole program: **draw 
 | 22. Function Editor and more panels | Curves with handles, formulas, a Node Library, Node Groups, Properties, an X-Sheet, Drawings, Notes and History | **Built**; to be tried. See "Function Editor" and "The other panels" |
 | 23. Brushes | Flat nibs, stamps, edges, bristles and grain on strokes that stay curves, 73 brushes in a library, a stabilizer, and tools that change strokes | **Built**; to be tried. See "Brushes" |
 | 24. Named colors | Groups of colors that are made, named, changed and arranged in the program, with undo | **Built**; to be tried. See "Colors" |
+| 25. Plugins | Nodes from other people, made of a description and a shader. A window to import them and turn them on and off | **Built**; to be tried. See `PLUGINS.md`. Program code in plugins comes later |
 
-Left out of the first version: installing external plugins. The built-in stroke, fill and composite nodes will still use the public node API, so it gets tested early.
+Left out of the first version: plugins with program code. The built-in stroke, fill and composite nodes still use the public node API, so it gets tested early.
 
 ## Code layout
 
@@ -43,6 +44,7 @@ Left out of the first version: installing external plugins. The built-in stroke,
 | `studio-render` | GPU work, and saving images | compiler, wgpu, png |
 | `studio-sound` | Reading and mixing sound files | model, symphonia |
 | `studio-media` | Reading and importing pictures and videos | model, compiler, image |
+| `studio-plugins` | Reading, checking and installing plugins | model, compiler, naga, zip |
 | `studio-export` | Pictures and videos of whole scenes | all of the above, jpeg-encoder |
 | `studio-cli` | The `taffy-cli` command | all of the above |
 | `studio-app` | The desktop program, `taffy` | all of the above, egui, cpal |
@@ -610,11 +612,10 @@ Tag a node, a drawing or a group with one of eight colors: Strawberry, Orange, L
 - Separate textures for blur-like nodes, and nodes whose depth varies by position
 - Groups used as modifiers
 - Color spaces other than linear sRGB, and masks on fills
-- Full checking of plugin shaders when they load. The renderer now reports what is wrong with a shader, but one bad node still stops the whole image, and the message doesn't name the node
 
 ## Not done yet in the renderer
 
-- Recovering when the GPU is reset. Work is sent in small batches to avoid it, and a reset is reported as an error
+- Recovering when the GPU is reset, such as by a plugin with an endless loop. Work is sent in small batches to avoid it, and a reset is reported as an error
 - Keeping built shaders on disk, so opening a project is quicker
 - Pictures from files with more than 8 bits per color
 - Transparent and HDR image files. PNGs are drawn over white, like the preview

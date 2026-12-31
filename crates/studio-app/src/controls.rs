@@ -323,7 +323,7 @@ pub struct Controls {
 
 /// How much larger things are at the start of a route than in the picture.
 pub fn growth(compiler: &Compiler, route: &Route, p: [f32; 2]) -> Result<f32, String> {
-    let name = |node: &str| compiler.registry().types().find(|t| t.id() == node).map_or(node.to_string(), |t| t.label().to_string());
+    let name = |node: &str| compiler.registry().newest(node).map_or(node.to_string(), |t| t.label().to_string());
     let map = |p| compiler.to_drawing(route, p);
     let origin = map(p).map_err(|(why, node)| match why {
         MapResult::Unsupported => format!("Tools can't work through {}, which changes this layer", name(node)),

@@ -36,10 +36,11 @@ pub enum ValueType {
 }
 
 impl ValueType {
-    /// Whether an input of this type can take a value of another type.
+    /// Whether an input of this type can take a value of another type. A picture
+    /// brings the pegs of what is in it.
     pub fn accepts(self, from: ValueType) -> bool {
-        use ValueType::{Marks, Peg, Pegs, Point, Timing};
-        self == from || matches!((self, from), (Point, Peg) | (Peg, Point | Pegs) | (Marks, Timing))
+        use ValueType::{Image, Marks, Peg, Pegs, Point, Timing};
+        self == from || matches!((self, from), (Point, Peg) | (Peg, Image | Point | Pegs) | (Marks, Timing))
     }
     pub fn label(self) -> &'static str {
         match self {

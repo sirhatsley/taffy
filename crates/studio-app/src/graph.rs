@@ -1650,7 +1650,7 @@ impl Graph {
             painter.text(place.left_center(), Align2::LEFT_CENTER, setting.label, font(12.0), Color32::from_white_alpha(200));
             // What is connected counts instead.
             // Of several pegs, one is still to be chosen.
-            if level.links.iter().any(|l| l.to == i && l.value.is_some_and(|v| v.1 == setting.name && v.0 != cmd::PEGS)) {
+            if level.links.iter().any(|l| l.to == i && l.value.is_some_and(|v| v.1 == setting.name && ![cmd::PEGS, studio_model::IMAGE].contains(&v.0))) {
                 continue;
             }
             let state = now.as_ref().map_or(State::Still, |e| state(e, setting.name));
@@ -1720,7 +1720,7 @@ impl Graph {
                         }
                     }
                     let key = egui::Id::unique(("graph", id.as_str(), setting.name));
-                    let (mut response, new) = fields::show(&mut inner, picker, scene, &look.swatches, setting, stored, key, place.size());
+                    let (mut response, new) = fields::show(&mut inner, picker, scene, Some(id), &look.swatches, setting, stored, key, place.size());
                     if own {
                         response = response.on_hover_text(ALWAYS.hint);
                         let change = new.map(|on| cmd::set_always_active(scene, id, on == Value::Bool(true)).map_err(|e| e.to_string()));
@@ -2012,7 +2012,8 @@ fn matching(kind: &dyn NodeType, input: bool, wire: ValueType) -> Option<End> {
     let end = |name, kind| End { name: Some(name), kind };
     if input {
         let settings = kind.settings().iter().filter_map(|s| Some(end(s.name, s.input.kind()?)));
-        kind.inputs().iter().map(|s| end(s.name, s.kind)).chain(settings).find(|e| e.kind.accepts(wire))
+        let fits = || kind.inputs().iter().map(|s| end(s.name, s.kind)).chain(settings.clone()).filter(|e| e.kind.accepts(wire));
+        fits().find(|e| wire == ValueType::Image && e.kind == ValueType::Peg).or_else(|| fits().next())
     } else {
         kind.outputs().iter().map(|s| end(s.name, s.kind)).find(|e| wire.accepts(e.kind))
     }
@@ -2069,13 +2070,15 @@ fn find_ends(level: &Level, from: usize, to: usize, back: bool, end: End, hit: O
     let ends = if back {
         let any = || if end.kind == ValueType::Image && a.makes_image { Some(PICTURE) } else { a.outputs.iter().find(|p| end.kind.accepts(p.kind)).map(End::of) };
         exact.or_else(any).map(|out| (out, end))
-    } else if end == PICTURE && exact.is_none_or(|e| e == PICTURE) {
+    } else if end == PICTURE && exact.is_none_or(|e| e == PICTURE) && (b.takes_input || !b.inputs.iter().any(|p| p.kind.accepts(end.kind))) {
         check(level, from, to)?;
         Some((end, PICTURE))
     } else {
         // An input without a wire comes first.
         let fits = || b.inputs.iter().filter(|p| p.kind.accepts(end.kind));
-        let any = || fits().find(|p| !taken(p)).or_else(|| fits().next()).map(End::of);
+        // From a picture without a place for it, the pegs are wanted.
+        let peg = || fits().find(|p| end == PICTURE && p.kind == ValueType::Peg && !taken(p));
+        let any = || peg().or_else(|| fits().find(|p| !taken(p))).or_else(|| fits().next()).map(End::of);
         exact.or_else(any).map(|input| (end, input))
     };
     let Some((out, input)) = ends else {
@@ -2146,6 +2149,17 @@ mod tests {
         node: Option<Id>,
         at_frame: i32,
         time: f64,
+        /// Where each text was painted last.
+        texts: Vec<(String, Pos2)>,
+    }
+
+    /// The texts among some shapes, with the middle of each.
+    fn texts(shape: &Shape, out: &mut Vec<(String, Pos2)>) {
+        match shape {
+            Shape::Vec(all) => all.iter().for_each(|s| texts(s, out)),
+            Shape::Text(t) => out.push((t.galley.text().into(), t.visual_bounding_rect().center())),
+            _ => {}
+        }
     }
 
     impl Test {
@@ -2168,6 +2182,7 @@ mod tests {
                 node: None,
                 at_frame: 0,
                 time: 0.0,
+                texts: vec![],
             };
             test.frame(vec![Event::PointerMoved(pos2(5.0, 595.0))], Modifiers::NONE);
             test.frame(vec![], Modifiers::NONE);
@@ -2194,6 +2209,8 @@ mod tests {
                 });
             });
             output.textures_delta.clear();
+            self.texts.clear();
+            output.shapes.iter().for_each(|s| texts(&s.shape, &mut self.texts));
             for action in actions {
                 match action {
                     Action::Change(Ok(t)) => {
@@ -2687,17 +2704,28 @@ mod tests {
         t.editor.apply(cmd::edit_art(t.editor.scene(), &cel, "", |a| a.pegs = pegs).unwrap()).unwrap();
         t.add(pos2(120.0, 520.0), "get peg");
         t.key(NONE, Key::Home);
-        let port = |t: &mut Test, title: &str, name: &str| {
-            t.look(|graph, level| {
-                let i = level.items.iter().position(|i| i.layer.unwrap_or(&i.title) == title).unwrap();
-                let item = &level.items[i];
-                let out = item.outputs.iter().find(|p| p.name == name && title == "a");
-                let port = out.or(item.inputs.iter().find(|p| p.name == name)).unwrap();
-                graph.to_screen(level.port(i, port, out.is_some()))
-            })
-        };
-        let (from, to) = (port(&mut t, "a", cmd::PEGS), port(&mut t, "Get Peg", "peg"));
-        t.drag(from, to, LEFT, NONE);
+        // They come with the picture, so there is no other output for them.
+        t.look(|_, level| assert!(level.items.iter().all(|i| i.outputs.iter().all(|p| p.name != cmd::PEGS))));
+        let get = t.editor.scene().nodes.iter().find(|(_, n)| n.kind == "core.getPeg").unwrap().0.clone();
+        let kinds = |t: &Test| t.editor.scene().wires.values().filter(|w| w.to == get).map(|w| format!("{} {}", w.output, w.socket)).collect::<Vec<_>>();
+        // On its socket, or anywhere on the node.
+        for part in ["peg", "body"] {
+            let (from, to) = (t.at("a", 'o'), t.at("Get Peg", 't'));
+            let to = t.look(|graph, level| {
+                let i = level.find(&get).unwrap();
+                if part == "peg" { graph.to_screen(level.port(i, level.items[i].inputs.iter().find(|p| p.name == "peg").unwrap(), false)) } else { to }
+            });
+            t.drag(from, to, LEFT, NONE);
+            assert_eq!((kinds(&t), t.said.take()), (vec!["image peg".to_string()], None), "{part}");
+            // The list of pegs is still there, to choose another one.
+            t.frame(vec![], NONE);
+            assert!(t.texts.iter().any(|x| x.0.ends_with("/ elbow")), "{:?}", t.texts);
+            let wire = t.editor.scene().wires.iter().find(|(_, w)| w.to == get).unwrap().0.clone();
+            t.editor.apply(cmd::disconnect(t.editor.scene(), &wire).unwrap()).unwrap();
+            assert_eq!(kinds(&t), Vec::<String>::new());
+        }
+        // Choosing one without a picture uses the place in the finished picture.
+        t.editor.apply(cmd::set_param(t.editor.scene(), &get, "peg", cmd::peg_reference(&layer, "elbow")).unwrap()).unwrap();
         let uses = |t: &Test| {
             let node = t.editor.scene().nodes.values().find(|n| n.kind == "core.getPeg").unwrap().clone();
             node.params.iter().find_map(|(_, v)| cmd::read_peg_reference(v))
@@ -2706,6 +2734,8 @@ mod tests {
         t.look(|_, level| {
             let link = level.links.iter().find(|l| l.value.is_some()).unwrap();
             assert!(!link.crossing && level.carries(link) == ValueType::Pegs);
+            let i = level.links.iter().position(|l| l == link).unwrap();
+            assert_eq!(level.ends(i).0, level.start(link.from));
         });
         // Inside, they go to the composite, which has them for what is outside.
         let inside = t.at("a", 't');

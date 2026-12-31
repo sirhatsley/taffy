@@ -522,6 +522,13 @@ pub fn connect_value(scene: &Scene, from: &Id, output: &str, to: &Id, socket: &s
             return Err(Refused::NotHere);
         }
     }
+    let takes_peg = |to: &Id| scene.nodes.get(to).and_then(|n| scene.catalog.of(n)?.input(socket)) == Some(ValueType::Peg);
+    if output == IMAGE && targets.iter().any(takes_peg)
+        && let Some(layer) = scene.layer_of(from).filter(|_| scene.drawing_of(from).is_some())
+    {
+        // The other drawings on the layer have the same pegs.
+        sources = ends(scene, layer);
+    }
     if sources.iter().any(|from| targets.iter().any(|to| feeds(scene, to, from))) {
         return Err(Refused::Loop);
     }
@@ -555,6 +562,9 @@ pub fn connect_value(scene: &Scene, from: &Id, output: &str, to: &Id, socket: &s
             b.unwire(|w| w.is_image() && w.from == *from && w.automatic);
         }
         targets.iter().filter(|to| fits.iter().any(|w| w.0 == *from && w.1 == **to)).for_each(|to| b.wire_output(from, output, to, socket, false));
+    }
+    if output == IMAGE {
+        targets.iter().filter(|to| takes_peg(to)).try_for_each(|to| b.use_pegs_in(to, socket))?;
     }
     before.iter().filter(|w| w.is_picture()).for_each(|w| b.restore_automatic(&w.from));
     Ok(b.done("Connect"))
@@ -614,7 +624,8 @@ pub fn disconnect(scene: &Scene, wire_id: &Id) -> Result<Transaction> {
     let mut b = Builder::new(scene);
     let wire = get(&scene.wires, wire_id)?;
     b.push(Edit::Wire(wire_id.clone(), None));
-    if wire.output == PEGS && !is_composite(scene, &wire.to) {
+    let uses_peg = || scene.nodes.get(&wire.to).is_some_and(|n| n.params.iter().any(|(key, v)| *key == wire.socket && read_peg_reference(v).is_some()));
+    if (wire.output == PEGS || wire.output == IMAGE && uses_peg()) && !is_composite(scene, &wire.to) {
         // Without this, it would only be connected again.
         b.edit_node(&wire.to, |n| n.params.retain(|(key, _)| *key != wire.socket))?;
     }

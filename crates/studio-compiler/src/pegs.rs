@@ -115,7 +115,7 @@ impl NodeType for GetPeg {
         const {
             &[Setting::peg("peg", "Peg")
                 .seen_from("from")
-                .hint("Where the peg shows in the picture. Connect \"Seen from\" to get its place anywhere else on the way there")]
+                .hint("Where the peg shows in the finished picture. Connect a picture here to choose from the pegs in it, and get the place at that point")]
         }
     }
     fn outputs(&self) -> &[Socket] {

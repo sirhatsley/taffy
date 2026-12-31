@@ -218,7 +218,9 @@ Pegs belong to the **Drawing Pegs** node, which every new drawing has. It gets i
 | Follow a peg on a spring | Spring Constraint | The same, but late, too far, and then settling. **Tension** is how hard it pulls, **Inertia** how much speed it keeps |
 | Stretch between two pegs | Two-Point Constraint | Keeps both ends on their peg. **Volume** makes it thinner as it gets longer |
 
-**In the graph**, the Drawing Pegs node has an output called **Pegs**, which goes into the composite of the drawing. So the pegs leave the drawing together with its picture. The composite has them as an output, too, and as soon as there is a peg, so does the outside of the drawing. Connect it to anything that uses a peg, and choose which one there. It works the other way round, too: choosing a peg in a list connects it, on every drawing of that layer. Taking the wire away leaves nothing to follow. Without the wire into the composite, nothing outside of the drawing gets its pegs.
+**In the graph**, the Drawing Pegs node has an output called **Pegs**, which goes into the composite of the drawing. From there on, the pegs are part of the picture: they go wherever its yellow wire goes, through every transform, deformer and composite. Connect a yellow output to the **Peg** of anything that uses one, or drop it on a **Get Peg**, and choose a peg from the list. It lists the pegs in that picture. The place is the one at that point, so after a transform it is where the transform puts it. Taking the wire away leaves nothing to follow.
+
+You can also choose a peg from the list without connecting a picture. Then it is where it shows in the finished picture, and an orange wire from its drawing says which one it uses. Without the wire from Drawing Pegs into the composite, nothing outside of the drawing gets its pegs.
 
 "Rest frame" is the frame on which everything stays where it was drawn. The constraints are modeled on the ones in Toon Boom Harmony. **Get Peg** gives a peg's place to any other node, as a point or as numbers.
 

@@ -464,7 +464,7 @@ impl Controls {
             } else {
                 let key = egui::Id::unique(("tool", kind.id(), setting.name));
                 let value = stored.map(|i| new_values[i].1.clone());
-                fields::show(ui, picker, cx.scene, &swatches, setting, value.as_ref(), key, vec2(34.0, 18.0)).1
+                fields::show(ui, picker, cx.scene, None, &swatches, setting, value.as_ref(), key, vec2(34.0, 18.0)).1
             };
             if !setting.hint.is_empty() {
                 label.on_hover_text(setting.hint);
@@ -633,7 +633,7 @@ impl Controls {
         let text = |e: cmd::Refused| e.to_string();
         let scene = cx.scene;
         let ends = |id: &Id| *id == *effect.id || effect.layer == Some(id);
-        let wired = scene.wires.values().any(|w| w.socket == setting.name && !w.is_image() && w.output != cmd::PEGS && ends(&w.to));
+        let wired = scene.wires.values().any(|w| w.socket == setting.name && !w.is_image() && ![cmd::PEGS, studio_model::IMAGE].contains(&&*w.output) && ends(&w.to));
         let label = |ui: &mut Ui| {
             let label = ui.label(setting.label);
             if !setting.hint.is_empty() {
@@ -663,7 +663,7 @@ impl Controls {
             let stored = effect.node.params.iter().find(|(key, _)| key == setting.name).map(|(_, v)| v);
             let key = egui::Id::unique(("panel", effect.id.as_str(), setting.name));
             let size = if matches!(setting.input, Input::Switch { .. }) { Vec2::splat(18.0) } else { vec2(150.0, 18.0) };
-            let (_, new) = fields::show(ui, picker, scene, &cx.compiler.swatches(cx.models), setting, stored, key, size);
+            let (_, new) = fields::show(ui, picker, scene, Some(effect.id), &cx.compiler.swatches(cx.models), setting, stored, key, size);
             if let Some(new) = new {
                 let step = picker.step(ui);
                 let change = cmd::set_param(scene, effect.id, setting.name, new).map_err(text);

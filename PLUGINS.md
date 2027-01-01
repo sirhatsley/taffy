@@ -91,13 +91,38 @@ A loop without an end can't be found beforehand, and stops the graphics card.
 
 ### Changing a node
 
-Scenes save which version of a node they use, and never change to another by themselves. Changes that make old scenes look different need a **new version**: keep the old entry, and add another with the same `id` and a higher `version`. Lists only offer the newest. Before an update that drops a version, Taffy warns the user.
+Scenes save which version of a node they use, and never change to another by themselves. Changes that make old scenes look different need a **new version**. There are two ways:
+
+- **Keep both.** Leave the old entry, and add another with the same `id` and a higher `version`. Lists only offer the newest. This is the only way if the new one can't look the same.
+- **Replace it,** and say how nodes of the old version become the new one:
+
+```json
+"version": 2,
+"upgrades": [
+  { "from": 1, "steps": [
+    { "default": "size", "value": 0.5 },
+    { "scale": "size", "by": 100 },
+    { "rename": "size", "to": "width" }
+  ] }
+]
+```
+
+| Step | |
+|---|---|
+| `"rename"`, `"to"` | A setting has another name. Keyframes and wires go along. A place is two settings, such as `middleX` and `middleY` |
+| `"scale"`, `"by"`, `"plus"` | A number means something else. It is multiplied, then added to. Numbers from other nodes stay as they are |
+| `"default"`, `"value"` | What the setting was if nobody changed it. Use it when the default is another one now, and before scaling |
+| `"remove"` | A setting is gone |
+
+Steps happen in order. Each older version needs its own entry in `upgrades`. Nodes are updated when a scene is opened, or at once in an open project, where it can be undone.
+
+Before an update that leaves out a version and doesn't say how to replace it, Taffy warns the user.
 
 New settings, texts and faster shaders don't need one.
 
 ## How it works
 
-`studio-plugins` reads, checks and installs. It only uses what `studio-compiler` offers to everyone.
+`studio-plugins` reads, checks and installs. Its nodes use `studio-api`, like the built-in ones.
 
 - **Names:** every node is called `<plugin>.<name>`, and `Registry::add_plugin` refuses anything else. Plugins can't collide or pose as built-in nodes, and a missing node says which plugin it is from.
 - **Checks:** all nodes of a scene share one shader, so a bad one would leave the picture empty. Each node's shader is therefore built alone and validated with `naga`, which `wgpu` uses too. That happens on import, on every start and after every change, so the graphics driver never gets a shader that isn't valid.
@@ -110,6 +135,5 @@ New settings, texts and faster shaders don't need one.
 - Program code: tools, gestures, calculated values, and a way back through a node that moves things. It is planned as sandboxed WebAssembly
 - Color pickers, brushes, presets, importers and exporters, commands and panels
 - More than two pictures in a node, pictures that come with the plugin, and the input on another frame
-- Turning the settings of an old version of a node into those of a new one
 - Signed plugins, a list to browse, and updates
 - Saving in the project which plugins it needs, with their versions and websites

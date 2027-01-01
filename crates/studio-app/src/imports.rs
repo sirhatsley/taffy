@@ -233,9 +233,9 @@ impl Open {
 
     /// A sequence or a video gets a layer of its own.
     fn place_file(&mut self, file: MediaFile, layer: Option<&Id>, frame: i32) {
-        let kind = if matches!(file.what, MediaIs::Video { .. }) { "core.video" } else { "core.bitmapSequence" };
+        let shows = if matches!(file.what, MediaIs::Video { .. }) { MediaKind::Video } else { MediaKind::Series };
         let scene = self.editor.scene();
-        let Some(kind) = self.compiler.registry().newest(kind) else { return };
+        let Some(kind) = self.compiler.registry().newest_types().find(|k| k.files().contains(&shows)) else { return };
         let node = crate::search::new_node(kind, self.project.resolution, frame);
         let label = format!("Import {}", kind.label().to_lowercase());
         let name = file.name.clone();

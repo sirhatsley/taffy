@@ -3,7 +3,7 @@
 
 use crate::layout;
 use std::collections::{BTreeMap, HashSet};
-use studio_compiler::{NodeType, Registry, Role, Setting, ValueType};
+use studio_compiler::{NodeKind, Registry, Role, Setting, ValueType};
 use studio_model::{Effect, Id, Node, Scene, Tag, commands as cmd};
 
 /// Sizes in graph units, which are points when not zoomed.
@@ -237,7 +237,7 @@ impl<'a> Level<'a> {
                 let lost = node.own.is_some() && node.drawing.is_none() && node.draws() && !timed();
                 let note = if kind.is_none() { "Not installed" } else if lost { "Not connected to a Brush" } else if idle { "Not on the timeline" } else { "" };
                 let now = scene.effect_at(id, frame);
-                let settings = kind.map(|t: &dyn NodeType| Settings { id, node, list: t.settings(), now });
+                let settings = kind.map(|t: &NodeKind| Settings { id, node, list: t.settings(), now });
                 let look = match kind.map(|t| t.role()) {
                     Some(Role::Composite) => Kind::Composite,
                     Some(Role::Value) => Kind::Value,

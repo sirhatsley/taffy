@@ -2,8 +2,8 @@
 //! it. The registry of the node types fills this in, so that commands treat a plugin
 //! like a node that comes with the program.
 
-use crate::commands::{DRAWING_PEG, PEGS, STROKE};
-use crate::{IMAGE, Id, Node, Scene, TIMING};
+use crate::commands::{BITMAP, DRAWING_PEG, FILL, PEGS, STROKE};
+use crate::{IMAGE, Id, Node, Scene, TIMING, Upgrade};
 use std::collections::BTreeMap;
 
 /// What a wire carries. Apart from images, everything is worked out on the CPU
@@ -92,6 +92,24 @@ pub struct NodeInfo {
     /// The settings whose keyframes are markers. Each one lasts until the next, so
     /// they have no types.
     pub marked: Vec<String>,
+    /// Where it goes in a drawing that it is added to.
+    pub goes: Goes,
+    /// How nodes of older versions become this one.
+    pub upgrades: Vec<Upgrade>,
+}
+
+/// Where a node goes in a drawing when it is added to one that has something already.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Goes {
+    /// In front of everything, like lines.
+    Front,
+    /// Right behind the first lines.
+    #[default]
+    BehindLines,
+    /// Behind everything except for what is at the back, like colors.
+    BehindAll,
+    /// At the back, like a picture to draw on.
+    Back,
 }
 
 impl NodeInfo {
@@ -121,6 +139,9 @@ impl Catalog {
     pub fn of(&self, node: &Node) -> Option<&NodeInfo> {
         self.0.get(&node.kind)?.get(&node.kind_version)
     }
+    pub(crate) fn versions(&self, kind: &str) -> impl DoubleEndedIterator<Item = (u32, &NodeInfo)> {
+        self.0.get(kind).into_iter().flatten().map(|(version, info)| (*version, info))
+    }
     /// The newest version of a type.
     pub fn newest(&self, kind: &str) -> Option<&NodeInfo> {
         self.0.get(kind)?.last_key_value().map(|(_, info)| info)
@@ -137,6 +158,18 @@ impl Scene {
     /// Whether a type of node has the pegs of drawings.
     pub fn has_drawing_pegs(&self, kind: &str) -> bool {
         self.catalog.newest(kind).map_or(kind == DRAWING_PEG, |i| i.in_drawing && i.output(PEGS) == Some(ValueType::Pegs))
+    }
+    /// Where a type of node goes in a drawing.
+    pub fn goes(&self, kind: &str) -> Goes {
+        self.catalog.newest(kind).map_or_else(
+            || match kind {
+                STROKE => Goes::Front,
+                FILL => Goes::BehindAll,
+                BITMAP => Goes::Back,
+                _ => Goes::BehindLines,
+            },
+            |i| i.goes,
+        )
     }
     /// Whether the keyframes of a setting are markers.
     pub fn is_marked(&self, node: &Node, setting: &str) -> bool {

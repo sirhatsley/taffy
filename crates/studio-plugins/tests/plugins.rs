@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use studio_compiler::{Compiler, Eval, GpuType, NodeType, Registry, Role};
+use studio_compiler::{Compiler, Description, Eval, GpuType, NodeType, Registry, Role};
 use studio_model::{Editor, Id, Node, Scene, commands as cmd};
 use studio_plugins::{Package, Plugins, Replaces, Version, missing};
 
@@ -32,6 +32,9 @@ fn manifest(version: &str, nodes: &str) -> String {
 }
 fn node(id: &str, version: u32) -> String {
     format!(r#"{{ "id": "{id}", "version": {version}, "label": "Fade", "role": "flatten", "inPlace": true, "shader": "a.wgsl", "settings": [{{ "name": "amount", "label": "Amount", "type": "slider", "default": 1, "min": 0, "max": 1 }}] }}"#)
+}
+fn number(n: f32) -> studio_model::json::Value {
+    studio_model::json::Value::float(n)
 }
 fn examples() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/plugins/taffy-examples")
@@ -187,7 +190,7 @@ fn a_linked_folder_is_read_again_and_mistakes_keep_the_last_good_one() {
     let mut plugins = Plugins::load(Some(dir.clone()));
     plugins.link(&folder).unwrap();
     assert!(plugins.refresh().is_empty());
-    let kernel = |p: &Plugins| p.registry().get("acme.fade", 1).unwrap().kernel().to_string();
+    let kernel = |p: &Plugins| p.registry().get("acme.fade", 1).unwrap().code().to_string();
 
     let brighter = SHADER.replace("params.amount", "(params.amount + 1.0)");
     std::fs::write(folder.join("a.wgsl"), &brighter).unwrap();
@@ -216,11 +219,8 @@ fn a_linked_folder_is_read_again_and_mistakes_keep_the_last_good_one() {
 fn a_plugin_only_gets_names_of_its_own() {
     struct Named(&'static str);
     impl NodeType for Named {
-        fn id(&self) -> &str {
-            self.0
-        }
-        fn role(&self) -> Role {
-            Role::Value
+        fn describe(&self) -> Description {
+            Description::new(self.0, Role::Value)
         }
         fn evaluate(&self, _: &Eval) -> Vec<studio_compiler::GpuValue> {
             vec![]
@@ -236,4 +236,37 @@ fn a_plugin_only_gets_names_of_its_own() {
     assert!(add("acme", &["acme.a", "acme.a"]).is_err());
     add("acme", &["acme.a", "acme.b"]).unwrap();
     assert_eq!(registry.types().count(), count + 2);
+}
+
+#[test]
+fn an_update_takes_the_nodes_of_old_scenes_along() {
+    let temp = Temp::new();
+    // The amount was from 0 to 1, and is a percentage now. It has another name too.
+    let old = manifest("1.0.0", &node("fade", 1));
+    let new = old.replace("\"version\": 1,", r#""version": 2, "upgrades": [{ "from": 1, "steps": [
+        { "default": "amount", "value": 1 }, { "scale": "amount", "by": 100 }, { "rename": "amount", "to": "strength" }] }],"#);
+    let new = new.replace("1.0.0", "2.0.0").replace("\"name\": \"amount\"", "\"name\": \"strength\"").replace("\"max\": 1", "\"max\": 100");
+    let [old, new] = [Package::read(&temp.plugin("a", &old, SHADER)), Package::read(&temp.plugin("b", &new, &SHADER.replace("amount", "strength")))].map(Result::unwrap);
+    let mut plugins = Plugins::load(Some(temp.0.join("installed")));
+    plugins.install(&old).unwrap();
+
+    let mut e = Editor::new(Scene::new("Test", 10));
+    e.set_catalog(plugins.registry().catalog().into());
+    let (t, set) = cmd::add_graph_node(e.scene(), &Id::root(), Node { params: vec![("amount".into(), number(0.25))], ..Node::new("acme.fade") }, [0.0; 2]).unwrap();
+    e.apply(t).unwrap();
+    let (t, unset) = cmd::add_graph_node(e.scene(), &Id::root(), Node::new("acme.fade"), [0.0; 2]).unwrap();
+    e.apply(t).unwrap();
+    assert!(studio_model::upgrade(e.scene()).is_none());
+
+    // Nothing is lost, so there is nothing to warn about.
+    assert_eq!(plugins.replaces(&new), Replaces::Installed { version: Version::parse("1.0.0"), gone: vec![] });
+    plugins.install(&new).unwrap();
+    e.set_catalog(plugins.registry().catalog().into());
+    assert_eq!(missing(e.scene(), &plugins.registry()).len(), 1);
+    e.apply(studio_model::upgrade(e.scene()).unwrap()).unwrap();
+    assert!(missing(e.scene(), &plugins.registry()).is_empty() && studio_model::upgrade(e.scene()).is_none());
+    for (id, strength) in [(set, 25.0), (unset, 100.0)] {
+        let node = &e.scene().nodes[&id];
+        assert_eq!((node.kind_version, &node.params), (2, &vec![("strength".to_string(), number(strength))]));
+    }
 }

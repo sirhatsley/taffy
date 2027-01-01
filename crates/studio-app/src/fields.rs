@@ -3,7 +3,7 @@
 
 use crate::picker::Picker;
 use eframe::egui::{self, Response, Ui, Vec2};
-use studio_compiler::{Input, Setting, Swatches, read_preset};
+use studio_compiler::{Registry, Input, Setting, Swatches, read_preset};
 use studio_model::json::{Object, Value};
 use studio_model::{Color, Id, Record, Scene, commands as cmd};
 
@@ -29,7 +29,7 @@ fn pegs_for(scene: &Scene, node: Option<&Id>, setting: &Setting, seen_from: &str
 /// Shows a choice, a switch, a color or a peg. `stored` is its value, if it has
 /// one. Returns a new value to save.
 #[expect(clippy::too_many_arguments)]
-pub fn show(ui: &mut Ui, picker: &mut Picker, scene: &Scene, node: Option<&Id>, swatches: &Swatches, setting: &Setting, stored: Option<&Value>, key: egui::Id, size: Vec2) -> (Response, Option<Value>) {
+pub fn show(ui: &mut Ui, picker: &mut Picker, scene: &Scene, node: Option<&Id>, registry: &Registry, swatches: &Swatches, setting: &Setting, stored: Option<&Value>, key: egui::Id, size: Vec2) -> (Response, Option<Value>) {
     match setting.input {
         // These are shown where they are used, since they can be animated.
         Input::Number { .. } | Input::List => (ui.label(""), None),
@@ -81,7 +81,7 @@ pub fn show(ui: &mut Ui, picker: &mut Picker, scene: &Scene, node: Option<&Id>, 
             // Until one is chosen, this shows what the tool starts with anyway.
             let starts = || {
                 let node = node.and_then(|n| scene.nodes.get(n)).filter(|_| matches!(setting.input, Input::Swatch { .. }))?;
-                let values = swatches.registry().get(&node.kind, node.kind_version)?.tool_starting(swatches, &node.params);
+                let values = registry.get(&node.kind, node.kind_version)?.interact().tool_starting(swatches, &node.params);
                 values.into_iter().find(|(key, _)| key == setting.name).map(|(_, v)| v)
             };
             let color = stored.cloned().or_else(starts).and_then(|v| Color::read(v).ok()).unwrap_or_else(|| studio_compiler::pickers::wheel(default));

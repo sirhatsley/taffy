@@ -4,7 +4,7 @@ use super::{BITMAP, Builder, Refused, Result, get, parent};
 use crate::edit::{Edit, Transaction};
 use crate::record::*;
 use crate::scene::{Marker, Scene, SceneInfo};
-use crate::{Id, ValueType};
+use crate::{Goes, Id, ValueType};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -90,13 +90,13 @@ impl Builder {
         };
         let at = parts.iter().find(|p| p.2.kind == STROKE).or(parts.iter().find(|p| p.2.drawing.is_some())).map_or(0, |p| p.0);
         let drawn_at = |found: &dyn Fn(&str) -> bool| -> std::vec::IntoIter<usize> { parts.iter().filter(|p| p.2.drawing.is_some() && found(&p.2.kind)).map(|p| p.0).collect::<Vec<_>>().into_iter() };
-        let at = match &*node.kind {
+        let at = match self.scene.goes(&node.kind) {
             // One without a picture isn't in front of or behind anything.
             _ if !shows => drawn_at(&|_| true).max().unwrap_or(at) + 1,
-            STROKE => drawn_at(&|_| true).min().unwrap_or(at),
-            FILL => drawn_at(&|kind| kind != BITMAP && kind != DRAWING_PEG).max().map_or(at, |i| i + 1),
-            BITMAP => drawn_at(&|_| true).max().unwrap_or(at) + 1,
-            _ => (at + 1).min(record.nodes.len()),
+            Goes::Front => drawn_at(&|_| true).min().unwrap_or(at),
+            Goes::BehindAll => drawn_at(&|kind| self.scene.goes(kind) != Goes::Back && self.scene.makes_picture(kind)).max().map_or(at, |i| i + 1),
+            Goes::Back => drawn_at(&|_| true).max().unwrap_or(at) + 1,
+            Goes::BehindLines => (at + 1).min(record.nodes.len()),
         };
         node.drawing = drawing;
         let id = Id::new("n");

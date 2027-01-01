@@ -157,23 +157,22 @@ A node can reach the viewer by several routes, for example when one drawing feed
 
 ```
 Node
-  describe()                  ID, version, sockets, parameters
-  capabilities()              to_input / to_output support, preserve or flatten depth
+  describe()                  ID, version, label and heading, inputs, outputs, settings, tools, shader,
+                              how it treats depth, and how older versions become this one
   evaluate(ctx)               CPU: resolved values, pegs, curves
   bounds(ctx)                 area and z range this node can affect
   input_region(ctx, region)   input area needed
-  kernel()                    GPU: sample(point, ctx) -> color; the compiler handles z and limit
+  shader                      GPU: sample(point, ctx) -> color; the compiler handles z and limit
 
   // optional
   to_input(point, ctx)        -> MapResult
   to_output(point, ctx)       -> MapResult
   overlay(ctx)                handles and lines
   on_drag(handle, point, ctx) -> parameter edits
-  tools(), gesture(ctx), pointer(event, ctx) -> edits, saved data and art
+  gesture(ctx), pointer(event, ctx) -> edits, saved data and art
   fields(ctx), field(input, ctx)  buttons and names beside the tools
   copy(ctx), paste(value, ctx), clear(ctx)
-  inputs(), outputs(), output(name, ctx) -> value
-  group()                     heading in the list of nodes
+  output(name, ctx) -> value
 ```
 
 - `ctx` carries time and pixel footprint. Time allows time offsets, onion skins and motion blur.
@@ -258,11 +257,11 @@ A preset is a group of nodes to start from. New drawings are made from the one c
 
 - A plugin has a manifest, shader code for `kernel()`, and CPU code for the rest. Nodes, with their tools, and color pickers use one registry. Panels and importers can later. The first version has a manifest and shaders, and no CPU code: see `PLUGINS.md`.
 - The part of a node's ID before the dot is the ID of its plugin. `core` is the program itself.
-- Node types have a permanent ID and version, such as `core.transform@1`, with upgrade functions for old projects.
+- Node types have a permanent ID and version, such as `core.transform@1`, with rules for upgrading nodes of older versions.
 - A missing plugin leaves a placeholder that keeps all parameters and connections.
 - CPU code is proposed to run as sandboxed WebAssembly, so a crash can't take down the app and one build runs on every OS.
 - GPU code can't be fully sandboxed. If a shader resets the graphics driver, the app must recover and disable the node responsible.
-- **Test of the API:** if a built-in node needs private access, the plugin API is incomplete.
+- **Test of the API:** if a built-in node needs private access, the plugin API is incomplete. The built-in nodes are in a crate that can only see that API, so this can't be overlooked.
 
 ## 9. Worked example: the reference shot
 

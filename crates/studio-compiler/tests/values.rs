@@ -775,7 +775,7 @@ fn a_brush_node_says_what_its_tools_start_with() {
     let (models, images) = (BTreeMap::from([(Id::parse("cm-hero").unwrap(), model)]), BTreeMap::new());
     let compiler = { let mut c = Compiler::new(Registry::builtin()); c.set_images(images); c };
     let colors = compiler.swatches(&models);
-    let start = |params: &[(&str, Value)]| brush.tool_starting(&colors, &params.iter().map(|(name, v)| (name.to_string(), v.clone())).collect());
+    let start = |params: &[(&str, Value)]| brush.interact().tool_starting(&colors, &params.iter().map(|(name, v)| (name.to_string(), v.clone())).collect());
     let get = |values: &Object, name: &str| values.iter().find(|(key, _)| key == name).map(|v| v.1.clone());
     // Without anything, it goes by the color called "Line".
     let color = get(&start(&[]), "color").unwrap();
@@ -791,7 +791,7 @@ fn a_brush_node_says_what_its_tools_start_with() {
     assert_eq!(start(&[("brush", named("Nobody's")), ("brush", Value::Bool(true))]).len(), 1);
 
     let sketch: Object = vec![(cmd::SKETCH.into(), Value::Bool(true))];
-    let keys = |params: &Object| brush.tools().iter().filter_map(|t| brush.tool_key(params, t)).collect::<String>();
+    let keys = |params: &Object| brush.tools().iter().filter_map(|t| brush.interact().tool_key(params, t)).collect::<String>();
     assert_eq!((keys(&vec![]), keys(&sketch)), ("BEURKVY".into(), "SEURKVY".into()));
     assert_eq!((brush.title(&vec![]), brush.title(&sketch)), ("Brush", "Sketch"));
 }

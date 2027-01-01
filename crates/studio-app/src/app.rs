@@ -112,7 +112,7 @@ struct Before {
 }
 
 /// The nodes that share the settings of their tools: those of a type that say the same
-/// about what the tools start with. See `NodeType::tool_defaults`.
+/// about what the tools start with. See `NodeKind::tool_defaults`.
 #[derive(Clone)]
 struct Home {
     /// Where their settings are in `Open::tool_values`.
@@ -247,8 +247,11 @@ impl Open {
         let presets = store::load_presets(dir);
         scene.value.presets = std::sync::Arc::new(presets.value);
         let compiler = Compiler::new(registry);
-        scene.value.catalog = std::sync::Arc::new(compiler.registry().catalog());
+        let catalog = std::sync::Arc::new(compiler.registry().catalog());
         scene.value.colors = std::sync::Arc::new(project.value.color_models.clone());
+        // Updated nodes count as a change that isn't saved.
+        let saved = Scene { catalog: catalog.clone(), ..scene.value.clone() };
+        scene.value = scene.value.with_catalog(catalog);
         let problems = project.problems.iter().chain(&scene.problems).chain(&presets.problems).map(|p| p.to_string()).collect();
         let mut graph = Graph::new();
         graph.page = project.value.resolution;
@@ -267,7 +270,7 @@ impl Open {
             heard: (u64::MAX, 0),
             scrubbed: 0,
             project: project.value,
-            saved: Some(scene.value.clone()),
+            saved: Some(saved),
             editor: Editor::new(scene.value),
             problems,
             compiler,
@@ -644,8 +647,13 @@ impl Open {
         let scene = self.editor.scene();
         let shown = self.selected.as_ref().filter(|l| scene.layers.contains_key(*l)).and_then(|l| graph::shown(scene, l, self.frame()));
         let nodes = shown.into_iter().flat_map(|p| scene.nodes_in(p).into_iter().chain([p])).filter_map(|n| scene.nodes.get(n));
-        let brush = nodes.filter(|n| n.kind == STROKE).min_by_key(|n| n.own.is_some());
-        self.home_of(STROKE, 1, brush.map_or(&vec![], |n| &n.params))
+        // Any node with brushes of its own is one, such as that of a plugin.
+        let registry = self.compiler.registry();
+        let brushes = |n: &&Arc<Node>| registry.get(&n.kind, n.kind_version).is_some_and(|k| !k.presets().is_empty());
+        match nodes.filter(brushes).min_by_key(|n| n.own.is_some()) {
+            Some(n) => self.home_of(&n.kind, n.kind_version, &n.params),
+            None => self.home_of(STROKE, registry.newest(STROKE).map_or(1, |k| k.version()), &vec![]),
+        }
     }
 
     /// Works out which tool is in use, after the selection or the frame changed.
@@ -673,7 +681,7 @@ impl Open {
         if !self.tool_values.contains_key(&home.key)
             && let Some(kind) = self.compiler.registry().get(&home.kind, home.version)
         {
-            let values = kind.tool_starting(&self.compiler.swatches(&self.project.color_models), &home.params);
+            let values = kind.interact().tool_starting(&self.compiler.swatches(&self.project.color_models), &home.params);
             self.tool_values.insert(home.key.clone(), values);
         }
     }
@@ -806,7 +814,7 @@ impl Open {
     pub fn tool_key(&mut self, letter: char) -> bool {
         let find = |open: &Open, kind: &str, version: u32, params: &Object| -> Option<Tool> {
             let kind = open.compiler.registry().get(kind, version)?;
-            kind.tools().iter().find(|t| kind.tool_key(params, t) == Some(letter)).copied()
+            kind.tools().iter().find(|t| kind.interact().tool_key(params, t) == Some(letter)).copied()
         };
         let pick = |open: &mut Open, kind: &str, version: u32, tool: &Tool| {
             let id = open.target().map(|t| t.id);
@@ -970,7 +978,7 @@ impl Open {
                     self.use_for_new(&id);
                 }
             }
-            menu::Command::Follow { kind, pegs } => self.follow(kind, pegs),
+            menu::Command::Follow { kind, pegs } => self.follow(&kind, pegs),
             menu::Command::FollowPath => self.follow_path(),
             menu::Command::Step { marks } => self.move_in_steps(marks),
             menu::Command::AddPart(kind) => {
@@ -1850,7 +1858,7 @@ impl Open {
                     self.wants_brushes |= ui.button(text).on_hover_text("The brush. Click for all brushes and their settings").clicked();
                 }
                 self.tool_values.insert(key.clone(), values);
-                if self.compiler.registry().get(id, *version).is_some_and(|k| k.imports()) {
+                if self.compiler.registry().get(id, *version).is_some_and(|k| !k.files().is_empty()) {
                     theme::divider(ui);
                     imports::refer(ui, &mut self.imports.refer);
                 }
@@ -1873,7 +1881,7 @@ impl Open {
         if let Some(tool) = out.tool {
             // Picking a brush means drawing with it, unless something with
             // another purpose is in use that brushes matter for as well.
-            let key = kind.tools().iter().find(|t| t.name == tool).and_then(|t| kind.tool_key(&home.params, t));
+            let key = kind.tools().iter().find(|t| t.name == tool).and_then(|t| kind.interact().tool_key(&home.params, t));
             let uses = self.controls.tool().is_some_and(|t| own.is_some() && !t.returns && t.name != tool && t.settings.iter().any(|s| s.name == "color"));
             if let Some(key) = key.filter(|_| !uses) {
                 self.tool_key(key);
@@ -2076,6 +2084,7 @@ impl Open {
         let scene = self.editor.scene().clone();
         let look = graph::Look {
             scene: &scene,
+            registry: self.compiler.registry(),
             swatches: self.compiler.swatches(&self.project.color_models),
             frame: self.frame(),
             layer: self.selected.as_ref(),
@@ -2518,7 +2527,7 @@ mod tests {
         open.pick(Pick::Part(layer, kind.into()));
         let node = open.compiler.registry().get(studio_model::split_part(kind).0, 1).unwrap();
         let picked = node.tools().iter().find(|t| t.name == tool).unwrap();
-        let letter = node.tool_key(&open.home().unwrap().params, picked).unwrap();
+        let letter = node.interact().tool_key(&open.home().unwrap().params, picked).unwrap();
         assert!(open.tool_key(letter));
         open.choose_tool();
         assert_eq!(open.controls.tool().unwrap().name, tool);
@@ -3769,11 +3778,11 @@ mod tests {
         let sword = open.selected.clone().unwrap();
         assert_eq!(crate::fields::pegs(open.editor.scene())[0].0, "layer 1 / peg-1");
         let ctx = egui::Context::default();
-        open.run(&ctx, menu::Command::Follow { kind: "core.twoPoints", pegs: vec![("first", cmd::peg_reference(&arm, "peg-1")), ("second", cmd::peg_reference(&arm, "peg-1"))] });
+        open.run(&ctx, menu::Command::Follow { kind: "core.twoPoints".into(), pegs: vec![("first", cmd::peg_reference(&arm, "peg-1")), ("second", cmd::peg_reference(&arm, "peg-1"))] });
         assert_eq!(open.kind().unwrap().0, "core.twoPoints");
         open.undo(false);
         open.pick(Pick::Row(sword.clone()));
-        open.run(&ctx, menu::Command::Follow { kind: cmd::FOLLOW_PEG, pegs: vec![("peg", cmd::peg_reference(&arm, "peg-1"))] });
+        open.run(&ctx, menu::Command::Follow { kind: cmd::FOLLOW_PEG.into(), pegs: vec![("peg", cmd::peg_reference(&arm, "peg-1"))] });
         let node = open.target().unwrap();
         assert_eq!(node.effect(open.editor.scene(), 0).unwrap().node.kind, cmd::FOLLOW_PEG);
         open.pick(Pick::Row(arm));

@@ -14,12 +14,13 @@ const SAMPLES: u32 = 64;
 pub fn write(dir: &Path, frame: &str, file: &Path) -> Result<()> {
     let project = store::load_project(dir)?.value;
     let id = project.scenes.first().ok_or("the project has no scenes")?;
-    let scene = store::load_scene(dir, id)?.value;
+    let registry = crate::plugin::registry();
+    let scene = store::load_scene(dir, id)?.value.with_catalog(Arc::new(registry.catalog()));
     let length = scene.info.length;
     let number = frame.parse().ok().filter(|n| (1..=length).contains(n));
     let number: i32 = number.ok_or_else(|| format!("the frame must be a number from 1 to {length}"))?;
 
-    let mut compiler = Compiler::new(crate::plugin::registry());
+    let mut compiler = Compiler::new(registry);
     compiler.set_images(Images::load(dir).all().clone());
     compiler.set_page(project.resolution, project.frame_rate);
     compiler.set_media(Arc::new(Library::waiting(dir)));

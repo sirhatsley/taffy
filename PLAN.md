@@ -40,7 +40,9 @@ Left out of the first version: plugins with program code. The built-in stroke, f
 | Crate | Contents | Depends on |
 |---|---|---|
 | `studio-model` | Scenes, edits, undo, files | Nothing |
-| `studio-compiler` | Graph to WGSL and GPU data, and the node API | `studio-model` |
+| `studio-api` | The node API: what every node uses, built in or not | `studio-model`, png |
+| `studio-nodes` | The built-in nodes | `studio-api` |
+| `studio-compiler` | Graph to WGSL and GPU data | `studio-nodes` |
 | `studio-render` | GPU work, and saving images | compiler, wgpu, png |
 | `studio-sound` | Reading and mixing sound files | model, symphonia |
 | `studio-media` | Reading and importing pictures and videos | model, compiler, image |
@@ -400,7 +402,7 @@ On Windows, pressure arrives through Windows Ink. For a Huion tablet, turn on "E
 - The first fill on a drawing generates boundary lines along the middle of its strokes. "Generate lines" does it again, and turns orange when the strokes have changed since.
 - While the Fill node is selected, generated lines show in blue, lines drawn by hand in orange, and gaps that will be closed in green.
 - A gap is measured between the edges of the strokes, in scene units.
-- Areas are found from where the curves cross, not from pixels. A fill's outline is made of pieces of the boundary lines, so neighbouring fills share the same curves. The method is described in `studio-compiler/src/drawing/region.rs`.
+- Areas are found from where the curves cross, not from pixels. A fill's outline is made of pieces of the boundary lines, so neighbouring fills share the same curves. The method is described in `studio-nodes/src/drawing/region.rs`.
 - Each loose end closes at most one gap. Lines that lie exactly on top of each other for a stretch may confuse it.
 - A click takes about 0.1 seconds on a drawing of 300 strokes.
 

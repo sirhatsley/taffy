@@ -1,0 +1,15 @@
+[package]
+name = "studio-nodes"
+description = "The nodes that come with the program."
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+studio-api = { path = "../studio-api" }
+studio-model = { path = "../studio-model" }
+
+[dev-dependencies]
+studio-compiler = { path = "../studio-compiler" }

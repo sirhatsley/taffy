@@ -106,6 +106,7 @@ impl Open {
         self.editor.set_presets(presets);
         self.editor.set_catalog(catalog);
         self.editor.set_colors(colors);
+        self.update_nodes();
         if let Some(saved) = &mut self.saved {
             (saved.presets, saved.catalog) = (self.editor.scene().presets.clone(), self.editor.scene().catalog.clone());
         }
@@ -130,7 +131,7 @@ impl Open {
             Some(parked) => parked,
             None => match store::load_scene(&self.dir, &id) {
                 Ok(scene) => Parked {
-                    editor: Editor::new(scene.value.clone()),
+                    editor: Editor::new(scene.value.clone().with_catalog(self.editor.scene().catalog.clone())),
                     saved: Some(scene.value),
                     problems: scene.problems.iter().map(|p| p.to_string()).collect(),
                     frame: 0,

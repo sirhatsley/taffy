@@ -1,4 +1,4 @@
-use crate::shape::{Curve, ShapeSet};
+use studio_api::shape::{Curve, ShapeSet};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
@@ -93,7 +93,7 @@ impl Geometry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shape::Shape;
+    use studio_api::shape::Shape;
     use studio_model::{Color, PathPoint};
 
     fn set(x: f32) -> Arc<ShapeSet> {

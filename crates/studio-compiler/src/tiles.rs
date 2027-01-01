@@ -1,6 +1,6 @@
 //! Divides an image into square tiles and lists the layers that touch each one.
 
-use crate::area::Area;
+use studio_api::Area;
 use crate::compile::Frame;
 use std::ops::Range;
 

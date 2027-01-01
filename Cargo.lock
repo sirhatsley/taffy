@@ -2960,6 +2960,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
+name = "studio-api"
+version = "0.1.0"
+dependencies = [
+ "png",
+ "studio-model",
+]
+
+[[package]]
 name = "studio-app"
 version = "0.1.0"
 dependencies = [
@@ -2997,7 +3005,9 @@ name = "studio-compiler"
 version = "0.1.0"
 dependencies = [
  "png",
+ "studio-api",
  "studio-model",
+ "studio-nodes",
 ]
 
 [[package]]
@@ -3027,10 +3037,20 @@ name = "studio-model"
 version = "0.1.0"
 
 [[package]]
+name = "studio-nodes"
+version = "0.1.0"
+dependencies = [
+ "studio-api",
+ "studio-compiler",
+ "studio-model",
+]
+
+[[package]]
 name = "studio-plugins"
 version = "0.1.0"
 dependencies = [
  "naga",
+ "studio-api",
  "studio-compiler",
  "studio-model",
  "zip",

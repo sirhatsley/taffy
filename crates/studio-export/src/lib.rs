@@ -172,6 +172,9 @@ pub fn export(job: &Job, renderer: &mut Renderer, mut progress: impl FnMut(usize
         }
     };
 
+    // Scenes can have nodes of a version that is gone.
+    let catalog = Arc::new(job.registry.catalog());
+    let scenes: Vec<Scene> = job.scenes.iter().map(|s| s.clone().with_catalog(catalog.clone())).collect();
     let mut run = || -> Result<Done, String> {
         let mut compiler = Compiler::new(job.registry.clone());
         compiler.set_images(job.images.clone());
@@ -187,7 +190,7 @@ pub fn export(job: &Job, renderer: &mut Renderer, mut progress: impl FnMut(usize
             if !progress(done) {
                 return Ok(Done { cancelled: true, problems });
             }
-            let scene = &job.scenes[*i];
+            let scene = &scenes[*i];
             if last.as_ref().is_none_or(|(before, _)| before != i) {
                 compiler.prepare(scene);
             }

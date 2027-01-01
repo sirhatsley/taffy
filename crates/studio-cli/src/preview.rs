@@ -11,9 +11,10 @@ use studio_model::{json, store};
 pub fn write(dir: &Path, file: &Path) -> Result<()> {
     let project = store::load_project(dir)?.value;
     let id = project.scenes.first().ok_or("the project has no scenes")?;
-    let scene = store::load_scene(dir, id)?.value;
+    let registry = crate::plugin::registry();
+    let scene = store::load_scene(dir, id)?.value.with_catalog(std::sync::Arc::new(registry.catalog()));
 
-    let mut compiler = Compiler::new(crate::plugin::registry());
+    let mut compiler = Compiler::new(registry);
     compiler.set_images(Images::load(dir).all().clone());
     compiler.set_page(project.resolution, project.frame_rate);
     compiler.prepare(&scene);

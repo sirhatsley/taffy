@@ -20,7 +20,7 @@ pub use level::{inside, label, shown};
 pub use targets::{connect_to, targets};
 use level::{HEADER, INPUT, Kind, Level, Options, Port, ROW, WIDTH};
 use std::collections::HashSet;
-use studio_compiler::{Input, NodeType, Registry, Role, Setting, Swatches, ValueType};
+use studio_compiler::{Input, NodeKind, Registry, Role, Setting, Swatches, ValueType};
 use studio_model::json::Value;
 use studio_model::{Id, Node, Preset, Scene, Tag, Transaction, When, commands as cmd};
 
@@ -461,8 +461,7 @@ impl Graph {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, look: Look, picker: &mut Picker) -> Vec<Action> {
-        let Look { scene, swatches, frame, layer, hint } = look;
-        let registry = swatches.registry();
+        let Look { scene, registry, frame, layer, hint, .. } = look;
         let mut actions = vec![];
         let mut commands = vec![];
         if self.layer.as_ref() != layer {
@@ -1625,7 +1624,7 @@ impl Graph {
         if !item.collapsed && zoom > 0.45 && !bypassed {
             self.settings(ui, look, picker, level, i, rect, &font, actions);
         }
-        self.rename_box(ui, look.scene, look.swatches.registry(), item.id, header, font(13.0), actions);
+        self.rename_box(ui, look.scene, look.registry, item.id, header, font(13.0), actions);
         match item.layer {
             Some(layer) if item.active && item.note == "Drawing" || item.active && item.note.is_empty() => response.on_hover_text_at_pointer(format!("On the layer \"{layer}\"")),
             Some(layer) if item.active => response.on_hover_text_at_pointer(format!("On the layer \"{layer}\". {}", item.note)),
@@ -1670,7 +1669,7 @@ impl Graph {
             style.spacing.button_padding = vec2(4.0, 0.0) * zoom;
             let (response, value) = match setting.input {
                 Input::Number { default, min, max, speed } => {
-                    let marker = now.as_ref().filter(|_| setting.marked.is_some()).and_then(|e| look.swatches.registry().numbers(e).into_iter().find(|n| n.0 == setting.name)).map(|n| n.2);
+                    let marker = now.as_ref().filter(|_| setting.marked.is_some()).and_then(|e| look.registry.numbers(e).into_iter().find(|n| n.0 == setting.name)).map(|n| n.2);
                     let animated = marker.or_else(|| now.as_ref().and_then(|e| node.animated(setting.name, When { time: e.frame as f32, now: e.now as f32, looped: e.looped })));
                     let before = animated.or(stored.and_then(|v| v.as_float().ok())).unwrap_or(default);
                     if let Some(effect) = now.as_ref().filter(|_| setting.animates) {
@@ -1704,7 +1703,7 @@ impl Graph {
                         let spot = Rect::from_center_size(at, vec2(12.0, 16.0) * zoom);
                         let key = ui.interact(spot.intersect(self.rect), ui.scope_id().with(("key", id.as_str(), setting.name)), Sense::click());
                         paint_state(&painter, at, 4.0 * zoom, state, key.hovered());
-                        let list = look.swatches.registry().lists(effect).into_iter().find(|l| l.0 == setting.name).map(|l| l.1).unwrap_or_default();
+                        let list = look.registry.lists(effect).into_iter().find(|l| l.0 == setting.name).map(|l| l.1).unwrap_or_default();
                         let change = key_clicks(&key, scene, effect, setting.name, Now::List(list));
                         actions.extend(change.map(|t| Action::Change(t.map_err(|e| e.to_string()))));
                         key.on_hover_text(state_hint(state));
@@ -1725,7 +1724,7 @@ impl Graph {
                         }
                     }
                     let key = egui::Id::unique(("graph", id.as_str(), setting.name));
-                    let (mut response, new) = fields::show(&mut inner, picker, scene, Some(id), &look.swatches, setting, stored, key, place.size());
+                    let (mut response, new) = fields::show(&mut inner, picker, scene, Some(id), look.registry, &look.swatches, setting, stored, key, place.size());
                     if own {
                         response = response.on_hover_text(ALWAYS.hint);
                         let change = new.map(|on| cmd::set_always_active(scene, id, on == Value::Bool(true)).map_err(|e| e.to_string()));
@@ -1944,7 +1943,8 @@ pub enum Item {
 #[derive(Clone, Copy)]
 pub struct Look<'a> {
     pub scene: &'a Scene,
-    /// The colors of the project, and the node types.
+    pub registry: &'a Registry,
+    /// The colors of the project.
     pub swatches: Swatches<'a>,
     pub frame: i32,
     /// The layer that the tools use.
@@ -1976,7 +1976,7 @@ pub fn times_others(registry: &Registry, node: &Node) -> bool {
 /// Whether a type of node can be on a layer by itself, with drawings and a timing of
 /// its own. One that works with the strokes of another can't, and neither can one
 /// without a picture.
-pub fn stands_alone(kind: &dyn NodeType) -> bool {
+pub fn stands_alone(kind: &NodeKind) -> bool {
     kind.in_drawing() && kind.role() != Role::Value && kind.inputs().iter().all(|s| s.kind != ValueType::Shapes)
 }
 
@@ -1993,7 +1993,7 @@ fn group_name(scene: &Scene, base: &str) -> String {
 }
 
 /// The input or output of a node type that fits a wire of some type.
-fn matching(kind: &dyn NodeType, input: bool, wire: ValueType) -> Option<End> {
+fn matching(kind: &NodeKind, input: bool, wire: ValueType) -> Option<End> {
     let role = kind.role();
     let picture = if input { !matches!(role, Role::Source | Role::Value) } else { role != Role::Value };
     if wire == ValueType::Image && picture {
@@ -2203,7 +2203,7 @@ mod tests {
                 egui::CentralPanel::no_frame().show(ui, |ui| {
                     let (models, images) = Default::default();
                     let swatches = Swatches::new(&self.registry, &models, &images);
-                    let look = Look { scene: &scene, swatches, frame, layer: self.layer.as_ref(), hint: None };
+                    let look = Look { scene: &scene, registry: &self.registry, swatches, frame, layer: self.layer.as_ref(), hint: None };
                     actions.extend(self.graph.ui(ui, look, &mut self.picker));
                 });
             });

@@ -1,7 +1,7 @@
 //! A list of things to add, under headings and with a search box.
 
 use eframe::egui::{self, Align2, Key, Pos2, Rect, Ui, pos2, vec2};
-use studio_compiler::NodeType;
+use studio_compiler::NodeKind;
 use studio_model::{Node, Tag, json::Value};
 
 /// Something in a list.
@@ -18,7 +18,7 @@ impl Entry {
     pub fn new(group: &str, name: &str) -> Entry {
         Entry { group: group.into(), name: name.into(), tag: None }
     }
-    pub fn of(kind: &dyn NodeType) -> Entry {
+    pub fn of(kind: &NodeKind) -> Entry {
         Entry::new(kind.group(), kind.label())
     }
 }
@@ -180,7 +180,7 @@ impl Search {
 }
 
 /// A new node of a type, with values that suit the size of the page and the frame.
-pub fn new_node(kind: &dyn NodeType, page: [u32; 2], frame: i32) -> Node {
+pub fn new_node(kind: &NodeKind, page: [u32; 2], frame: i32) -> Node {
     let mut node = Node::new(kind.id());
     node.kind_version = kind.version();
     let values = kind.starting(page.map(|n| n as f32), frame).into_iter();

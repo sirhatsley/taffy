@@ -1,9 +1,12 @@
 //! Walks a scene at one frame and lists what to draw, front to back.
 
-use crate::compile::{CelShapes, Shapes};
-use crate::color::Swatches;
-use crate::media::{Media, Picture};
-use crate::node::{Data, Eval, GpuValue, Input, MapResult, NodeType, PegValue, Registry, Role, Shown, ValueType, checked_output};
+use crate::compile::Shapes;
+use studio_api::color::Swatches;
+use studio_api::{Media, Picture};
+use studio_api::node::{Data, Eval, GpuValue, Input, MapResult, PegValue, Role, Shown, ValueType};
+use studio_api::host::{CelShapes, Host};
+use crate::registry::{NodeKind, Registry, checked_output};
+use std::ops::RangeInclusive;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -493,7 +496,7 @@ impl<'a> Walker<'a> {
         }
         let matte = self.registry.types[kind].takes_matte().then(|| Box::new(self.matte(id, place, depth)));
         let with = |values, input| Expr::Node { kind, values, live: live.clone(), input, matte: matte.clone() };
-        match self.registry.types[kind].node.role() {
+        match self.registry.types[kind].role() {
             Role::Value => vec![],
             Role::Source => {
                 let mut values = values;
@@ -543,13 +546,13 @@ impl<'a> Walker<'a> {
             self.problems.insert(Problem::new(id, format!("{}@{} is not installed", node.kind, node.kind_version)));
             return None;
         };
-        if self.editing.is_none() && self.registry.types[kind].node.editor_only(&node.params) {
+        if self.editing.is_none() && self.registry.types[kind].editor_only(&node.params) {
             return None;
         }
         let cel = self.cel(id, node, place);
         let shapes = cel.map(|(id, cel)| self.shapes.of(id, cel, node.own.as_deref())).unwrap_or_default();
         let registered = &self.registry.types[kind];
-        let fits = |values: &[GpuValue]| values.iter().map(GpuValue::kind).eq(registered.node.params().iter().map(|p| p.1));
+        let fits = |values: &[GpuValue]| values.iter().map(GpuValue::kind).eq(registered.params().iter().map(|p| p.1));
         let wrong = || Problem::new(id, format!("{} returned the wrong values", node.kind));
         let values = self.eval(id, place, View::default(), &shapes, |node, eval| node.evaluate(eval))?;
         if !fits(&values) {
@@ -582,7 +585,7 @@ impl<'a> Walker<'a> {
     }
 
     /// Lets a node look at its values and inputs.
-    pub fn eval<R>(&mut self, id: &'a Id, place: Place<'a>, view: View, shapes: &CelShapes, f: impl FnOnce(&dyn NodeType, &Eval) -> R) -> Option<R> {
+    pub fn eval<R>(&mut self, id: &'a Id, place: Place<'a>, view: View, shapes: &CelShapes, f: impl FnOnce(&NodeKind, &Eval) -> R) -> Option<R> {
         let node = self.scene.nodes.get(id)?;
         let kind = self.registry.get(&node.kind, node.kind_version)?;
         let picked = kind.settings().iter().filter(|s| matches!(s.input, Input::Peg { seen_from } if node.params.iter().any(|p| p.0 == s.name) || self.value_wires(id).any(|w| w.socket == seen_from)));
@@ -597,19 +600,11 @@ impl<'a> Walker<'a> {
         let brush = brush.and_then(|n| n.own.as_deref());
         let files = self.files;
         let walker = RefCell::new(self);
-        let ask = |name: &str, frame: i32| walker.borrow_mut().input(id, name, frame);
-        let eval = Eval {
-            params: &node.params,
-            time: place.local as f32,
-            frame: place.frame,
-            from: place.block.map_or(0, |b| b.from),
-            page: files.page,
-            rate: files.rate,
-            unit: view.unit,
-            scale: view.scale,
-            pixel: view.pixel,
-            tool,
-            pointer: view.pointer,
+        let ask = |name: &str, frames: RangeInclusive<i32>| {
+            let mut walker = walker.borrow_mut();
+            frames.map(|frame| walker.input(id, name, frame)).collect()
+        };
+        let mut eval = Eval::new(&node.params, Host {
             shapes,
             keys: &node.keys,
             settings: kind.settings(),
@@ -626,7 +621,17 @@ impl<'a> Walker<'a> {
             view: editing,
             scene: Some(scene),
             media: files.media,
-        };
+        });
+        eval.time = place.local as f32;
+        eval.frame = place.frame;
+        eval.from = place.block.map_or(0, |b| b.from);
+        eval.page = files.page;
+        eval.rate = files.rate;
+        eval.unit = view.unit;
+        eval.scale = view.scale;
+        eval.pixel = view.pixel;
+        eval.tool = tool;
+        eval.pointer = view.pointer;
         Some(f(kind, &eval))
     }
 
@@ -760,7 +765,7 @@ impl<'a> Walker<'a> {
             .map_err(|_| if until.is_some() { format!("\"{name}\" isn't in what is connected here") } else { format!("the drawing with \"{name}\" isn't in the picture") })?;
         let registry = self.registry;
         let map = |p: [f32; 2]| {
-            steps.iter().try_fold(p, |p, step: &Step| match registry.types[step.kind].node.to_output(&step.values, p) {
+            steps.iter().try_fold(p, |p, step: &Step| match registry.types[step.kind].to_output(&step.values, p) {
                 MapResult::Point(p) if p.iter().all(|n| n.is_finite()) => Some(p),
                 _ => None,
             })

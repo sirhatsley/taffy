@@ -210,6 +210,7 @@ impl Open {
         let scene = open.editor.scene().clone();
         let look = graph::Look {
             scene: &scene,
+            registry: self.compiler.registry(),
             swatches: self.compiler.swatches(&self.project.color_models),
             frame: 0,
             layer: None,

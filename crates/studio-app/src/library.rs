@@ -7,7 +7,7 @@ use crate::search::{Entry, found};
 use crate::theme;
 use eframe::egui::{self, Align2, FontId, Rect, Sense, Ui, pos2, vec2};
 use std::collections::BTreeSet;
-use studio_compiler::{NodeType, Registry, Role};
+use studio_compiler::{NodeKind, Registry, Role};
 
 const ROW: f32 = 24.0;
 const FAVORITES: &str = "Favorites";
@@ -30,7 +30,7 @@ pub struct Library {
 }
 
 /// The color that tells what a node is for, as in the graph.
-fn color(kind: &dyn NodeType) -> egui::Color32 {
+fn color(kind: &NodeKind) -> egui::Color32 {
     match (kind.role(), kind.in_drawing()) {
         (_, true) | (Role::Source, _) => theme::DRAWING,
         (Role::Value | Role::Composite, _) => theme::GROUP,
@@ -42,7 +42,7 @@ impl Library {
     /// Returns a node that the user wants to add.
     pub fn ui(&mut self, ui: &mut Ui, registry: &Registry) -> Option<Item> {
         let mut add = None;
-        let kinds: Vec<&dyn NodeType> = registry.newest_types().collect();
+        let kinds: Vec<&NodeKind> = registry.newest_types().collect();
         let entries: Vec<Entry> = kinds.iter().map(|k| Entry::of(*k)).collect();
         egui::Frame::NONE.inner_margin(8.0).show(ui, |ui| {
             let search = egui::TextEdit::singleline(&mut self.text).hint_text("Search nodes...").desired_width(f32::INFINITY);
@@ -89,7 +89,7 @@ impl Library {
         add
     }
 
-    fn row(&mut self, ui: &mut Ui, group: &str, kind: &dyn NodeType, add: &mut Option<Item>) {
+    fn row(&mut self, ui: &mut Ui, group: &str, kind: &NodeKind, add: &mut Option<Item>) {
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, kind.label()));
         if !ui.is_rect_visible(rect) {

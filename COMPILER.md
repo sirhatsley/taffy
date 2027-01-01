@@ -1,6 +1,6 @@
 # Graph Compiler
 
-Status: draft 8, 2026-12-29. Companion to `DESIGN.md`. The first version is in `crates/studio-compiler`; `PLAN.md` lists what is missing. WGSL here is simplified.
+Status: draft 8, 2026-12-29. Companion to `DESIGN.md`. The first version is in `crates/studio-api`, `crates/studio-nodes` and `crates/studio-compiler`; `PLAN.md` lists what is missing. WGSL here is simplified.
 
 ## 1. Job
 
@@ -104,18 +104,42 @@ fn sample(p: vec2f, ctx: Ctx) -> vec4f {
 
 A node can also list settings, each with a name and a default, and either a range or an on-off switch. The graph view shows them on the node.
 
+### The API, and who can use it
+
+| Crate | Contents | Can use |
+|---|---|---|
+| `studio-api` | What a node is: `NodeType`, `Description`, `Interact`, `Eval`, shapes, colors and helpers | The data model |
+| `studio-nodes` | The nodes and color pickers that come with the program | Only `studio-api` |
+| `studio-compiler` | The registry, and turning scenes into shaders | Both |
+
+So a built-in node can't do anything that a plugin can't: it wouldn't compile. If a node needs more, `studio-api` has to offer it to everyone.
+
+A node type has three parts:
+
+- **`describe()`** returns a `Description`: everything that never changes, such as the name, the settings, the inputs, the tools and the shader. It is data, without any code in it. The registry asks once, and hands out a `NodeKind` with all of it.
+- **`NodeType`** has what a picture needs: `evaluate`, `area`, `to_input`, `output` and so on.
+- **`Interact`** has what the user does with the selected node: handles, tools, buttons, copying. `interact()` returns it, and a node without any of this leaves it out.
+
+It is meant to grow without breaking nodes. Start a description with `Description::new`, and other results with `Default`. Kinds of things that a node receives, such as `Action` and `Done`, can become more, so a node ignores the ones that it doesn't know. `studio_api::VERSION` counts what was added.
+
+To test a node alone, make an `Eval` with `Eval::new(&params, Host::default())` and change what matters in it. `displace.rs` has an example.
+
+### Versions
+
+Scenes save the version of each node. A node changes when its type has a new version without the old one, such as after a plugin was updated. `Description::upgrades` then says how, for each older version: `Rename`, `Scale`, `Default` and `Remove`. They reach settings, keyframes and wires. `Scene::with_catalog` applies them to a scene that was just read, `studio_model::upgrade` gives them as a change that can be undone, and presets are updated when they are used. While the old version is still there, nothing changes.
+
 ### Controls
 
 What the user sees over the picture is part of the node type, so plugins have the same means as built-in nodes:
 
 - **Settings** declare a control: a slider, a field, or none. A number can have keyframes, unless it is a count such as a number of rows. `Eval::number` returns the value on the current frame, so the node does nothing for it.
 - **Lines and handles** come from `overlay(eval)`, at positions in the node's output. When a handle is dragged, `drag(eval, drag)` returns what to change. The program maps positions through the nodes that follow, draws everything, and adds keyframes to numbers that are animated.
-- **Tools** are listed in `tools()`, each with an icon made of lines, a letter, and settings of its own, such as a brush size. The program shows them, keeps their values, and passes on what the pen does, with its **pressure**. There are two ways to receive it:
+- **Tools** are listed in `tools`, each with an icon made of lines, a letter, and settings of its own, such as a brush size. The program shows them, keeps their values, and passes on what the pen does, with its **pressure**. There are two ways to receive it:
   - `gesture(eval)` returns an object that gets every position from a press to a release, can show a preview, and makes one change at the end. Brushes and erasers work like this. The preview is asked for in every redraw, so a brush can go on while the pen is still. It can also change the node's settings, which is how the Displacement Brush shows its work.
   - `pointer(eval, pointer)` receives presses, drags, double presses, Enter and Esc one by one, and can change something each time.
-- **Presets** are ready-made settings for tools, from `presets()`, such as brushes. A tool with more settings than fit beside it lists them in `more`, under headings. The Brushes panel shows both, and gets its pictures from `sample(tool, values, ink, size)`. `Changes::settings` gives a tool new values, such as those picked up from a stroke. Settings in `keeps` belong to the hand, so presets leave them alone.
+- **Presets** are ready-made settings for tools, from `presets`, such as brushes. A tool with more settings than fit beside it lists them in `more`, under headings. The Brushes panel shows both, and gets its pictures from `sample(tool, values, ink, size)`. `Changes::settings` gives a tool new values, such as those picked up from a stroke. Settings in `keeps` belong to the hand, so presets leave them alone.
 - A tool with `draws` can start a new drawing on an empty or held frame. One with `stays` remains picked when another node of the same type is selected. With `returns`, as erasers have, its letter goes back to the tool before when it is already used. `first_tool` starts one by itself. `Eval::tool` tells `evaluate` as well, so the node can show the drawing without the effect.
-- **The [ and ] keys** go to `resize(tool, values, to)`, whatever tool is used. It returns new values for settings of the tools. By default, that is the `size` of the tool, or of the node's first tool with one. If it returns nothing, the Brush node gets the key instead.
+- **The [ and ] keys** go to `resize(tool, values, to)`, whatever tool is used. It returns new values for settings of the tools. With `None`, that is the `size` of the tool, or of the node's first tool with one. If there is nothing to change, the key goes to the drawing's node with brushes.
 - **Fields** are buttons, names and notes that aren't settings, such as "Generate lines" or the names of pegs.
 - **Lists** are settings with many numbers that a tool changes and that move together (`Setting::list`), such as the grid of the Displacement Brush. `Eval::list` returns the numbers on the current frame, and `Changes::list` changes them. One keyframe holds the whole list.
 - **Jobs** are for work that takes a while. A field or tool returns `Changes::job`, the program does it in the background, and `done(eval, result)` turns the result into changes. Finding mouths for a voice is the only one so far.
@@ -123,25 +147,27 @@ What the user sees over the picture is part of the node type, so plugins have th
 - **Saved data** is anything a tool wants to keep, such as a drawn curve. `Changes::save` stores it with the node, and `Eval::value` reads it.
 - **More numbers**, from `more_numbers(eval)`, are for a node with as many as the user makes, such as points. They can have keyframes like settings, and get one keyframe button together.
 - **Starting values** can depend on the size of the page, such as a pivot in the middle, and on the frame.
-- **Headings:** `group()` is the heading in the lists of nodes to add. Any name works, so a plugin can make its own. `about()` says what the node does in a sentence, for the Node Library.
+- **Conditions:** `Section::matters` says when a heading with settings of a tool does anything, such as only for one kind of tip.
+- **Following pegs:** `follows` puts the node in the menu of the picture, with a question for each peg that it needs.
+- **Headings:** `group` is the heading in the lists of nodes to add. Any name works, so a plugin can make its own. `about` says what the node does in a sentence, for the Node Library.
 
-- **Parts of a drawing:** a node with `in_drawing()` has drawings, as Brush and Fill do. In the group of a drawing it has the same cels as the others, so the same timing. Anywhere else it uses the ones of the Brush that it gets its timing from. `Eval::art` finds the right art, also for a node that has its own.
-- **Strokes in another way:** a node with `shows_strokes()` takes over the strokes that are connected to it, as Draw On does. The node they come from then shows only a stroke that is still being drawn.
+- **Parts of a drawing:** a node with `in_drawing` has drawings, as Brush and Fill do. In the group of a drawing it has the same cels as the others, so the same timing. Anywhere else it uses the ones of the Brush that it gets its timing from. `Eval::art` finds the right art, also for a node that has its own. `goes` says where such a node goes in a drawing that it is added to, such as in front or at the back.
+- **Strokes in another way:** a node with `shows_strokes` takes over the strokes that are connected to it, as Draw On does. The node they come from then shows only a stroke that is still being drawn.
 - **Only for editing:** a node with `editor_only(params)` is left out unless the program calls `Compiler::set_editing`. Exports don't, so they can't include it by mistake.
-- **View options:** `view_options()` lists switches for the View menu, such as "Sketches". `Eval::shows` reads one. They belong to the user, not to the scene, and exports use the defaults.
+- **View options:** `view_options` lists switches for the View menu, such as "Sketches". `Eval::shows` reads one. They belong to the user, not to the scene, and exports use the defaults.
 
-- **What tools start with:** `tool_starting(colors, params)` gives the first settings of the tools, which can come from settings of the node. `Setting::swatch` and `Setting::preset` are made for that: a color and a brush that nothing can be connected to. `tool_defaults()` names the settings that count. Nodes that have the same values there share the settings of their tools, and others have their own.
+- **What tools start with:** `tool_starting(colors, params)` gives the first settings of the tools, which can come from settings of the node. `Setting::swatch` and `Setting::preset` are made for that: a color and a brush that nothing can be connected to. `tool_defaults` names the settings that count. Nodes that have the same values there share the settings of their tools, and others have their own.
 - **Several nodes of a type in a drawing:** `tool_key(params, tool)` can give the same tool another letter, depending on the node's settings, and `title(params)` another name. This is how S goes to a Brush that is a sketch, and B to the others.
 
-The brush, eraser, peg, fill and line tools are part of the Brush, Drawing Pegs and Fill nodes, in `crates/studio-compiler/src/drawing`. The program itself only knows how to move the view.
+The brush, eraser, peg, fill and line tools are part of the Brush, Drawing Pegs and Fill nodes, in `crates/studio-nodes/src/drawing`. The program itself only knows how to move the view.
 
 ### Values and pegs
 
-`inputs()` and `outputs()` list sockets for values, and `output(eval, name)` works one out. In `Eval`, `number`, `point`, `color` and `peg` return what is connected, or the node's own value. `number_on` and `peg_on` do so on any frame of the scene. Values are only worked out when something asks, and are kept until the scene changes, together with any problems on the way. An output must give the type that the node lists for it: anything else counts as nothing, and is reported. `pegs.rs`, `path.rs` and `values.rs` have examples. A node in a drawing can also give only values, as Drawing Pegs does. Its output has the type `Pegs`, which only a setting for a peg and a composite take. The compiler finds the place of the one that is chosen itself, so such a node has nothing to work out.
+`inputs` and `outputs` list sockets for values, and `output(eval, name)` works one out. In `Eval`, `number`, `point`, `color` and `peg` return what is connected, or the node's own value. `number_on` and `peg_on` do so on any frame of the scene, and `numbers_on`, `pegs_on` and `inputs_on` on many at once. Use those in a loop: each question costs something, above all for code that runs apart from the program. Values are only worked out when something asks, and are kept until the scene changes, together with any problems on the way. An output must give the type that the node lists for it: anything else counts as nothing, and is reported. `pegs.rs`, `path.rs` and `values.rs` have examples. A node in a drawing can also give only values, as Drawing Pegs does. Its output has the type `Pegs`, which only a setting for a peg and a composite take. The compiler finds the place of the one that is chosen itself, so such a node has nothing to work out.
 
 ### The catalog
 
-The commands that change a scene are in `studio-model`, which doesn't know the node types. They get what they need from `Registry::catalog()`: the inputs and outputs of each type, whether it makes a picture, and whether it belongs in drawings. The program hands it over with `Editor::set_catalog`. So a plugin gets the same wires as a node that comes with the program, and never needs its ID in a list there.
+The commands that change a scene are in `studio-model`, which doesn't know the node types. They get what they need from `Registry::catalog()`: the inputs and outputs of each type, whether it makes a picture, whether it belongs in drawings and where, and how older versions are updated. The program hands it over with `Editor::set_catalog`. So a plugin gets the same wires as a node that comes with the program, and never needs its ID in a list there.
 
 - A wire must fit: `connect_value` refuses an input or an output that a node doesn't have, and types that don't go together.
 - A node whose type isn't installed keeps its wires, but gets no new ones.
@@ -156,7 +182,7 @@ A picker (`ColorPicker` in `color.rs`) turns its saved values into a color, and 
 
 A value for the shader can also be a **list of numbers** (`GpuType::Numbers`), worked out on the CPU for each frame. It goes into the parameters buffer after the node's own values. This is how a curve or a mesh reaches the shader.
 
-`crates/studio-compiler/src/effects` has four examples that use nothing but this interface: `boil.rs` is the shortest, `curve.rs` and `mesh.rs` use all of it.
+`crates/studio-nodes/src/effects` has four examples that use nothing but this interface: `boil.rs` is the shortest, `curve.rs` and `mesh.rs` use all of it.
 
 ### A second picture
 
@@ -166,7 +192,7 @@ A node with an input called `matte` of the type `Image` can read a second pictur
 
 Besides `random` and the lists, there are `to_display` and `from_display` between linear light and what a screen gets, `luminance`, `noise_at`, which is smooth, and `random_at`, which gives two numbers to each cell of a pattern. Changes such as contrast look even to the eye on display values.
 
-`effects/simple.rs` makes a node from only its settings and its shader. Every setting is a parameter with the same name. Most nodes in `color.rs` and `filter.rs` are a few lines each. `effects/warp.rs` does the same for nodes that show each point somewhere else, with the formula once for the shader and once for tools. A test in `studio-render/tests/warps.rs` compares the two at every pixel, so add new ones there.
+`Simple` in `studio-api` makes a node from only its settings and its shader. Every setting is a parameter with the same name. Most nodes in `color.rs` and `filter.rs` are a few lines each. `Warp` does the same for nodes that show each point somewhere else, with the formula once for the shader and once for tools. A test in `studio-render/tests/warps.rs` compares the two at every pixel, so add new ones there.
 
 ### Pictures from files
 
@@ -174,7 +200,7 @@ A node asks for a file, one of a sequence, or a frame of a video with `Eval::pic
 
 - The compiler doesn't read files. `Compiler::set_media` gives it something that does: `studio_media::Library`. In the editor, what isn't read yet comes back as waiting, and the frame is compiled again once it is there. For finished pictures, `Library::waiting` waits for every file.
 - A file that can't be found or read gives a picture that says so, and a problem on the frame.
-- **Asking for files:** a field returns `Job::Files`, the program shows the dialog and copies what was picked, and `done` gets `Done::Files`. A node with `imports()` also gets the switch to refer to files instead.
+- **Asking for files:** a field returns `Job::Files`, the program shows the dialog and copies what was picked, and `done` gets `Done::Files`. A node that lists the kinds of files it shows in `files` also gets the switch to refer to files instead, and importing such a file uses the first node that isn't in a drawing and lists its kind.
 - `Changes::pictures` puts files on this frame and the ones after it, `Changes::length` changes the block, and `Changes::from` its offset, which is `Eval::from`.
 
 ### Choosing drawings

@@ -98,7 +98,7 @@ Keyframes, cel lists, and the layers in a group are measured from the start of t
 
 ### Animating on twos
 
-A scene can change its rate at any frame. "On twos" from frame 9 means that frames 9 and 10 show the picture of frame 9, frames 11 and 12 that of frame 11, and so on until the next change. This holds everything, including keyframes, and leaves blocks and cels where they are.
+A Hold node keeps showing the pictures that it gets. "On twos" from a marker on frame 9 means that frames 9 and 10 show the picture of frame 9, frames 11 and 12 that of frame 11, and so on until the next marker. What is before the node is asked for that frame, so its keyframes and springs are held as well, and blocks and cels stay where they are. Its markers are keyframes, and count from the start of its block, or of the scene if it is only in the graph.
 
 ## 7. Automatic wiring
 

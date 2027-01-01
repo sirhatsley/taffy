@@ -227,6 +227,12 @@ impl Kernel {
         Ok(kernel)
     }
 
+    /// Whether it can read `ctx.time`, or passes the context on to something that can.
+    pub fn uses_time(&self) -> bool {
+        let time = |tokens: &[Token]| tokens.windows(2).any(|t| t[0].text() == "." && t[1].text() == "time");
+        time(&self.helpers) || time(&self.body)
+    }
+
     pub fn helpers(&self, prefix: &str) -> String {
         self.rename(&self.helpers, prefix, &[None, None])
     }

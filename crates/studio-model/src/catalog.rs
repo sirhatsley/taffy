@@ -70,6 +70,9 @@ pub struct NodeInfo {
     pub makes_picture: bool,
     /// Whether it has drawings, or shows those of another node.
     pub in_drawing: bool,
+    /// The settings whose keyframes are markers. Each one lasts until the next, so
+    /// they have no types.
+    pub marked: Vec<String>,
 }
 
 impl NodeInfo {
@@ -115,6 +118,10 @@ impl Scene {
     /// Whether a type of node has the pegs of drawings.
     pub fn has_drawing_pegs(&self, kind: &str) -> bool {
         self.catalog.newest(kind).map_or(kind == DRAWING_PEG, |i| i.in_drawing && i.output(PEGS) == Some(ValueType::Pegs))
+    }
+    /// Whether the keyframes of a setting are markers.
+    pub fn is_marked(&self, node: &Node, setting: &str) -> bool {
+        self.catalog.of(node).is_some_and(|i| i.marked.iter().any(|m| m == setting))
     }
     /// Whether something is an effect, which changes the picture that it gets.
     pub fn is_effect(&self, id: &Id) -> bool {

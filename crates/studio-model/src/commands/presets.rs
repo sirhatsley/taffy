@@ -18,6 +18,10 @@ pub const PEG: &str = "core.peg";
 /// such moments without a drawing.
 pub const TIMED_TRANSFORM: &str = "core.timedTransform";
 pub const TIMING_MARKS: &str = "core.timingMarks";
+/// The node that animates on twos and so on, and its setting for how many frames each
+/// picture stays.
+pub const HOLD: &str = "core.hold";
+pub const HOLD_FOR: &str = "frames";
 /// The output of that node, and the setting whose keyframes are the marks.
 pub const MARKS: &str = "marks";
 

@@ -12,7 +12,7 @@ use std::io::BufWriter;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use studio_compiler::{Compiler, Image as Model, Media, Registry};
+use studio_compiler::{Compiler, Frame, Image as Model, Media, Registry};
 use studio_model::{ColorModel, Id, Scene};
 use studio_render::{Image, Renderer, View};
 use studio_sound::{Audio, Track, sample_at, write_wav};
@@ -186,7 +186,7 @@ pub fn export(job: &Job, renderer: &mut Renderer, mut progress: impl FnMut(usize
                 return Ok(Done { cancelled: true, problems });
             }
             let scene = &job.scenes[*i];
-            if last.is_none_or(|(before, _)| before != *i) {
+            if last.as_ref().is_none_or(|(before, _)| before != i) {
                 compiler.prepare(scene);
             }
             // Each frame has the samples up to the next one in the whole video,
@@ -194,11 +194,6 @@ pub fn export(job: &Job, renderer: &mut Renderer, mut progress: impl FnMut(usize
             let next = sample_at(done as i64 + 1, job.frame_rate);
             let heard = tracks[*i].mix_16(sample_at((*frame).into(), job.frame_rate), (next - at) as usize);
             at = next;
-            let shown = (*i, scene.shown_frame(*frame));
-            if last == Some(shown) {
-                writer.again(&heard)?;
-                continue;
-            }
             let compiled = compiler.compile(scene, &job.color_models, *frame);
             for p in &compiled.problems {
                 let text = p.to_string();
@@ -206,9 +201,14 @@ pub fn export(job: &Job, renderer: &mut Renderer, mut progress: impl FnMut(usize
                     problems.push(text);
                 }
             }
+            // A picture that is held only has to be drawn once.
+            if last.as_ref().is_some_and(|(before, picture): &(usize, Frame)| before == i && picture.is_same_picture(&compiled)) {
+                writer.again(&heard)?;
+                continue;
+            }
             let image = renderer.render(&compiler, &compiled, &view, job.samples).map_err(|e| e.to_string())?;
             writer.picture(&image, &heard)?;
-            last = Some(shown);
+            last = Some((*i, compiled));
         }
         Ok(Done { cancelled: false, problems })
     };

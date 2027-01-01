@@ -124,7 +124,7 @@ pub fn write(dir: &Path) -> Result<()> {
     let k = &palette(&mut project);
     let mut e = Editor::new(Scene::new("Run cycle", LENGTH));
     let e = &mut e;
-    act(e, |s| cmd::set_rate(s, 0, 2))?;
+    act(e, |s| Ok(cmd::hold_all(s, &[(0, 2)])?.0))?;
 
     // New rows go in front, so everything is added from back to front.
     let place = put_in(e, |s| cmd::add_group(s, &Id::root(), "Background"))?;

@@ -1670,7 +1670,8 @@ impl Graph {
             style.spacing.button_padding = vec2(4.0, 0.0) * zoom;
             let (response, value) = match setting.input {
                 Input::Number { default, min, max, speed } => {
-                    let animated = now.as_ref().and_then(|e| node.animated(setting.name, When { time: e.frame as f32, now: e.now as f32, looped: e.looped }));
+                    let marker = now.as_ref().filter(|_| setting.marked.is_some()).and_then(|e| look.swatches.registry().numbers(e).into_iter().find(|n| n.0 == setting.name)).map(|n| n.2);
+                    let animated = marker.or_else(|| now.as_ref().and_then(|e| node.animated(setting.name, When { time: e.frame as f32, now: e.now as f32, looped: e.looped })));
                     let before = animated.or(stored.and_then(|v| v.as_float().ok())).unwrap_or(default);
                     if let Some(effect) = now.as_ref().filter(|_| setting.animates) {
                         // A diamond at the edge shows and changes keyframes.
@@ -1693,7 +1694,7 @@ impl Graph {
                         .speed(speed)
                         .range(min..=max)
                         .clamp_existing_to_range(false)
-                        .max_decimals(if setting.animates { 3 } else { 0 })
+                        .max_decimals(if setting.animates && setting.marked.is_none() { 3 } else { 0 })
                         .update_while_editing(false);
                     (inner.add_sized(place.size(), drag), (value != before).then(|| cmd::set_values(scene, id, &[(setting.name, value)], now.map(|e| e.frame))))
                 }
@@ -2122,6 +2123,11 @@ fn check(level: &Level, from: usize, to: usize) -> Result<(), String> {
 fn cross(a: [Pos2; 2], b: [Pos2; 2]) -> bool {
     let side = |l: [Pos2; 2], p: Pos2| (l[1] - l[0]).rot90().dot(p - l[0]);
     side(a, b[0]) * side(a, b[1]) <= 0.0 && side(b, a[0]) * side(b, a[1]) <= 0.0 && a[0] != a[1] && b[0] != b[1]
+}
+
+/// Whether anything holds pictures, so that not everything is on the same frame.
+pub fn holds(registry: &Registry, scene: &Scene) -> bool {
+    scene.nodes.values().any(|n| registry.get(&n.kind, n.kind_version).is_some_and(|k| k.role() == Role::Retime))
 }
 
 #[cfg(test)]

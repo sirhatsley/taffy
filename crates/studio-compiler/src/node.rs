@@ -21,6 +21,9 @@ pub enum Role {
     /// if changing layers separately gives the same result as changing them
     /// together, as with a transform.
     PerLayer,
+    /// The same, but its input can be from another frame, which
+    /// [`NodeType::input_frame`] says. The nodes before it notice nothing of this.
+    Retime,
     /// Needs its whole input at once, and returns a single layer.
     Flatten,
     /// Puts its inputs on top of each other without changing them. They stay
@@ -197,8 +200,29 @@ pub struct Setting {
     pub control: Control,
     /// Whether it can have keyframes.
     pub animates: bool,
+    /// What its keyframes are called, if they are markers. See [`Setting::marked`].
+    pub marked: Option<Marks>,
     /// More about it, for the user. May be empty.
     pub hint: &'static str,
+}
+
+/// How the timeline shows a setting whose keyframes are markers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Marks {
+    /// The usual values and what they are called, which the menu offers.
+    pub names: &'static [(f32, &'static str)],
+    /// What other values are called, with `#` for the number.
+    pub other: &'static str,
+    /// Whether the number is a step in frames. The timeline shows where each one starts.
+    pub steps: bool,
+}
+
+impl Marks {
+    /// What a value is called.
+    pub fn name(&self, value: f32) -> String {
+        let found = self.names.iter().find(|(v, _)| *v == value).map(|n| n.1.to_string());
+        found.unwrap_or_else(|| self.other.replace('#', &((value * 1000.0).round() / 1000.0).to_string()))
+    }
 }
 
 /// How a setting is changed.
@@ -276,49 +300,49 @@ impl Setting {
     /// A number between two limits, such as an opacity.
     pub const fn slider(name: &'static str, label: &'static str, default: f32, min: f32, max: f32) -> Setting {
         let speed = (max - min) / 200.0;
-        Setting { name, label, input: Input::Number { default, min, max, speed }, control: Control::Slider, animates: true, hint: "" }
+        Setting { name, label, input: Input::Number { default, min, max, speed }, control: Control::Slider, animates: true, marked: None, hint: "" }
     }
     /// A number without real limits, such as a position.
     pub const fn number(name: &'static str, label: &'static str, default: f32, speed: f32) -> Setting {
         let input = Input::Number { default, min: -100_000.0, max: 100_000.0, speed };
-        Setting { name, label, input, control: Control::Field, animates: true, hint: "" }
+        Setting { name, label, input, control: Control::Field, animates: true, marked: None, hint: "" }
     }
     pub const fn switch(name: &'static str, label: &'static str, default: bool) -> Setting {
-        Setting { name, label, input: Input::Switch { default }, control: Control::Field, animates: false, hint: "" }
+        Setting { name, label, input: Input::Switch { default }, control: Control::Field, animates: false, marked: None, hint: "" }
     }
     /// A whole number that stays the same for the whole animation, such as a
     /// number of rows.
     pub const fn count(name: &'static str, label: &'static str, default: f32, min: f32, max: f32) -> Setting {
         let input = Input::Number { default, min, max, speed: 0.05 };
-        Setting { name, label, input, control: Control::Field, animates: false, hint: "" }
+        Setting { name, label, input, control: Control::Field, animates: false, marked: None, hint: "" }
     }
     /// A size, on a slider with more room for small ones.
     pub const fn size(name: &'static str, label: &'static str, default: f32, min: f32, max: f32) -> Setting {
         Setting { control: Control::Logarithmic, ..Setting::slider(name, label, default, min, max) }
     }
     pub const fn choice(name: &'static str, label: &'static str, options: &'static [&'static str]) -> Setting {
-        Setting { name, label, input: Input::Choice { options }, control: Control::Field, animates: false, hint: "" }
+        Setting { name, label, input: Input::Choice { options }, control: Control::Field, animates: false, marked: None, hint: "" }
     }
     pub const fn color(name: &'static str, label: &'static str, default: [f32; 4]) -> Setting {
-        Setting { name, label, input: Input::Color { default }, control: Control::Field, animates: false, hint: "" }
+        Setting { name, label, input: Input::Color { default }, control: Control::Field, animates: false, marked: None, hint: "" }
     }
     pub const fn peg(name: &'static str, label: &'static str) -> Setting {
-        Setting { name, label, input: Input::Peg { seen_from: "" }, control: Control::Field, animates: false, hint: "" }
+        Setting { name, label, input: Input::Peg { seen_from: "" }, control: Control::Field, animates: false, marked: None, hint: "" }
     }
     /// Numbers that a tool changes, and that move together. See [`Input::List`].
     pub const fn list(name: &'static str, label: &'static str) -> Setting {
-        Setting { name, label, input: Input::List, control: Control::Field, animates: true, hint: "" }
+        Setting { name, label, input: Input::List, control: Control::Field, animates: true, marked: None, hint: "" }
     }
     pub const fn sound(name: &'static str, label: &'static str) -> Setting {
-        Setting { name, label, input: Input::Sound, control: Control::Field, animates: false, hint: "" }
+        Setting { name, label, input: Input::Sound, control: Control::Field, animates: false, marked: None, hint: "" }
     }
     /// A color that a tool starts with. See [`Input::Swatch`].
     pub const fn swatch(name: &'static str, label: &'static str, default: [f32; 4]) -> Setting {
-        Setting { name, label, input: Input::Swatch { default }, control: Control::Field, animates: false, hint: "" }
+        Setting { name, label, input: Input::Swatch { default }, control: Control::Field, animates: false, marked: None, hint: "" }
     }
     /// What else a tool starts with, such as a brush. See [`Input::Preset`].
     pub const fn preset(name: &'static str, label: &'static str, tool: &'static str, presets: &'static [ToolPreset]) -> Setting {
-        Setting { name, label, input: Input::Preset { tool, presets }, control: Control::Field, animates: false, hint: "" }
+        Setting { name, label, input: Input::Preset { tool, presets }, control: Control::Field, animates: false, marked: None, hint: "" }
     }
     /// For a peg: takes its position from an image input with this name, if
     /// something is connected to it.
@@ -327,6 +351,12 @@ impl Setting {
     }
     pub const fn hint(self, hint: &'static str) -> Setting {
         Setting { hint, ..self }
+    }
+    /// A number whose keyframes are markers: each one lasts until the next, and the
+    /// timeline shows that as a stretch. Before the first marker, it is the value
+    /// that the setting has without any.
+    pub const fn marked(self, marks: Marks) -> Setting {
+        Setting { animates: true, marked: Some(marks), ..self }
     }
     /// The same setting without a control over the picture.
     pub const fn hidden(self) -> Setting {
@@ -981,6 +1011,19 @@ pub trait NodeType: Send + Sync {
         Changes::none()
     }
 
+    /// Markers that a new node gets on the frame where it is added: settings made with
+    /// [`Setting::marked`], and their values.
+    fn starting_markers(&self) -> &[(&str, f32)] {
+        &[]
+    }
+
+    /// For [`Role::Retime`]: the frame of the scene that its input is from, such as an
+    /// earlier one to hold it. Everything before the node is worked out as if it were
+    /// that frame, and tools that work there change what that frame has.
+    fn input_frame(&self, eval: &Eval) -> i32 {
+        eval.frame
+    }
+
     /// The values `evaluate` returns, which the shader reads as `params.<name>`.
     fn params(&self) -> &[(&str, GpuType)] {
         &[]
@@ -1057,6 +1100,7 @@ pub struct Eval<'a> {
     pub pointer: Option<[f32; 2]>,
     pub(crate) shapes: &'a CelShapes,
     pub(crate) keys: &'a BTreeMap<String, Vec<Key>>,
+    pub(crate) settings: &'a [Setting],
     /// The length of the content, if it repeats.
     pub(crate) looped: Option<i32>,
     pub(crate) cel: Option<&'a Arc<Cel>>,
@@ -1133,6 +1177,12 @@ impl<'a> Eval<'a> {
             return n;
         }
         let time = self.time + (i64::from(frame) - i64::from(self.frame)) as f32;
+        if self.settings.iter().any(|s| s.marked.is_some() && s.name == name) && self.keys.get(name).is_some_and(|k| !k.is_empty()) {
+            if let Some(marker) = self.marker(name, time) {
+                return marker.value;
+            }
+            return self.value(name).and_then(|v| v.as_float().ok()).unwrap_or(default);
+        }
         if let Some(value) = self.keys.get(name).and_then(|keys| value_at(keys, When { time, now: frame as f32, looped: self.looped })) {
             return value;
         }
@@ -1203,6 +1253,17 @@ impl<'a> Eval<'a> {
         // In content that repeats, that can be in the round before.
         let local = before.or_else(|| Some(keys.last()?.frame.saturating_sub(self.looped?)))?;
         Some(self.frame.saturating_sub(time.saturating_sub(local)))
+    }
+    /// The marker that counts at a time. Each round of content that repeats is by
+    /// itself.
+    fn marker(&self, name: &str, time: f32) -> Option<&'a Key> {
+        self.keys.get(name)?.iter().rev().find(|k| k.frame as f32 <= time)
+    }
+    /// The frame of the scene since when a setting made with [`Setting::marked`] has
+    /// what it has now: that of its marker, or else where its content starts.
+    pub fn marked_since(&self, name: &str) -> i32 {
+        let since = self.marker(name, self.time).map_or(0, |k| k.frame);
+        self.frame.saturating_sub((self.time.floor() as i32).saturating_sub(since))
     }
     /// How many keyframes a setting has.
     pub fn key_count(&self, name: &str) -> usize {
@@ -1338,6 +1399,7 @@ impl Registry {
             pointer: None,
             shapes,
             keys: &node.keys,
+            settings: kind.settings(),
             looped,
             cel: None,
             cel_id: None,
@@ -1367,6 +1429,7 @@ impl Registry {
                 takes_picture: !matches!(node.role(), Role::Source | Role::Value),
                 makes_picture: node.role() != Role::Value,
                 in_drawing: node.in_drawing(),
+                marked: node.settings().iter().filter(|s| s.marked.is_some()).map(|s| s.name.to_string()).collect(),
             };
             out.add(node.id(), node.version(), info);
         }

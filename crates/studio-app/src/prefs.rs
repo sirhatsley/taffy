@@ -115,8 +115,8 @@ impl Prefs {
         all.push(("workspaces".into(), self.workspaces.write()));
         all.push(("recent".into(), Value::Array(self.recent.iter().filter_map(|p| p.to_str()).map(Value::text).collect())));
         all.extend(self.rhubarb.as_ref().and_then(|p| Some(("rhubarb".into(), Value::text(p.to_str()?)))));
-        let Shows { rates, markers, layer_onion, keys, reserve } = self.timeline;
-        let shows = switches(&[("frameRates", rates), ("onionMarkers", markers), ("onionOnLayers", layer_onion), ("keyframeRows", keys), ("keepRoom", reserve)]);
+        let Shows { markers, layer_onion, keys, reserve } = self.timeline;
+        let shows = switches(&[("onionMarkers", markers), ("onionOnLayers", layer_onion), ("keyframeRows", keys), ("keepRoom", reserve)]);
         all.push(("timeline".into(), Value::Object(shows)));
         let o = &self.onion;
         let mut onion = switches(&[("on", o.on), ("onlyLayer", o.only_layer)]);
@@ -144,7 +144,6 @@ fn switches(all: &[(&str, bool)]) -> Object {
 fn read_shows(v: Value) -> json::Result<Shows> {
     let (mut f, old) = (Fields::new(v)?, Shows::default());
     Ok(Shows {
-        rates: f.read_or("frameRates", old.rates, |v| v.as_bool())?,
         markers: f.read_or("onionMarkers", old.markers, |v| v.as_bool())?,
         layer_onion: f.read_or("onionOnLayers", old.layer_onion, |v| v.as_bool())?,
         keys: f.read_or("keyframeRows", old.keys, |v| v.as_bool())?,
@@ -186,7 +185,7 @@ mod tests {
     #[test]
     fn settings_survive_and_missing_ones_are_the_default() {
         let onion = onion::Settings { on: true, only_layer: true, relative: vec![Marker { at: -5, opacity: Some(0.25) }, Marker::new(2)], opacity: 30.0, before: [1, 2, 3], after: [4, 5, 255] };
-        let timeline = Shows { rates: true, markers: false, layer_onion: false, keys: false, reserve: true };
+        let timeline = Shows { markers: false, layer_onion: false, keys: false, reserve: true };
         let own = Own { kind: "core.stroke".into(), tool: "brush".into(), name: "Mine".into(), values: vec![("size".into(), Value::float(3.0))] };
         let brushes = Kept { own: vec![own], favorites: ["Charcoal".to_string()].into() };
         let options = [("acme.guides".to_string(), false)].into();

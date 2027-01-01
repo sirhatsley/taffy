@@ -259,14 +259,22 @@ impl Viewport {
         let unit = 1.0 / self.zoom;
         let origin = [self.center.x - size[0] as f32 * unit / 2.0, self.center.y - size[1] as f32 * unit / 2.0];
         let view = View { origin, pixel_size: unit, size };
-        let key = (source.scene.shown_frame(player.frame()), source.version);
+        let key = (player.frame(), source.version);
         let changed = self.frame.as_ref().is_none_or(|(k, _)| *k != key);
         if changed {
             let frame = match source.live {
                 None => source.compiler.compile(source.scene, source.colors, key.0),
                 Some((cel, stroke)) => source.compiler.compile_live(source.scene, source.colors, key.0, cel, stroke),
             };
-            self.frame = Some((key, Arc::new(frame)));
+            // A picture that is held is there already.
+            match &mut self.frame {
+                Some((old, same)) if old.1 == key.1 && same.problems == frame.problems && same.is_same_picture(&frame) => {
+                    let old = std::mem::replace(old, key);
+                    self.drawn.iter_mut().filter(|d| d.0 == old).for_each(|d| d.0 = key);
+                    self.picture_key = self.picture_key.map(|k| if k == old { key } else { k });
+                }
+                last => *last = Some((key, Arc::new(frame))),
+            }
         }
         let Some((_, frame)) = &self.frame else { return Ok(false) };
         // Building a shader can take the graphics driver seconds. The last frame

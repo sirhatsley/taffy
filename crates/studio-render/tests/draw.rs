@@ -473,7 +473,7 @@ fn color_nodes_do_nothing_at_first_and_then_what_they_say() {
 fn every_node_can_be_drawn() {
     let mut r = Renderer::new().unwrap();
     let registry = Registry::builtin();
-    let kinds: Vec<String> = registry.types().filter(|t| matches!(t.role(), Role::PerLayer | Role::Flatten)).map(|t| t.id().to_string()).collect();
+    let kinds: Vec<String> = registry.types().filter(|t| matches!(t.role(), Role::PerLayer | Role::Retime | Role::Flatten)).map(|t| t.id().to_string()).collect();
     assert!(kinds.len() > 50);
     for kind in kinds {
         let got = through(&mut r, &kind, &[], [0.6, 0.2, 0.1, 1.0]);
@@ -490,6 +490,24 @@ fn made(r: &mut Renderer, kind: &str, params: &[(&str, Vec<f32>)]) -> Image {
     let image = r.render(&compiler, &frame, &View { origin: [0.0; 2], pixel_size: 4.0, size: [100, 100] }, 8).unwrap();
     assert!(image.pixels.iter().flatten().all(|n| n.is_finite()), "{kind}");
     image
+}
+
+/// Noise is another one on every frame, which only its shader knows.
+#[test]
+fn a_shader_that_moves_by_itself_can_be_held() {
+    let mut r = Renderer::new().unwrap();
+    let mut e = editor();
+    modifier_with(&mut e, None, "core.noise", &[]);
+    let mut shown = |e: &Editor, frame: i32| {
+        let mut compiler = Compiler::new(Registry::builtin());
+        let frame = compiler.compile(e.scene(), &BTreeMap::new(), frame);
+        r.render(&compiler, &frame, &View { origin: [0.0; 2], pixel_size: 4.0, size: [40, 40] }, 2).unwrap().pixels
+    };
+    assert!(shown(&e, 0) != shown(&e, 1));
+    let hold = cmd::hold_all(e.scene(), &[(0, 2)]).unwrap().0;
+    e.apply(hold).unwrap();
+    let held = shown(&e, 1);
+    assert!(held == shown(&e, 0) && held != shown(&e, 2));
 }
 
 #[test]

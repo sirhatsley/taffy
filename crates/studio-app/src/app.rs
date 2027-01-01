@@ -337,10 +337,19 @@ impl Open {
         Ok(())
     }
 
-    /// The frame that shows, which is an earlier one than the player's where the
-    /// animation runs at a lower rate. Tools change what can be seen.
+    /// The frame that what is selected is on. Where its picture is held, that is an
+    /// earlier one than the player's, since tools change what can be seen.
     pub fn frame(&self) -> i32 {
-        self.editor.scene().shown_frame(self.player.frame())
+        let scene = self.editor.scene();
+        let at = |id: &Id| self.compiler.shown_frame(scene, id, self.player.frame());
+        if let Some(node) = self.node.as_ref().filter(|n| scene.nodes.contains_key(*n)) {
+            return at(node);
+        }
+        let Some(row) = &self.selected else { return self.player.frame() };
+        let frame = at(row);
+        // The node in the drawing can be before another one that holds it.
+        let part = Some(row).filter(|r| scene.layers.contains_key(*r)).and_then(|layer| part_of(scene, layer, &self.part, frame));
+        part.map_or(frame, |part| at(&part.id))
     }
 
     pub fn say(&mut self, text: impl Into<String>) {
@@ -740,6 +749,7 @@ impl Open {
             scene: &scene,
             models: &self.project.color_models,
             frame: self.frame(),
+            now: self.player.frame(),
             target: target.as_ref(),
             part: part.as_ref().map(|(layer, kind)| (layer, &**kind)),
             auto_create: self.auto_create,
@@ -1920,6 +1930,7 @@ impl Open {
         let (target, bypassed) = (self.target(), self.graph.bypassed_rows(&scene));
         let look = timeline::Look {
             scene: &scene,
+            compiler: &self.compiler,
             registry: self.compiler.registry(),
             selected: self.selected.as_ref(),
             within: self.within.as_ref().filter(|g| scene.groups.contains_key(*g)),
@@ -2127,12 +2138,12 @@ impl Open {
                 None => ui.weak(format!("{rate} fps")),
             };
             let scene = self.editor.scene();
-            if !scene.info.rates.is_empty() {
-                let step = scene.rate_at(self.player.frame()).1;
-                let text = egui::RichText::new(format!("on {}", timeline::rate_name(step))).weak();
+            if crate::graph::holds(self.compiler.registry(), scene) {
+                let (frame, now) = (self.frame(), self.player.frame());
+                let text = if frame == now { String::new() } else { format!("draws on {}", frame + 1) };
                 // One width, so that nothing moves while playing.
-                ui.add_sized([58.0, 18.0], egui::Label::new(text))
-                    .on_hover_text("For how many frames each picture stays. The timeline's Frame rate row changes this");
+                ui.add_sized([84.0, 18.0], egui::Label::new(egui::RichText::new(text).weak()))
+                    .on_hover_text("A Hold keeps showing an earlier frame of what is selected, so tools and keyframes change that one");
             }
             theme::divider(ui);
             self.onion_controls(ui);
@@ -2270,7 +2281,10 @@ impl Open {
         self.show_tagged(ui, &scene);
         self.show_menu(ui, &scene);
         // Playing shows the animation as it is.
-        let onion = if playing { None } else { self.timeline.onion.onion(&scene, self.frame(), self.selected.as_ref()) };
+        let onion = if playing { None } else {
+            let pictures = timeline::pictures(&self.compiler, &scene, self.selected.as_ref());
+            self.timeline.onion.onion(&scene, &pictures, self.player.frame(), self.selected.as_ref())
+        };
         if onion != self.onion {
             self.compiler.set_onion(onion.clone());
             self.onion = onion;
@@ -3135,10 +3149,10 @@ mod tests {
     }
 
     #[test]
-    fn tools_change_the_picture_that_shows_where_the_rate_is_lower() {
+    fn tools_change_the_picture_that_shows_before_a_hold() {
         let (dir, mut open) = fresh();
-        let rate = cmd::set_rate(open.editor.scene(), 0, 4);
-        open.apply(rate);
+        let hold = cmd::hold_all(open.editor.scene(), &[(0, 4)]).map(|t| t.0);
+        open.apply(hold);
         open.auto_create = true;
         open.player.seek(6);
         draw(&mut open, STROKE, "brush", &[([10.0, 10.0], None), ([90.0, 10.0], None)], false);
@@ -3146,6 +3160,39 @@ mod tests {
         let scene = open.editor.scene();
         let starts: Vec<i32> = scene.layers[&layer].blocks.iter().map(|b| scene.blocks[b].start).collect();
         assert_eq!((open.frame(), starts), (4, vec![0, 4]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_stroke_on_a_held_drawing_lands_under_the_pen() {
+        let (dir, mut open) = fresh();
+        draw(&mut open, STROKE, "brush", &[([10.0, 10.0], None), ([90.0, 10.0], None)], false);
+        let layer = open.selected.clone().unwrap();
+        // The drawing, a Hold on fours, and a move of ten for each frame.
+        let mut before = layer.clone();
+        for (kind, name, keys) in [(cmd::HOLD, cmd::HOLD_FOR, [(0, 4.0), (40, 4.0)]), ("core.transform", "x", [(0, 0.0), (40, 400.0)])] {
+            let scene = open.editor.scene().clone();
+            let (change, id) = cmd::add_graph_node(&scene, &Id::root(), studio_model::Node::new(kind), None).unwrap();
+            open.apply(Ok::<_, String>(change));
+            for (frame, value) in keys {
+                open.apply(cmd::add_keys(open.editor.scene(), &id, &[(name, value)], frame));
+            }
+            open.apply(cmd::set_ease(open.editor.scene(), &[(id.clone(), 0)], None, studio_model::Ease::Sharp));
+            open.apply(cmd::apply(open.editor.scene(), &id, &before));
+            before = id;
+        }
+        open.auto_create = true;
+        open.player.seek(6);
+        draw(&mut open, STROKE, "brush", &[([200.0, 100.0], None), ([300.0, 100.0], None)], false);
+        let scene = open.editor.scene();
+        let cel = &scene.cels[scene.cel_at(&layer, 4).unwrap()];
+        let stroke = cel.art.as_ref().unwrap().strokes.last().unwrap();
+        // It shows on frame 6, which moves the drawing of frame 4 by 60.
+        assert_eq!((open.frame(), stroke.points[0].path.position[0].round()), (4, 140.0));
+        assert_ne!(scene.cel_at(&layer, 3), scene.cel_at(&layer, 4));
+        // The move comes after the Hold, so its own keyframes are on frame 6.
+        open.select_node(before, None);
+        assert_eq!(open.frame(), 6);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

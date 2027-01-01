@@ -159,8 +159,7 @@ impl Plugins {
     /// What installing a plugin would replace.
     pub fn replaces(&self, new: &Package) -> Replaces {
         let Some(old) = self.get(&new.about.id) else { return Replaces::Nothing };
-        let types = new.types();
-        let gone = old.package.iter().flat_map(|p| p.types()).filter(|t| !types.contains(t)).map(|(id, version)| format!("{id} (version {version})")).collect();
+        let gone = old.package.iter().flat_map(|p| p.types()).filter(|(id, version)| !new.keeps(id, *version)).map(|(id, version)| format!("{id} (version {version})")).collect();
         Replaces::Installed { version: old.package.as_ref().map(|p| p.about.version), gone }
     }
 

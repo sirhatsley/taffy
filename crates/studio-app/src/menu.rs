@@ -6,7 +6,7 @@ use crate::fields;
 use crate::graph::label;
 use crate::search::{Entry, list};
 use eframe::egui::{self, Key, Pos2, Rect, Ui, vec2};
-use studio_compiler::{Registry, Role};
+use studio_compiler::{Follow, Registry, Role};
 use studio_model::json::Value;
 use studio_model::{Id, Node, Scene, commands as cmd};
 
@@ -35,7 +35,7 @@ pub enum Command {
     /// Makes the drawing the one that new drawings in the project are made of.
     ForNewDrawings,
     /// Puts a node after what is selected, which follows these pegs.
-    Follow { kind: &'static str, pegs: Vec<(&'static str, Value)> },
+    Follow { kind: String, pegs: Vec<(&'static str, Value)> },
     /// Puts one there that follows a path, which is drawn next.
     FollowPath,
     /// Puts one there that applies a transformation again and again: at every new
@@ -62,20 +62,12 @@ pub struct Selected<'a> {
     pub node: Option<&'a Id>,
 }
 
-/// The nodes that follow pegs: their type, their name, and their settings for
-/// the pegs.
-const FOLLOW: &[(&str, &str, &[(&str, &str)])] = &[
-    (cmd::FOLLOW_PEG, "Follow a peg", &[("peg", "Which peg?")]),
-    ("core.spring", "Follow a peg on a spring", &[("peg", "Which peg?")]),
-    ("core.twoPoints", "Stretch between two pegs", &[("first", "The first peg?"), ("second", "The second peg?")]),
-];
-
 pub struct Menu {
     at: Pos2,
     text: String,
     fresh: bool,
-    /// Choosing pegs for one of `FOLLOW`, and the ones chosen so far.
-    pegs: Option<(usize, Vec<Value>)>,
+    /// Choosing pegs for a type of node that follows them, and the ones chosen so far.
+    pegs: Option<(String, Follow, Vec<Value>)>,
     /// Choosing what to add to the drawing.
     adding: bool,
 }
@@ -208,12 +200,11 @@ impl Menu {
     #[expect(clippy::too_many_arguments)]
     fn commands(&mut self, ui: &mut Ui, scene: &Scene, registry: &Registry, selected: Selected, frame: i32, can_paste: bool, draws: bool, selects: bool) -> Option<Command> {
         let button = |ui: &mut Ui, enabled: bool, name: &str, keys: &str| ui.add_enabled(enabled, egui::Button::new(name).shortcut_text(keys)).clicked();
-        if let Some((which, chosen)) = &mut self.pegs {
-            let (kind, name, settings) = FOLLOW[*which];
+        if let Some((kind, Follow { label: name, pegs: settings }, chosen)) = &mut self.pegs {
             let mut back = false;
             ui.horizontal(|ui| {
                 back = ui.button("<").on_hover_text("Back").clicked();
-                ui.strong(name);
+                ui.strong(*name);
             });
             ui.weak(settings[chosen.len()].1);
             let mut done = None;
@@ -228,7 +219,7 @@ impl Menu {
                 chosen.push(value);
                 if chosen.len() == settings.len() {
                     let pegs = settings.iter().map(|s| s.0).zip(chosen.iter().cloned()).collect();
-                    return Some(Command::Follow { kind, pegs });
+                    return Some(Command::Follow { kind: kind.clone(), pegs });
                 }
             }
             if back {
@@ -256,12 +247,13 @@ impl Menu {
         }
         ui.separator();
         let count = fields::pegs(scene).len();
-        for (i, (_, name, settings)) in FOLLOW.iter().enumerate() {
+        for (kind, follow) in registry.newest_types().filter_map(|k| Some((k.id(), k.follows()?))) {
+            let (name, settings) = (follow.label, follow.pegs);
             let enabled = count >= settings.len() && (selected.row.is_some() || selected.node.is_some());
             let hint = if count < settings.len() { "Place pegs with the Peg tool (P) of a drawing first" } else { "Moves what is selected along with a peg of any layer, starting from this frame" };
             let response = ui.add_enabled(enabled, egui::Button::new(format!("{name}...")));
             if response.on_hover_text(hint).on_disabled_hover_text(hint).clicked() {
-                self.pegs = Some((i, vec![]));
+                self.pegs = Some((kind.to_string(), follow, vec![]));
             }
         }
         let path = ui.add_enabled(selected.row.is_some() || selected.node.is_some(), egui::Button::new("Follow a path"));

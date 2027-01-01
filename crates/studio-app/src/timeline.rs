@@ -1417,7 +1417,7 @@ impl Timeline {
         let layer = look.selected.filter(|id| look.within.is_none() && scene.layers.contains_key(*id));
         // A drawing goes where it shows, and what comes after it is on the frame itself.
         let drawn = match &new {
-            New::Node(node) => look.registry.get(&node.kind, node.kind_version).is_some_and(|k| k.in_drawing() || k.asks_files()) || crate::graph::times(look.registry, node),
+            New::Node(node) => look.registry.get(&node.kind, node.kind_version).is_some_and(|k| k.in_drawing() || !k.files().is_empty()) || crate::graph::times(look.registry, node),
             New::Drawing | New::Preset(_) | New::Bitmap => true,
             New::Layer | New::Group | New::Sound => false,
         };
@@ -1475,8 +1475,7 @@ impl Timeline {
                     return;
                 }
                 // These are nothing without files.
-                if kind.asks_files() {
-                    let kind = if node.kind == "core.video" { MediaKind::Video } else { MediaKind::Series };
+                if let Some(kind) = kind.files().first().copied() {
                     return actions.push(Action::Import { what: Choice::Media { kind, folder: false }, layer: look.selected.cloned(), frame });
                 }
                 // What gives values, or puts pictures together, works on every frame.
@@ -2293,7 +2292,7 @@ mod tests {
 
     #[test]
     fn every_node_can_be_added() {
-        let kinds: Vec<(String, bool)> = Test::new().compiler.registry().types().map(|t| (t.id().to_string(), t.asks_files())).collect();
+        let kinds: Vec<(String, bool)> = Test::new().compiler.registry().types().map(|t| (t.id().to_string(), !t.files().is_empty())).collect();
         for (kind, imports) in kinds {
             // With and without a layer that it could go on.
             for selected in [true, false] {

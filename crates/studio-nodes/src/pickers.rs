@@ -177,7 +177,7 @@ impl ColorPicker for ModelImage {
                 let (id, image) = colors.images.get_key_value(images.first()?)?;
                 Some(self.place(id, closest(image, now)))
             }
-            PickerInput::Slide { .. } | PickerInput::Name { .. } => None,
+            _ => None,
         }
     }
 }

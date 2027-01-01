@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use studio_api::host::Host;
 use studio_api::{
-    ColorPicker, Data, Description, Eval, GpuType, Input, Interact, NodeType, Pickers, Resize, Role, Setting, Socket, Tool, ToolPreset, ValueType, ViewOption,
+    ColorPicker, Data, Description, Eval, Follow, GpuType, Input, Interact, MediaKind, NodeType, Pickers, Resize, Role, Setting, Socket, Tool, ToolPreset, ValueType, ViewOption,
 };
 use studio_model::json::{Object, Value};
 use studio_model::{CORE, Catalog, Effect, IMAGE, MATTE, NodeInfo, plugin_of};
@@ -78,8 +78,12 @@ impl NodeKind {
     pub fn shows_strokes(&self) -> bool {
         self.about.shows_strokes
     }
-    pub fn asks_files(&self) -> bool {
-        self.about.asks_files
+    /// The kinds of files that it can show, if it is nothing without them.
+    pub fn files(&self) -> &[MediaKind] {
+        &self.about.files
+    }
+    pub fn follows(&self) -> Option<Follow> {
+        self.about.follows
     }
     /// The WGSL that the node brought.
     pub fn code(&self) -> &str {
@@ -161,6 +165,8 @@ impl Registry {
                 makes_picture: node.role() != Role::Value,
                 in_drawing: node.in_drawing(),
                 marked: node.settings().iter().filter(|s| s.marked.is_some()).map(|s| s.name.to_string()).collect(),
+                goes: node.about.goes,
+                upgrades: node.about.upgrades.clone(),
             };
             out.add(node.id(), node.version(), info);
         }
@@ -252,6 +258,9 @@ impl Registry {
         let sockets = || about.inputs.iter().map(|s| s.name).chain(about.settings.iter().map(|s| s.name));
         if let Some(twice) = sockets().enumerate().find_map(|(i, s)| (s == "image" || sockets().take(i).any(|o| o == s)).then_some(s)) {
             return Err(format!("{name}: there are two inputs called \"{twice}\""));
+        }
+        if let Some(u) = about.upgrades.iter().find(|u| u.from >= about.version) {
+            return Err(format!("{name}: version {} isn't older than this one", u.from));
         }
         let outputs = || about.outputs.iter().map(|s| s.name);
         if let Some(twice) = outputs().enumerate().find_map(|(i, s)| (s == IMAGE || outputs().take(i).any(|o| o == s)).then_some(s)) {

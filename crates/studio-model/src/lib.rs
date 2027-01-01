@@ -21,9 +21,10 @@ mod record;
 mod scene;
 pub mod store;
 mod tag;
+mod upgrade;
 mod validate;
 
-pub use catalog::{CORE, Catalog, NodeInfo, ValueType, is_plugin_id, plugin_of};
+pub use catalog::{CORE, Catalog, Goes, NodeInfo, ValueType, is_plugin_id, plugin_of};
 pub use edit::{Edit, Editor, Rejected, Transaction};
 pub use id::Id;
 pub use expression::Expression;
@@ -33,4 +34,5 @@ pub use project::{ColorModel, ColorModels, NamedColor, Project, sorted_models};
 pub use record::*;
 pub use scene::{Active, Effect, Marker, Note, Scene, SceneInfo};
 pub use tag::Tag;
+pub use upgrade::{Step, Upgrade, upgrade};
 pub use validate::Problem;

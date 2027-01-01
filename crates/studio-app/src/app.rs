@@ -247,8 +247,11 @@ impl Open {
         let presets = store::load_presets(dir);
         scene.value.presets = std::sync::Arc::new(presets.value);
         let compiler = Compiler::new(registry);
-        scene.value.catalog = std::sync::Arc::new(compiler.registry().catalog());
+        let catalog = std::sync::Arc::new(compiler.registry().catalog());
         scene.value.colors = std::sync::Arc::new(project.value.color_models.clone());
+        // Updated nodes count as a change that isn't saved.
+        let saved = Scene { catalog: catalog.clone(), ..scene.value.clone() };
+        scene.value = scene.value.with_catalog(catalog);
         let problems = project.problems.iter().chain(&scene.problems).chain(&presets.problems).map(|p| p.to_string()).collect();
         let mut graph = Graph::new();
         graph.page = project.value.resolution;
@@ -267,7 +270,7 @@ impl Open {
             heard: (u64::MAX, 0),
             scrubbed: 0,
             project: project.value,
-            saved: Some(scene.value.clone()),
+            saved: Some(saved),
             editor: Editor::new(scene.value),
             problems,
             compiler,
@@ -644,8 +647,13 @@ impl Open {
         let scene = self.editor.scene();
         let shown = self.selected.as_ref().filter(|l| scene.layers.contains_key(*l)).and_then(|l| graph::shown(scene, l, self.frame()));
         let nodes = shown.into_iter().flat_map(|p| scene.nodes_in(p).into_iter().chain([p])).filter_map(|n| scene.nodes.get(n));
-        let brush = nodes.filter(|n| n.kind == STROKE).min_by_key(|n| n.own.is_some());
-        self.home_of(STROKE, 1, brush.map_or(&vec![], |n| &n.params))
+        // Any node with brushes of its own is one, such as that of a plugin.
+        let registry = self.compiler.registry();
+        let brushes = |n: &&Arc<Node>| registry.get(&n.kind, n.kind_version).is_some_and(|k| !k.presets().is_empty());
+        match nodes.filter(brushes).min_by_key(|n| n.own.is_some()) {
+            Some(n) => self.home_of(&n.kind, n.kind_version, &n.params),
+            None => self.home_of(STROKE, registry.newest(STROKE).map_or(1, |k| k.version()), &vec![]),
+        }
     }
 
     /// Works out which tool is in use, after the selection or the frame changed.
@@ -970,7 +978,7 @@ impl Open {
                     self.use_for_new(&id);
                 }
             }
-            menu::Command::Follow { kind, pegs } => self.follow(kind, pegs),
+            menu::Command::Follow { kind, pegs } => self.follow(&kind, pegs),
             menu::Command::FollowPath => self.follow_path(),
             menu::Command::Step { marks } => self.move_in_steps(marks),
             menu::Command::AddPart(kind) => {
@@ -1850,7 +1858,7 @@ impl Open {
                     self.wants_brushes |= ui.button(text).on_hover_text("The brush. Click for all brushes and their settings").clicked();
                 }
                 self.tool_values.insert(key.clone(), values);
-                if self.compiler.registry().get(id, *version).is_some_and(|k| k.asks_files()) {
+                if self.compiler.registry().get(id, *version).is_some_and(|k| !k.files().is_empty()) {
                     theme::divider(ui);
                     imports::refer(ui, &mut self.imports.refer);
                 }
@@ -3770,11 +3778,11 @@ mod tests {
         let sword = open.selected.clone().unwrap();
         assert_eq!(crate::fields::pegs(open.editor.scene())[0].0, "layer 1 / peg-1");
         let ctx = egui::Context::default();
-        open.run(&ctx, menu::Command::Follow { kind: "core.twoPoints", pegs: vec![("first", cmd::peg_reference(&arm, "peg-1")), ("second", cmd::peg_reference(&arm, "peg-1"))] });
+        open.run(&ctx, menu::Command::Follow { kind: "core.twoPoints".into(), pegs: vec![("first", cmd::peg_reference(&arm, "peg-1")), ("second", cmd::peg_reference(&arm, "peg-1"))] });
         assert_eq!(open.kind().unwrap().0, "core.twoPoints");
         open.undo(false);
         open.pick(Pick::Row(sword.clone()));
-        open.run(&ctx, menu::Command::Follow { kind: cmd::FOLLOW_PEG, pegs: vec![("peg", cmd::peg_reference(&arm, "peg-1"))] });
+        open.run(&ctx, menu::Command::Follow { kind: cmd::FOLLOW_PEG.into(), pegs: vec![("peg", cmd::peg_reference(&arm, "peg-1"))] });
         let node = open.target().unwrap();
         assert_eq!(node.effect(open.editor.scene(), 0).unwrap().node.kind, cmd::FOLLOW_PEG);
         open.pick(Pick::Row(arm));

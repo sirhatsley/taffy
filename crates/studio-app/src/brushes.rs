@@ -472,7 +472,7 @@ impl Brushes {
             };
             grid(ui, "brush", tool.settings, values);
             for section in tool.more {
-                let matters = (section.matters)(values);
+                let matters = tool.matters(section, values);
                 let title = RichText::new(section.label).color(if matters { theme::TEXT } else { theme::WEAK });
                 egui::CollapsingHeader::new(title).id_salt(section.label).default_open(matters).show(ui, |ui| {
                     ui.add_enabled_ui(matters, |ui| grid(ui, section.label, section.settings, values));

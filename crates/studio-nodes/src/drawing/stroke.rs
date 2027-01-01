@@ -14,7 +14,7 @@ use studio_api::Area;
 use studio_api::color::Swatches;
 use studio_api::{icons, ink};
 use studio_api::node::{
-    Action, Changes, Data, Eval, Field, FieldInput, Gesture, GpuType, GpuValue, Line, NodeType, Overlay, Pointer, Preview, Role, Section, Setting, Socket, Style,
+    Action, Changes, Data, Eval, Field, FieldInput, Gesture, Goes, GpuType, GpuValue, Line, Matters, NodeType, Overlay, Pointer, Preview, Role, Section, Setting, Socket, Style,
     Tool, ValueType, ViewOption, read_preset,
 };
 use studio_api::shape::Shape;
@@ -94,9 +94,9 @@ pub(super) const SECTIONS: &[Section] = &[
     Section::new("Pen", PEN),
     Section::new("Path", PATH),
     Section::new("Tip", ink::TIP),
-    Section { matters: |v| !is_line(v), ..Section::new("Stamps", ink::STAMPS) },
+    Section { matters: Matters::Unless("tip", &[TIPS[0]]), ..Section::new("Stamps", ink::STAMPS) },
     Section::new("Edge", ink::EDGE),
-    Section { matters: is_line, ..Section::new("Bristles", ink::BRISTLES) },
+    Section { matters: Matters::If("tip", &[TIPS[0]]), ..Section::new("Bristles", ink::BRISTLES) },
     Section::new("Grain", ink::GRAIN),
     Section::new("Color", ink::COLORS),
 ];
@@ -255,6 +255,7 @@ impl NodeType for BrushNode {
             group: "Drawing".into(),
             about: "The strokes of a drawing, with a library of brushes. Its timing goes to the other parts".into(),
             in_drawing: true,
+            goes: Goes::Front,
             view_options: vec![SKETCHES].into(),
             // The program looks at this one itself, since every node with this
             // drawing follows it.

@@ -1,4 +1,9 @@
 //! The API that every node type uses, built in or not.
+//!
+//! It is meant to grow without breaking the nodes that are there. What a node returns
+//! starts from a function or from `Default`, so that new fields don't matter. What a
+//! node gets is `non_exhaustive` if there may be more kinds of it one day, and a node
+//! ignores the ones that it doesn't know.
 
 use crate::area::Area;
 use crate::color::Swatches;
@@ -6,6 +11,7 @@ use crate::media::{Found, Media, MediaFile, MediaKind, Picture, Want};
 use crate::shape::ShapeSet;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 use std::sync::{Arc, LazyLock};
 use studio_model::json::{Object, Value};
 use studio_model::commands::NodeChange;
@@ -33,7 +39,7 @@ pub enum Role {
     Value,
 }
 
-pub use studio_model::ValueType;
+pub use studio_model::{Goes, Step as UpgradeStep, Upgrade, ValueType};
 
 /// Where a peg shows, and how things there are turned and scaled compared with
 /// its drawing.
@@ -501,23 +507,27 @@ impl Tool {
 }
 
 /// Settings of a tool that belong together.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Section {
     pub label: &'static str,
     pub settings: &'static [Setting],
-    /// Whether these do anything, given the other settings of the tool.
-    pub matters: fn(&Object) -> bool,
+    /// When these do anything, given the other settings of the tool.
+    pub matters: Matters,
 }
 
-impl PartialEq for Section {
-    fn eq(&self, other: &Section) -> bool {
-        (self.label, self.settings) == (other.label, other.settings)
-    }
+/// A condition on a setting with a choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Matters {
+    Always,
+    /// Only if the setting has one of these options.
+    If(&'static str, &'static [&'static str]),
+    /// Only if it has another one.
+    Unless(&'static str, &'static [&'static str]),
 }
 
 impl Section {
     pub const fn new(label: &'static str, settings: &'static [Setting]) -> Section {
-        Section { label, settings, matters: |_| true }
+        Section { label, settings, matters: Matters::Always }
     }
 }
 
@@ -579,6 +589,21 @@ impl Tool {
     pub fn all_settings(&self) -> impl Iterator<Item = &'static Setting> {
         self.settings.iter().chain(self.more.iter().flat_map(|s| s.settings))
     }
+    /// Whether some of its settings do anything with these values.
+    pub fn matters(&self, section: &Section, values: &Object) -> bool {
+        let is = |name: &str, options: &[&str]| {
+            let default = || match self.all_settings().find(|s| s.name == name)?.input {
+                Input::Choice { options } => options.first().copied(),
+                _ => None,
+            };
+            find(values, name).and_then(|v| v.as_str().ok()).or_else(default).is_some_and(|now| options.contains(&now))
+        };
+        match section.matters {
+            Matters::Always => true,
+            Matters::If(name, options) => is(name, options),
+            Matters::Unless(name, options) => !is(name, options),
+        }
+    }
     /// Turns the values of a tool into those of a preset. What the preset doesn't
     /// have goes back to its default, except for colors.
     pub fn apply(&self, given: &Object, values: &mut Object) {
@@ -631,6 +656,7 @@ pub enum FieldKind {
 
 /// What the user did with a field.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum FieldInput {
     Pressed,
     Text(String),
@@ -682,6 +708,7 @@ pub struct Preview {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Action {
     Press,
     /// A second press, soon after the first and in the same place.
@@ -761,6 +788,7 @@ pub enum Job {
 
 /// What came of a [`Job`].
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Done {
     /// When each mouth starts, in seconds from the start of the scene, and its
     /// name. `rate` is how many frames there are in a second.
@@ -855,7 +883,7 @@ pub struct Description {
     pub shows_strokes: bool,
     /// Whether its fields ask the user for files. The program then shows the choice
     /// to refer to them instead of copying them.
-    pub asks_files: bool,
+    pub files: Cow<'static, [MediaKind]>,
     /// What the user can show or hide in the View menu. `Eval::shows` has the
     /// value. Finished pictures always use the default.
     pub view_options: Cow<'static, [ViewOption]>,
@@ -894,6 +922,23 @@ pub struct Description {
     /// smooth and goes from 0 to 1. Only nodes that make no image can leave the
     /// code out.
     pub kernel: Cow<'static, str>,
+    /// For a node in a drawing: where it goes when it is added to one.
+    pub goes: Goes,
+    /// How nodes of older versions become this one, for scenes from before it. Without
+    /// that, they need the old version to be there too.
+    pub upgrades: Vec<Upgrade>,
+    /// Puts the node in the menu of the picture, for when something should follow pegs.
+    pub follows: Option<Follow>,
+}
+
+/// An entry in the menu of the picture that adds a node after what is selected, and asks
+/// for its pegs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Follow {
+    /// What the user sees, such as "Follow a peg".
+    pub label: &'static str,
+    /// The settings that take a peg, each with a question for the user.
+    pub pegs: &'static [(&'static str, &'static str)],
 }
 
 impl Description {
@@ -910,7 +955,7 @@ impl Description {
             about: "".into(),
             in_drawing: false,
             shows_strokes: false,
-            asks_files: false,
+            files: Cow::Borrowed(&[]),
             view_options: Cow::Borrowed(&[]),
             inputs: Cow::Borrowed(&[]),
             outputs: Cow::Borrowed(&[]),
@@ -921,6 +966,9 @@ impl Description {
             starting_markers: Cow::Borrowed(&[]),
             params: Cow::Borrowed(&[]),
             kernel: "".into(),
+            goes: Goes::default(),
+            upgrades: vec![],
+            follows: None,
         }
     }
 }
@@ -1088,9 +1136,9 @@ pub trait Interact: Send + Sync {
     }
 }
 
-/// Finds what is connected to an input on a frame of the scene, or the peg that
-/// was picked for it.
-pub type Ask<'a> = &'a dyn Fn(&str, i32) -> Option<Data>;
+/// Finds what is connected to an input on some frames of the scene, or the peg that
+/// was picked for it. There is one answer for each frame.
+pub type Ask<'a> = &'a dyn Fn(&str, RangeInclusive<i32>) -> Vec<Option<Data>>;
 
 /// What the program knows about a node and hands to [`Eval`]. Without any of it, as
 /// in a test of one node, a node has its settings and nothing else.
@@ -1186,6 +1234,10 @@ pub struct Eval<'a> {
     host: Host<'a>,
 }
 
+fn few(frames: RangeInclusive<i32>) -> RangeInclusive<i32> {
+    *frames.start()..=(*frames.end()).min(frames.start().saturating_add(Eval::MOST_FRAMES - 1))
+}
+
 fn find<'a>(values: &'a Object, name: &str) -> Option<&'a Value> {
     values.iter().find(|(key, _)| key == name).map(|(_, v)| v)
 }
@@ -1203,12 +1255,23 @@ impl<'a> Eval<'a> {
     pub fn input(&self, name: &str) -> Option<Data> {
         self.input_on(name, self.frame)
     }
-    /// The same on any frame of the scene, for nodes that depend on what
-    /// happened before, such as a spring.
+    /// The same on any frame of the scene. For several frames, `inputs_on` is quicker.
     pub fn input_on(&self, name: &str, frame: i32) -> Option<Data> {
         // Most inputs have nothing, so this is quick.
-        self.host.ask.filter(|_| self.host.wired.contains(&name)).and_then(|ask| ask(name, frame))
+        self.host.ask.filter(|_| self.host.wired.contains(&name)).and_then(|ask| ask(name, frame..=frame).pop().flatten())
     }
+    /// The same on many frames at once, for nodes that depend on what happened before,
+    /// such as a spring. There is one answer for each frame, but never for more than
+    /// [`Eval::MOST_FRAMES`].
+    pub fn inputs_on(&self, name: &str, frames: RangeInclusive<i32>) -> Vec<Option<Data>> {
+        let frames = few(frames);
+        match self.host.ask.filter(|_| self.host.wired.contains(&name)) {
+            Some(ask) => ask(name, frames),
+            None => frames.map(|_| None).collect(),
+        }
+    }
+    /// More than any scene needs, so that a mistake in a node can't stop the program.
+    pub const MOST_FRAMES: i32 = 1_000_000;
     /// Finds a picture or a frame of a video. While it is being read, there may be
     /// none yet, and then `evaluate` runs again later. For a file that isn't there,
     /// this has a picture that says so.
@@ -1251,6 +1314,17 @@ impl<'a> Eval<'a> {
         if let Some(Data::Number(n)) = self.input_on(name, frame) {
             return n;
         }
+        self.own_number(name, default, frame)
+    }
+    /// The same on many frames at once. See `inputs_on`.
+    pub fn numbers_on(&self, name: &str, default: f32, frames: RangeInclusive<i32>) -> Vec<f32> {
+        let frames = few(frames);
+        let wired = self.inputs_on(name, frames.clone());
+        let one = |(frame, wired)| if let Some(Data::Number(n)) = wired { n } else { self.own_number(name, default, frame) };
+        frames.zip(wired).map(one).collect()
+    }
+    /// What the node itself has for a setting.
+    fn own_number(&self, name: &str, default: f32, frame: i32) -> f32 {
         let time = self.time + (i64::from(frame) - i64::from(self.frame)) as f32;
         if self.host.settings.iter().any(|s| s.marked.is_some() && s.name == name) && self.host.keys.get(name).is_some_and(|k| !k.is_empty()) {
             if let Some(marker) = self.marker(name, time) {
@@ -1294,6 +1368,13 @@ impl<'a> Eval<'a> {
             _ => None,
         }
     }
+    pub fn pegs_on(&self, name: &str, frames: RangeInclusive<i32>) -> Vec<Option<PegValue>> {
+        let peg = |data: Option<Data>| match data?.to(ValueType::Peg)? {
+            Data::Peg(p) => Some(p),
+            _ => None,
+        };
+        self.inputs_on(name, frames).into_iter().map(peg).collect()
+    }
     pub fn transformation_on(&self, name: &str, frame: i32) -> Option<Transformation> {
         match self.input_on(name, frame)? {
             Data::Transformation(t) => Some(t),
@@ -1310,8 +1391,9 @@ impl<'a> Eval<'a> {
         let mut last = None;
         // What came before says what is new. Nothing starts before the scene does.
         let mut out = vec![];
-        for frame in after.min(0)..=until {
-            let Some(now) = self.input_on(name, frame) else { continue };
+        let frames = few(after.min(0)..=until);
+        for (frame, now) in frames.clone().zip(self.inputs_on(name, frames)) {
+            let Some(now) = now else { continue };
             // A mark on the first frame is one, although nothing was there before.
             let new = last.as_ref().map_or(matches!(now, Data::Marks(_)) && now != Data::NO_MARK, |last| *last != now);
             if new && frame > after {

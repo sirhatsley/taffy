@@ -286,6 +286,7 @@ pub enum Widget {
 
 /// What the user did in a picker.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum PickerInput {
     /// A pixel of an image, which can have a fraction.
     Point { id: usize, at: [f32; 2] },

@@ -371,7 +371,17 @@ impl Open {
             saved.catalog = catalog.clone();
         }
         self.editor.set_catalog(catalog);
+        self.update_nodes();
         self.changed();
+    }
+
+    /// Updates nodes whose version isn't there any more, such as after a plugin was
+    /// updated. It can be undone, in case the old version comes back.
+    pub fn update_nodes(&mut self) {
+        if let Some(change) = studio_model::upgrade(self.editor.scene()) {
+            self.apply(Ok::<_, String>(change));
+            self.say("Some nodes were updated to the version that is installed now");
+        }
     }
 
     #[cfg(test)]

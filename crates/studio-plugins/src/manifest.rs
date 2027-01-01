@@ -4,13 +4,11 @@ use crate::declared::{Declared, Reach, params};
 use std::collections::BTreeSet;
 use std::fmt;
 use studio_api::text::{keep, keep_all};
-use studio_api::{Description, Input, Role, Setting, Socket, ValueType};
+use studio_api::{Description, Input, Role, Setting, Socket, Upgrade, UpgradeStep, ValueType};
 use studio_model::{MATTE, is_plugin_id};
 use studio_model::json::{self, Fields, Object, Result, Value, err};
 
-/// What a plugin can ask for. It goes up when something is added that older versions
-/// of the program don't know, and those then refuse the plugin.
-pub const API: u32 = 1;
+pub use studio_api::VERSION as API;
 
 const FORMAT: &str = "taffy.plugin";
 
@@ -153,12 +151,39 @@ fn node(mut f: Fields, plugin: &About, warnings: &mut Vec<String>) -> Result<(De
         params: params(&settings, &places, matte.is_some()).into(),
         settings: settings.into(),
         inputs: matte.iter().map(|label| Socket::new(MATTE, keep(label), ValueType::Image)).collect(),
+        upgrades: f.read_or("upgrades", vec![], |v| each(v, "from", |f| upgrade(f, warnings)))?,
         ..Description::new(id.clone(), role)
     };
     let node = Declared { about, places, in_place: f.read_or("inPlace", role == Role::Source, |v| v.as_bool())?, reach };
     let shader = f.read("shader", |v| v.as_str().map(String::from))?;
     unknown(&id, f.rest(), warnings);
     Ok((node, shader))
+}
+
+/// How a node of an older version becomes the one that this is in.
+fn upgrade(mut f: Fields, warnings: &mut Vec<String>) -> Result<Upgrade> {
+    let from = f.read("from", |v| v.as_int())?;
+    let steps = f.read("steps", |v| each(v, "", |f| step(f, warnings)))?;
+    unknown("upgrades", f.rest(), warnings);
+    Ok(Upgrade { from, steps })
+}
+
+fn step(mut f: Fields, warnings: &mut Vec<String>) -> Result<UpgradeStep> {
+    let name = |v: Value| needed(v).map(std::borrow::Cow::Owned);
+    let mut has = |key: &str| f.optional(key);
+    let step = if let Some(from) = has("rename") {
+        UpgradeStep::Rename { from: name(from)?, to: f.read("to", name)? }
+    } else if let Some(of) = has("scale") {
+        UpgradeStep::Scale { name: name(of)?, by: f.read_or("by", 1.0, |v| v.as_float())?, plus: f.read_or("plus", 0.0, |v| v.as_float())? }
+    } else if let Some(of) = has("default") {
+        UpgradeStep::Default { name: name(of)?, value: f.read("value", Ok)? }
+    } else if let Some(of) = has("remove") {
+        UpgradeStep::Remove { name: name(of)? }
+    } else {
+        return err("must be a \"rename\", a \"scale\", a \"default\" or a \"remove\"");
+    };
+    unknown("upgrades", f.rest(), warnings);
+    Ok(step)
 }
 
 enum Read {

@@ -4,7 +4,7 @@
 //! from there as the peg does. So something is attached by adding the node on a
 //! frame where it is in the right place.
 
-use studio_api::{Description, Interact};
+use studio_api::{Follow, Description, Interact};
 use studio_api::affine;
 use studio_api::Area;
 use studio_api::node::{
@@ -127,6 +127,7 @@ impl NodeType for FollowPeg {
     fn describe(&self) -> Description {
         Description {
             label: "Follow Peg".into(),
+            follows: Some(Follow { label: "Follow a peg", pegs: &[("peg", "Which peg?")] }),
             about: "Moves, turns and scales together with a peg".into(),
             group: "Pegs".into(),
             settings: const {
@@ -191,8 +192,10 @@ impl Spring {
     fn now(&self, eval: &Eval) -> Option<PegValue> {
         // What it is pulled to, where it is, and how fast it goes.
         let mut all: Option<(State, State, State)> = None;
-        for frame in 0..=eval.frame.max(0) {
-            let next = eval.peg_on("peg", frame).map(state);
+        let frames = 0..=eval.frame.max(0);
+        let pulls = eval.numbers_on("tension", 20.0, frames.clone()).into_iter().zip(eval.numbers_on("inertia", 75.0, frames.clone()));
+        for (next, (tension, inertia)) in eval.pegs_on("peg", frames).into_iter().zip(pulls) {
+            let next = next.map(state);
             let Some((goal, at, speed)) = &mut all else {
                 all = next.map(|n| (n, n, [0.0; 4]));
                 continue;
@@ -202,8 +205,8 @@ impl Spring {
                 *goal = next;
                 goal[2] = angle;
             }
-            let tension = (eval.number_on("tension", 20.0, frame) / 100.0).clamp(0.0, 1.0);
-            let inertia = (eval.number_on("inertia", 75.0, frame) / 100.0).clamp(0.0, 0.99);
+            let tension = (tension / 100.0).clamp(0.0, 1.0);
+            let inertia = (inertia / 100.0).clamp(0.0, 0.99);
             for k in 0..4 {
                 speed[k] = speed[k] * inertia + (goal[k] - at[k]) * tension;
                 at[k] += speed[k];
@@ -218,6 +221,7 @@ impl NodeType for Spring {
     fn describe(&self) -> Description {
         Description {
             label: "Spring Constraint".into(),
+            follows: Some(Follow { label: "Follow a peg on a spring", pegs: &[("peg", "Which peg?")] }),
             group: "Constraints".into(),
             about: "Follows a peg late, goes too far, and settles".into(),
             outputs: const { &[Socket::new("springy", "Peg", ValueType::Peg)] }.into(),
@@ -269,6 +273,7 @@ impl NodeType for TwoPoints {
     fn describe(&self) -> Description {
         Description {
             label: "Two-Point Constraint".into(),
+            follows: Some(Follow { label: "Stretch between two pegs", pegs: &[("first", "The first peg?"), ("second", "The second peg?")] }),
             group: "Constraints".into(),
             about: "Stretches between two pegs".into(),
             settings: const {

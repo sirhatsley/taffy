@@ -27,7 +27,7 @@ pub const MARKS: &str = "marks";
 
 /// The preset that drawings are made from. The project can replace the usual one.
 pub fn drawing_preset(scene: &Scene, id: Option<&Id>) -> Arc<Preset> {
-    let find = |id: &Id| scene.presets.get(id).cloned().or_else(|| Preset::builtin(id).map(Arc::new)).filter(|p| p.is_drawing());
+    let find = |id: &Id| scene.presets.get(id).cloned().or_else(|| Preset::builtin(id).map(Arc::new)).filter(|p| p.is_drawing()).map(|p| p.upgraded(&scene.catalog));
     id.and_then(find).or_else(|| find(&Preset::drawing_id())).unwrap_or_else(|| Arc::new(Preset::drawing()))
 }
 
@@ -64,7 +64,7 @@ pub fn add_free_preset(scene: &Scene, parent: &Id, id: &Id, name: &str, position
 }
 
 fn find_preset(scene: &Scene, id: &Id) -> Result<Arc<Preset>> {
-    scene.presets.get(id).cloned().or_else(|| Preset::builtin(id).map(Arc::new)).ok_or_else(|| Refused::NotFound(id.clone()))
+    scene.presets.get(id).cloned().or_else(|| Preset::builtin(id).map(Arc::new)).map(|p| p.upgraded(&scene.catalog)).ok_or_else(|| Refused::NotFound(id.clone()))
 }
 
 /// Adds a preset to a drawing, or to a group in one, as a group. What it draws with

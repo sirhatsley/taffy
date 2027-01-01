@@ -149,6 +149,11 @@ impl Package {
         let mut seen = BTreeSet::new();
         self.nodes.iter().rev().filter(|n| seen.insert(&n.about.id)).map(|n| &*n.about.label).collect::<Vec<_>>().into_iter().rev().collect()
     }
+    /// Whether nodes of a type and version keep working with this: it has them, or can
+    /// turn them into what it has.
+    pub fn keeps(&self, id: &str, version: u32) -> bool {
+        self.nodes.iter().map(|n| &n.about).any(|n| n.id == id && (n.version == version || n.upgrades.iter().any(|u| u.from == version)))
+    }
     /// The types of nodes, with their versions.
     pub fn types(&self) -> BTreeSet<(String, u32)> {
         self.nodes.iter().map(|n| (n.about.id.to_string(), n.about.version)).collect()

@@ -130,3 +130,17 @@ fn every_node_says_what_it_does() {
         assert!(!kind.about().is_empty() && kind.group() != "Other", "{}", kind.id());
     }
 }
+
+#[test]
+fn a_condition_goes_by_the_default_until_something_is_chosen() {
+    let registry = Registry::builtin();
+    let brush = registry.newest(cmd::STROKE).unwrap();
+    let tool = brush.tools().iter().find(|t| !t.more.is_empty()).unwrap();
+    let section = |label: &str| tool.more.iter().find(|s| s.label == label).unwrap();
+    let matters = |tip: Option<&str>| {
+        let values = tip.map(|t| ("tip".to_string(), studio_model::json::Value::text(t))).into_iter().collect();
+        ["Pen", "Stamps", "Bristles"].map(|s| tool.matters(section(s), &values))
+    };
+    assert_eq!(matters(None), [true, false, true]);
+    assert_eq!(matters(Some("Leaf")), [true, true, false]);
+}

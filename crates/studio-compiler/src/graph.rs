@@ -6,6 +6,7 @@ use studio_api::{Media, Picture};
 use studio_api::node::{Data, Eval, GpuValue, Input, MapResult, PegValue, Role, Shown, ValueType};
 use studio_api::host::{CelShapes, Host};
 use crate::registry::{NodeKind, Registry, checked_output};
+use std::ops::RangeInclusive;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -599,7 +600,10 @@ impl<'a> Walker<'a> {
         let brush = brush.and_then(|n| n.own.as_deref());
         let files = self.files;
         let walker = RefCell::new(self);
-        let ask = |name: &str, frame: i32| walker.borrow_mut().input(id, name, frame);
+        let ask = |name: &str, frames: RangeInclusive<i32>| {
+            let mut walker = walker.borrow_mut();
+            frames.map(|frame| walker.input(id, name, frame)).collect()
+        };
         let mut eval = Eval::new(&node.params, Host {
             shapes,
             keys: &node.keys,

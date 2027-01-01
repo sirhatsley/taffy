@@ -84,6 +84,7 @@ impl NodeType for Fill {
             group: "Drawing".into(),
             about: "The colored areas of a drawing".into(),
             in_drawing: true,
+            goes: studio_api::Goes::BehindAll,
             inputs: const { &[Socket::new(TIMING, "Timing", ValueType::Timing)] }.into(),
             tools: const {
                 &[

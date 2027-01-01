@@ -46,7 +46,7 @@ fn validate_art(id: &Id, art: &Art) -> Option<Problem> {
     if (1..pegs.len()).any(|i| pegs[..i].iter().any(|p| p.name == pegs[i].name)) {
         return Some(Problem::new(id, "two pegs have the same name"));
     }
-    let ok = art.strokes.iter().chain(&art.lines).chain(&art.sketches).all(stroke_ok) && art.fills.iter().all(fill_ok);
+    let ok = art.strokes.iter().chain(&art.lines).all(stroke_ok) && art.fills.iter().all(fill_ok);
     (!ok).then(|| Problem::new(id, "a shape contains an invalid number"))
 }
 

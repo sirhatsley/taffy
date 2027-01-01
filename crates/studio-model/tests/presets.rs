@@ -16,10 +16,10 @@ fn kinds(s: &Scene, layer: &Id, block: usize) -> Vec<String> {
 fn a_changed_drawing_can_be_kept_as_a_preset() {
     let mut e = Editor::new(Scene::new("Shot", 48));
     let layer = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "rough", 0));
-    assert_eq!(kinds(e.scene(), &layer, 0), ["core.stroke", "core.sketch", "core.fill", "core.drawingPeg", "core.composite"]);
+    assert_eq!(kinds(e.scene(), &layer, 0), ["core.stroke", "core.fill", "core.composite"]);
     let group = e.scene().blocks[&e.scene().layers[&layer].blocks[0]].places.clone();
     let boil = run(&mut e, |s| cmd::add_graph_node(s, &group, Node::new("core.boil"), [5.0, 6.0]));
-    let [stroke, mix] = [0, 4].map(|i| e.scene().groups[&group].nodes[i].clone());
+    let [stroke, mix] = [0, 2].map(|i| e.scene().groups[&group].nodes[i].clone());
     e.apply(cmd::insert(e.scene(), &boil, &stroke, &mix).unwrap()).unwrap();
 
     let preset = Preset::of(e.scene(), &layer, 0, "Rough").unwrap();
@@ -33,19 +33,19 @@ fn a_changed_drawing_can_be_kept_as_a_preset() {
     run(&mut e, |s| cmd::cel_for_stroke(s, &new, 9, true));
     let s = e.scene();
     for block in 0..2 {
-        assert_eq!(kinds(s, &new, block), ["core.stroke", "core.sketch", "core.fill", "core.drawingPeg", "core.composite", "core.boil"]);
+        assert_eq!(kinds(s, &new, block), ["core.stroke", "core.fill", "core.composite", "core.boil"]);
         let group = &s.groups[&s.blocks[&s.layers[&new].blocks[block]].places];
         let into = |to: &Id| s.wires.values().filter(|w| w.to == *to && w.is_image()).map(|w| s.nodes[&w.from].kind.as_str()).collect::<Vec<_>>();
-        assert_eq!((into(&group.nodes[5]), into(&group.nodes[4]).len()), (vec!["core.stroke"], 3));
+        assert_eq!((into(&group.nodes[3]), into(&group.nodes[2]).len()), (vec!["core.stroke"], 2));
     }
     assert_eq!(s.drawings.len(), 3);
     assert!(e.problems().is_empty());
     // Other layers still get the usual drawing, until that is replaced.
     let plain = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "c", 0));
-    assert_eq!(kinds(e.scene(), &plain, 0).len(), 5);
+    assert_eq!(kinds(e.scene(), &plain, 0).len(), 3);
     let mut e = Editor::new(with(&e, &Preset::drawing_id()));
     let plain = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "d", 0));
-    assert_eq!(kinds(e.scene(), &plain, 0).len(), 6);
+    assert_eq!(kinds(e.scene(), &plain, 0).len(), 4);
 }
 
 #[test]
@@ -81,4 +81,38 @@ fn a_group_with_layers_can_be_a_preset_and_pegs_stay_inside_it() {
     store::remove_preset(&dir, &id).unwrap();
     assert!(store::load_presets(&dir).value.is_empty());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_brush_goes_behind_the_lines_when_it_becomes_a_sketch() {
+    let mut e = Editor::new(Scene::new("Shot", 48));
+    let layer = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "a", 0));
+    let group = e.scene().placed_on(&layer)[0].clone();
+    let new = run(&mut e, |s| cmd::add_part(s, &group, Node::new(cmd::STROKE)));
+    let place = |e: &Editor| e.scene().groups[&group].nodes.iter().position(|n| *n == new);
+    assert_eq!(place(&e), Some(0));
+    e.apply(cmd::set_param(e.scene(), &new, cmd::SKETCH, json::Value::Bool(true)).unwrap()).unwrap();
+    assert_eq!(place(&e), Some(1));
+    // Taking that back is one step.
+    e.undo();
+    assert!(place(&e) == Some(0) && !e.scene().nodes[&new].is_sketch());
+}
+
+#[test]
+fn a_sketch_with_its_settings_comes_with_every_new_drawing_once_the_preset_has_it() {
+    let mut e = Editor::new(Scene::new("Shot", 48));
+    let layer = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "a", 0));
+    let group = e.scene().placed_on(&layer)[0].clone();
+    let settings = vec![(cmd::SKETCH.to_string(), json::Value::Bool(true)), ("brush".to_string(), json::parse(r#"{"name":"Sketch pencil"}"#).unwrap())];
+    run(&mut e, |s| cmd::add_part(s, &group, Node { params: settings.clone(), ..Node::new(cmd::STROKE) }));
+    let preset = Preset::read(Preset::of(e.scene(), &layer, 0, "Drawing").unwrap().write()).unwrap();
+    let mut e = Editor::new(Scene { presets: Arc::new([(Preset::drawing_id(), Arc::new(preset))].into()), ..e.scene().clone() });
+    let new = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "b", 0));
+    let s = e.scene();
+    let brushes: Vec<&Arc<Node>> = s.nodes_in(s.placed_on(&new)[0]).into_iter().map(|n| &s.nodes[n]).filter(|n| n.kind == cmd::STROKE).collect();
+    assert_eq!(brushes.iter().filter(|n| n.params == settings).count(), 1);
+    assert_eq!(cmd::new_parts(s, &new), ["core.stroke", "core.stroke#stroke2", "core.fill"]);
+    // The plain one still stands for the drawing.
+    assert_eq!(s.main_node(s.placed_on(&new)[0]).map(|n| s.nodes[n].part()), Some(cmd::STROKE.into()));
+    assert!(e.problems().is_empty());
 }

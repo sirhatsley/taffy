@@ -28,6 +28,8 @@ impl Test {
     /// has pegs with a name and a position.
     fn drawings(&mut self, name: &str, all: &[(i32, &[(&str, [f32; 2])])]) -> Id {
         let layer = self.run(|s| cmd::add_drawing_layer(s, &Id::root(), name, 0));
+        let group = self.e.scene().placed_on(&layer)[0].clone();
+        self.run(|s| cmd::add_part(s, &group, Node::new(cmd::DRAWING_PEG)));
         let block = self.e.scene().layers[&layer].blocks[0].clone();
         self.act(|s| cmd::resize_block(s, &block, 40));
         for (frame, pegs) in all {
@@ -343,10 +345,10 @@ fn drawing_tools_work_through_the_node_api() {
 }
 
 #[test]
-fn the_sketch_has_brushes_of_its_own_and_its_own_eraser() {
+fn a_pencil_keeps_its_opacity_when_it_is_erased() {
     let mut t = Test::new();
     let layer = t.drawings("a", &[(0, &[])]);
-    let (node, _) = t.e.scene().nodes.iter().find(|(_, n)| n.kind == "core.sketch").map(|(id, n)| (id.clone(), n.clone())).unwrap();
+    let (node, _) = t.e.scene().nodes.iter().find(|(_, n)| n.kind == cmd::STROKE).map(|(id, n)| (id.clone(), n.clone())).unwrap();
     let values: Object = vec![("size".into(), float(6.0)), ("faintest".into(), float(0.0)), ("lightest".into(), float(100.0)), ("softness".into(), float(40.0)), ("eraser".into(), float(20.0))];
     let run = |t: &mut Test, tool: &str, path: &[(f32, f32, Option<f32>)]| {
         t.c.set_tool(Some((node.clone(), tool.into())));
@@ -363,18 +365,17 @@ fn the_sketch_has_brushes_of_its_own_and_its_own_eraser() {
     };
     let line: Vec<_> = (0..=100).map(|i| (i as f32 * 4.0, 0.0, Some(i as f32 / 100.0))).collect();
     let art = run(&mut t, "brush", &line);
-    let stroke = &art.sketches[0];
-    assert!(art.strokes.is_empty());
+    let stroke = &art.strokes[0];
     // The size is that of the picture, where the drawing shows at half its size.
     assert_eq!(stroke.pencil, Some(12.0));
     let (first, last) = (stroke.points[0].width, stroke.points.last().unwrap().width);
     assert!(first < 0.01 && (last - 1.0).abs() < 0.01 && !stroke.brush.is_empty(), "{first} {last}");
     // The eraser cuts it in two, and leaves the opacity of the rest alone.
     let art = run(&mut t, "eraser", &[(200.0, -50.0, None), (200.0, 50.0, None)]);
-    assert_eq!(art.sketches.len(), 2);
-    let end = art.sketches[0].points.last().unwrap();
+    assert_eq!(art.strokes.len(), 2);
+    let end = art.strokes[0].points.last().unwrap();
     assert!((end.path.position[0] - 174.0).abs() < 0.5 && (end.width - 174.0 / 400.0).abs() < 0.03, "{end:?}");
-    assert!(art.sketches.iter().all(|s| s.pencil == Some(12.0)));
+    assert!(art.strokes.iter().all(|s| s.pencil == Some(12.0)));
 }
 
 #[test]
@@ -763,4 +764,34 @@ fn a_peg_can_be_seen_between_effects_that_share_a_layer() {
         t.act(|s| cmd::connect_value(s, from, IMAGE, &get, "from"));
         assert_eq!(t.number(&get, "x", 12), x);
     }
+}
+
+#[test]
+fn a_brush_node_says_what_its_tools_start_with() {
+    let registry = Registry::builtin();
+    let brush = registry.get(cmd::STROKE, 1).unwrap();
+    let line = NamedColor { name: "Line".into(), space: "linear-srgb".into(), rgba: [0.1, 0.2, 0.3, 1.0], extra: vec![] };
+    let model = ColorModel { colors: [(Id::parse("k-line").unwrap(), line)].into(), ..ColorModel::new("Hero") };
+    let (models, images) = (BTreeMap::from([(Id::parse("cm-hero").unwrap(), model)]), BTreeMap::new());
+    let compiler = { let mut c = Compiler::new(Registry::builtin()); c.set_images(images); c };
+    let colors = compiler.swatches(&models);
+    let start = |params: &[(&str, Value)]| brush.tool_starting(&colors, &params.iter().map(|(name, v)| (name.to_string(), v.clone())).collect());
+    let get = |values: &Object, name: &str| values.iter().find(|(key, _)| key == name).map(|v| v.1.clone());
+    // Without anything, it goes by the color called "Line".
+    let color = get(&start(&[]), "color").unwrap();
+    assert_eq!(colors.resolve(&Color::read(color).unwrap()), Ok([0.1, 0.2, 0.3, 1.0]));
+    assert_eq!(start(&[]).len(), 1);
+    let blue = pickers::wheel([0.0, 0.0, 1.0, 1.0]).write();
+    let named = |name: &str| Value::Object(vec![("name".into(), Value::text(name))]);
+    let values = start(&[("color", blue.clone()), ("brush", named("Sketch pencil"))]);
+    assert_eq!((get(&values, "color"), get(&values, "size"), get(&values, "grain")), (Some(blue), Some(float(5.0)), Some(Value::text("Paper"))));
+    // One of the user's own has its values with it. One that nobody knows does nothing.
+    let own = Value::Object(vec![("name".into(), Value::text("Mine")), ("values".into(), Value::Object(vec![("size".into(), float(33.0))]))]);
+    assert_eq!(get(&start(&[("brush", own)]), "size"), Some(float(33.0)));
+    assert_eq!(start(&[("brush", named("Nobody's")), ("brush", Value::Bool(true))]).len(), 1);
+
+    let sketch: Object = vec![(cmd::SKETCH.into(), Value::Bool(true))];
+    let keys = |params: &Object| brush.tools().iter().filter_map(|t| brush.tool_key(params, t)).collect::<String>();
+    assert_eq!((keys(&vec![]), keys(&sketch)), ("BEURKVY".into(), "SEURKVY".into()));
+    assert_eq!((brush.title(&vec![]), brush.title(&sketch)), ("Brush", "Sketch"));
 }

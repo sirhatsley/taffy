@@ -543,7 +543,7 @@ impl<'a> Walker<'a> {
             self.problems.insert(Problem::new(id, format!("{}@{} is not installed", node.kind, node.kind_version)));
             return None;
         };
-        if self.editing.is_none() && self.registry.types[kind].node.editor_only() {
+        if self.editing.is_none() && self.registry.types[kind].node.editor_only(&node.params) {
             return None;
         }
         let cel = self.cel(id, node, place);

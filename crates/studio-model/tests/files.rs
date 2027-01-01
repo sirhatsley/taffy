@@ -159,9 +159,9 @@ fn newer_files_are_refused() {
     let (dir, (scene, _)) = (Folder::new(), sample());
     store::save_scene(&dir.0, &scene, None).unwrap();
     let path = scene_file(&dir.0, &scene);
-    let text = fs::read_to_string(&path).unwrap().replacen(r#""version": 10"#, r#""version": 11"#, 1);
+    let text = fs::read_to_string(&path).unwrap().replacen(r#""version": 12"#, r#""version": 13"#, 1);
     fs::write(&path, text).unwrap();
-    assert!(matches!(store::load_scene(&dir.0, &scene.info.id), Err(store::Error::TooNew(_, 11))));
+    assert!(matches!(store::load_scene(&dir.0, &scene.info.id), Err(store::Error::TooNew(_, 13))));
 }
 
 #[test]
@@ -312,7 +312,7 @@ fn the_rates_of_a_scene_become_a_hold() {
     let path = scene_file(&dir.0, &scene);
     let text = fs::read_to_string(&path).unwrap();
     let old = |rates: &str| {
-        let text = text.replacen(r#""version": 10"#, r#""version": 9"#, 1).replacen(r#""length": "#, &format!(r#""rates": {rates}, "length": "#), 1);
+        let text = text.replacen(r#""version": 12"#, r#""version": 11"#, 1).replacen(r#""length": "#, &format!(r#""rates": {rates}, "length": "#), 1);
         fs::write(&path, text).unwrap();
         let loaded = store::load_scene(&dir.0, id).unwrap();
         assert_eq!(loaded.problems, []);

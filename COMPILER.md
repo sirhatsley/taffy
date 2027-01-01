@@ -127,10 +127,13 @@ What the user sees over the picture is part of the node type, so plugins have th
 
 - **Parts of a drawing:** a node with `in_drawing()` has drawings, as Brush and Fill do. In the group of a drawing it has the same cels as the others, so the same timing. Anywhere else it uses the ones of the Brush that it gets its timing from. `Eval::art` finds the right art, also for a node that has its own.
 - **Strokes in another way:** a node with `shows_strokes()` takes over the strokes that are connected to it, as Draw On does. The node they come from then shows only a stroke that is still being drawn.
-- **Only for editing:** a node with `editor_only()` is left out unless the program calls `Compiler::set_editing`. Exports don't, so they can't include it by mistake.
+- **Only for editing:** a node with `editor_only(params)` is left out unless the program calls `Compiler::set_editing`. Exports don't, so they can't include it by mistake.
 - **View options:** `view_options()` lists switches for the View menu, such as "Sketches". `Eval::shows` reads one. They belong to the user, not to the scene, and exports use the defaults.
 
-The brush, eraser, sketch, peg, fill and line tools are part of the Brush, Sketch, Drawing Pegs and Fill nodes, in `crates/studio-compiler/src/drawing`. Brush and Sketch share theirs (`tools!` and `On` in `stroke.rs`). The program itself only knows how to move the view.
+- **What tools start with:** `tool_starting(colors, params)` gives the first settings of the tools, which can come from settings of the node. `Setting::swatch` and `Setting::preset` are made for that: a color and a brush that nothing can be connected to. `tool_defaults()` names the settings that count. Nodes that have the same values there share the settings of their tools, and others have their own.
+- **Several nodes of a type in a drawing:** `tool_key(params, tool)` can give the same tool another letter, depending on the node's settings, and `title(params)` another name. This is how S goes to a Brush that is a sketch, and B to the others.
+
+The brush, eraser, peg, fill and line tools are part of the Brush, Drawing Pegs and Fill nodes, in `crates/studio-compiler/src/drawing`. The program itself only knows how to move the view.
 
 ### Values and pegs
 

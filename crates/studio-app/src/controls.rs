@@ -441,9 +441,11 @@ impl Controls {
     pub fn toolbar(&mut self, ui: &mut Ui, picker: &mut Picker, cx: &Context, kind: &dyn NodeType, moving: bool, new_values: &mut Object, out: &mut Out) -> bool {
         let mut picked = false;
         let effect = cx.target.and_then(|t| t.effect(cx.scene, cx.frame));
+        let none = vec![];
+        let params = effect.as_ref().map_or(&none, |e| &e.node.params);
         for tool in kind.tools() {
             let on = !moving && self.tool().is_some_and(|t| t.name == tool.name);
-            let keys = tool.key.map_or(String::new(), |k| format!(" ({k})"));
+            let keys = kind.tool_key(params, tool).map_or(String::new(), |k| format!(" ({k})"));
             if tool_button(ui, &tool.icon, tool.label, on).on_hover_text(format!("{}{keys}\n{}", tool.label, tool.hint)).clicked() {
                 if on && !tool.stays {
                     self.picked = None;
@@ -475,7 +477,11 @@ impl Controls {
             } else {
                 let key = egui::Id::unique(("tool", kind.id(), setting.name));
                 let value = stored.map(|i| new_values[i].1.clone());
-                fields::show(ui, picker, cx.scene, None, &swatches, setting, value.as_ref(), key, vec2(34.0, 18.0)).1
+                let (response, new) = fields::show(ui, picker, cx.scene, None, &swatches, setting, value.as_ref(), key, vec2(34.0, 18.0));
+                if let Input::Color { .. } = setting.input {
+                    crate::tutorial::mark(ui, "tool color", response.rect.expand(4.0));
+                }
+                new
             };
             if !setting.hint.is_empty() {
                 label.on_hover_text(setting.hint);
@@ -568,10 +574,13 @@ impl Controls {
         let area = egui::Area::new(ui.scope_id().with("controls")).order(egui::Order::Middle).fixed_pos(view.min + vec2(10.0, 10.0));
         area.constrain_to(view).show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
-                let title = if title.is_empty() || title.eq_ignore_ascii_case(kind.label()) { kind.label().to_string() } else { format!("{title} ({})", kind.label()) };
+                // What is only set up once shouldn't be in the way of drawing.
+                let closed = !kind.tool_defaults().is_empty();
+                let label = kind.title(&effect.node.params);
+                let title = if title.is_empty() || title.eq_ignore_ascii_case(label) { label.to_string() } else { format!("{title} ({label})") };
                 ui.spacing_mut().indent = 0.0;
                 ui.visuals_mut().indent_has_left_vline = false;
-                egui::CollapsingHeader::new(title).id_salt("values").default_open(true).show(ui, |ui| self.settings(ui, picker, cx, effect, out));
+                egui::CollapsingHeader::new(title).id_salt(("values", closed)).default_open(!closed).show(ui, |ui| self.settings(ui, picker, cx, effect, out));
             });
         });
     }

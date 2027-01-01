@@ -615,7 +615,7 @@ mod tests {
         t.click("Save selected as preset...", LEFT, panel);
         t.write("Hero", panel);
         let all = own(&t);
-        assert_eq!((all.len(), &*all[0].2, all[0].3), (1, "Hero", 5));
+        assert_eq!((all.len(), &*all[0].2, all[0].3), (1, "Hero", 3));
         t.click("Hero", RIGHT, panel);
         t.click("Rename", LEFT, panel);
         t.write("Villain", panel);
@@ -634,7 +634,7 @@ mod tests {
         assert!(t.open.apply(change));
         t.click("Villain", RIGHT, panel);
         t.click("Update from selected", LEFT, panel);
-        assert_eq!((&*own(&t)[0].1, &*own(&t)[0].2, own(&t)[0].3), ("People", "Villain", 4));
+        assert_eq!((&*own(&t)[0].1, &*own(&t)[0].2, own(&t)[0].3), ("People", "Villain", 2));
         t.click("Villain", RIGHT, panel);
         t.click("Duplicate", LEFT, panel);
         assert_eq!(own(&t).len(), 2);

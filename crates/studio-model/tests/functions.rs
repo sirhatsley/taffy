@@ -85,10 +85,10 @@ fn a_composite_can_have_an_order_that_the_timeline_cannot_say() {
     // In a drawing, the parts themselves have an order.
     let drawing = e.scene().placed_on(&a)[0].clone();
     let inner = cmd::composite(e.scene(), &drawing).unwrap();
-    assert_eq!(order(&e, &inner), "stroke sketch fill");
-    let [stroke, fill] = [0, 2].map(|i| e.scene().groups[&drawing].nodes[i].clone());
+    assert_eq!(order(&e, &inner), "stroke fill");
+    let [stroke, fill] = [0, 1].map(|i| e.scene().groups[&drawing].nodes[i].clone());
     act(&mut e, |s| cmd::reorder_input(s, &inner, &fill, Some(&stroke)));
-    assert_eq!(order(&e, &inner), "fill stroke sketch");
+    assert_eq!(order(&e, &inner), "fill stroke");
 }
 
 #[test]

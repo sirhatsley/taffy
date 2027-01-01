@@ -147,7 +147,6 @@ pub(crate) struct Shapes(HashMap<(Id, Option<String>), (Arc<Cel>, CelShapes)>);
 pub(crate) struct CelShapes {
     pub strokes: Arc<ShapeSet>,
     pub fills: Arc<ShapeSet>,
-    pub sketches: Arc<ShapeSet>,
 }
 
 impl CelShapes {
@@ -196,7 +195,6 @@ impl Shapes {
         let shapes = cel.art.as_ref().map(|art| art.own(own)).map(|art| CelShapes {
             strokes: Arc::new(ShapeSet::strokes(art)),
             fills: Arc::new(ShapeSet::fills(art)),
-            sketches: Arc::new(ShapeSet::sketches(art)),
         });
         let shapes = shapes.unwrap_or_default();
         self.0.insert(key, (cel.clone(), shapes.clone()));
@@ -217,10 +215,9 @@ fn mapped(result: MapResult, node: &str) -> Result<[f32; 2], (MapResult, &str)> 
     }
 }
 
-/// A stroke alone, as the shapes of a cel. With `sketch`, it is part of the sketch.
-fn only(stroke: &Stroke, sketch: bool) -> CelShapes {
-    let set = Arc::new(ShapeSet::new(Shape::line(stroke).into_iter().collect()));
-    if sketch { CelShapes { sketches: set, ..CelShapes::default() } } else { CelShapes { strokes: set, ..CelShapes::default() } }
+/// A stroke alone, as the shapes of a cel.
+fn only(stroke: &Stroke) -> CelShapes {
+    CelShapes { strokes: Arc::new(ShapeSet::new(Shape::line(stroke).into_iter().collect())), ..CelShapes::default() }
 }
 
 /// Compiles frames. Keep one for as long as a project is open, so shaders and
@@ -548,7 +545,7 @@ impl Compiler {
             *point = PathPoint { position: new, handle_in: handle(point.handle_in)?, handle_out: handle(point.handle_out)? };
             Some(())
         };
-        for stroke in out.strokes.iter_mut().chain(&mut out.sketches).chain(&mut out.lines) {
+        for stroke in out.strokes.iter_mut().chain(&mut out.lines) {
             let Some(p) = stroke.points.first().map(|p| p.path.position) else { continue };
             let [o, x, y] = [map(p)?, map([p[0] + 1.0, p[1]])?, map([p[0], p[1] + 1.0])?];
             let grown = ((x[0] - o[0]) * (y[1] - o[1]) - (x[1] - o[1]) * (y[0] - o[0])).abs().sqrt();
@@ -578,9 +575,8 @@ impl Compiler {
         stroke: &Stroke,
     ) -> Frame {
         let node = self.tool.as_ref().and_then(|t| scene.nodes.get(&t.0)).filter(|n| n.draws());
-        let sketch = node.is_some_and(|n| n.kind == cmd::SKETCH);
         let own = node.and_then(|n| n.own.clone());
-        self.compile_with(scene, colors, frame, Some(Live { cel: cel.clone(), own, shapes: only(stroke, sketch) }))
+        self.compile_with(scene, colors, frame, Some(Live { cel: cel.clone(), own, shapes: only(stroke) }))
     }
 
     fn compile_with(

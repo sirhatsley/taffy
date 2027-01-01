@@ -5,7 +5,7 @@ use crate::node::{Setting, Eval, MapResult, GpuType, GpuValue, NodeType, Role, S
 
 pub fn all() -> Vec<Box<dyn NodeType>> {
     let mut all: Vec<Box<dyn NodeType>> =
-        vec![Box::new(crate::drawing::BrushNode), Box::new(crate::drawing::Sketch), Box::new(crate::drawing::Fill::default()), Box::new(crate::drawing::DrawingPeg), Box::new(Composite), Box::new(crate::moving::Transform), Box::new(Opacity)];
+        vec![Box::new(crate::drawing::BrushNode), Box::new(crate::drawing::Fill::default()), Box::new(crate::drawing::DrawingPeg), Box::new(Composite), Box::new(crate::moving::Transform), Box::new(Opacity)];
     all.push(Box::new(crate::drawon::DrawOn));
     all.push(Box::new(crate::lipsync::LipSync));
     all.extend(crate::pictures::all());

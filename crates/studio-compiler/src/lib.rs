@@ -42,5 +42,5 @@ pub use media::{Clip, Found, Media, MediaFile, MediaIs, MediaKind, Picture, Save
 pub use node::{Marks, 
     Done, Job,
     Action, Changes, Control, Data, Drag, Eval, Field, FieldInput, FieldKind, Gesture, Given, GpuType, GpuValue, Handle, Icon, Input,
-    Line, Look, MapResult, NodeType, Overlay, PegValue, Pointer, Preview, Registry, Resize, Role, Section, Setting, Shown, Socket, Style, Tool, ToolPreset, Transformation, ValueType, ViewOption,
+    Line, Look, MapResult, NodeType, Overlay, PegValue, Pointer, Preview, Registry, Resize, Role, Section, Setting, Shown, Socket, Style, Tool, ToolPreset, Transformation, ValueType, ViewOption, read_preset,
 };

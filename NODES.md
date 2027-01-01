@@ -6,7 +6,7 @@ What there is, and what could be added. The candidates come from the lists of no
 
 | Group | Nodes |
 |---|---|
-| Drawing | Brush, Sketch, Fill, Drawing Pegs, Bitmap, Lip-Sync, Draw On |
+| Drawing | Brush, Fill, Drawing Pegs, Bitmap, Lip-Sync, Draw On |
 | Media | Bitmap Sequence, Video |
 | Composite | Composite, Cutter, Blend |
 | Transform | Transform, Timed Transform, Flip, Crop, Corner Pin, Tile, Kaleidoscope, Camera Shake |

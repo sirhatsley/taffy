@@ -96,7 +96,7 @@ pub fn composite(scene: &Scene, group: &Id) -> Option<Id> {
 /// so without wires. Before format 3, effects accepted several wires. Before
 /// format 6, wires ended at layers, and layers could share a drawing. Before format
 /// 8, the parts of a drawing got its strokes instead of its timing, and its pegs
-/// weren't connected to its composite. Before format 10, the settings of a scene said
+/// weren't connected to its composite. Before format 12, the settings of a scene said
 /// for how many frames its pictures stay.
 pub fn upgrade(scene: &Scene, version: u32) -> Transaction {
     let mut b = Builder::new(scene);
@@ -149,7 +149,7 @@ pub fn upgrade(scene: &Scene, version: u32) -> Transaction {
             }
         }
     }
-    if version < 10 {
+    if version < 12 {
         b.hold_rates();
     }
     b.done("Upgrade")
@@ -675,7 +675,8 @@ pub fn show(scene: &Scene, id: &Id) -> Result<Transaction> {
     Ok(b.done("Show"))
 }
 
-/// Changes one of a node's settings.
+/// Changes one of a node's settings. A Brush that becomes a sketch goes behind the lines
+/// of its drawing.
 pub fn set_param(scene: &Scene, node_id: &Id, name: &str, value: Value) -> Result<Transaction> {
     let mut b = Builder::new(scene);
     let mut node = get(&scene.nodes, node_id)?;
@@ -683,7 +684,11 @@ pub fn set_param(scene: &Scene, node_id: &Id, name: &str, value: Value) -> Resul
         Some((_, old)) => *old = value,
         None => node.params.push((name.into(), value)),
     }
+    let becomes = name == super::SKETCH && node.is_sketch() && !scene.nodes[node_id].is_sketch();
     b.push(Edit::Node(node_id.clone(), Some(Arc::new(node))));
+    if becomes {
+        b.sketch_behind(node_id)?;
+    }
     Ok(b.done("Change setting"))
 }
 

@@ -16,9 +16,11 @@ use std::{fmt, fs, io};
 /// 6, wires go from node to node instead of from layer to layer. See [`upgrade`](crate::commands::upgrade).
 /// Format 4 added pegs, color pickers, and wires for values. Format 7 added
 /// keyframes with handles or a formula, and an order for a composite's inputs. Since
-/// format 9, a group can be only in the graph, among the nodes of the group around it. Since
-/// format 10, Hold nodes hold pictures instead of the `rates` of a scene.
-pub const VERSION: u32 = 10;
+/// format 9, a group can be only in the graph, among the nodes of the group around it.
+/// In format 11, a sketch is a Brush node with a switch, and no longer a type of its own.
+/// Since format 12, Hold nodes hold pictures instead of the `rates` of a scene. There
+/// was no format 10.
+pub const VERSION: u32 = 12;
 
 #[derive(Debug)]
 pub enum Error {

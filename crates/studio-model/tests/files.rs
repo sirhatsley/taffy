@@ -159,9 +159,9 @@ fn newer_files_are_refused() {
     let (dir, (scene, _)) = (Folder::new(), sample());
     store::save_scene(&dir.0, &scene, None).unwrap();
     let path = scene_file(&dir.0, &scene);
-    let text = fs::read_to_string(&path).unwrap().replacen(r#""version": 9"#, r#""version": 10"#, 1);
+    let text = fs::read_to_string(&path).unwrap().replacen(r#""version": 11"#, r#""version": 12"#, 1);
     fs::write(&path, text).unwrap();
-    assert!(matches!(store::load_scene(&dir.0, &scene.info.id), Err(store::Error::TooNew(_, 10))));
+    assert!(matches!(store::load_scene(&dir.0, &scene.info.id), Err(store::Error::TooNew(_, 12))));
 }
 
 #[test]

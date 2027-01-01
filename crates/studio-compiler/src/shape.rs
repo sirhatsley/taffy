@@ -80,9 +80,6 @@ impl ShapeSet {
     pub fn strokes(art: &Art) -> ShapeSet {
         ShapeSet::new(art.strokes.iter().filter_map(Shape::line).collect())
     }
-    pub fn sketches(art: &Art) -> ShapeSet {
-        ShapeSet::new(art.sketches.iter().filter_map(Shape::line).collect())
-    }
     pub fn fills(art: &Art) -> ShapeSet {
         ShapeSet::new(art.fills.iter().filter_map(|f| Shape::fill(&f.contours, &f.color)).collect())
     }

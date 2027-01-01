@@ -65,8 +65,10 @@ pub struct Brushes {
     text: String,
     /// Shows the settings instead of the list.
     editing: bool,
-    /// The brush that was picked last, for each type of node.
+    /// The brush that was picked last, for nodes that share their tool settings.
     chosen: BTreeMap<String, String>,
+    /// The ones that the panel is for now.
+    home: String,
     closed: BTreeSet<String>,
     /// By the settings they show, as text.
     pictures: BTreeMap<String, TextureHandle>,
@@ -121,8 +123,8 @@ fn key(tool: &Tool, values: &Object) -> String {
     json::write(&Value::Object(essence(tool, values)))
 }
 
-/// Whether a node has the tool that a brush is for. The Brush and the Sketch node
-/// have the same, so a brush made with one is there for the other.
+/// Whether a node has the tool that a brush is for. Until version 0.2, sketches had a
+/// node of their own, and brushes that were made with it are still there.
 fn fits(own: &Own, kind: &dyn NodeType) -> bool {
     own.kind == kind.id() || kind.presets().iter().any(|p| p.tool == own.tool)
 }
@@ -208,29 +210,31 @@ fn control(ui: &mut Ui, setting: &Setting, values: &mut Object) {
 
 impl Brushes {
     /// The name of the brush that was picked last, and whether it was changed since.
-    pub fn name(&self, kind: &dyn NodeType, tool: &Tool, values: &Object) -> (String, bool) {
+    /// `home` stands for the nodes that share these values.
+    pub fn name(&self, home: &str, kind: &dyn NodeType, tool: &Tool, values: &Object) -> (String, bool) {
         let all = entries(kind, &self.kept);
-        let chosen = self.chosen.get(kind.id()).and_then(|name| all.iter().find(|e| e.name == *name && e.tool == tool.name));
+        let chosen = self.chosen.get(home).and_then(|name| all.iter().find(|e| e.name == *name && e.tool == tool.name));
         let now = key(tool, values);
         // Without having picked one, it still can be one of these.
         let Some(entry) = chosen.or_else(|| all.iter().find(|e| e.tool == tool.name && key(tool, &e.values) == now)) else { return ("Custom".into(), false) };
         (entry.name.clone(), key(tool, &entry.values) != now)
     }
     /// The settings came from somewhere else, such as a stroke.
-    pub fn forget(&mut self, kind: &str) {
-        self.chosen.remove(kind);
+    pub fn forget(&mut self, home: &str) {
+        self.chosen.remove(home);
     }
 
     fn choose(&mut self, kind: &dyn NodeType, entry: &Entry, values: &mut Object, out: &mut Outcome) {
         if let Some(tool) = kind.tools().iter().find(|t| t.name == entry.tool) {
             tool.apply(&entry.values, values);
-            self.chosen.insert(kind.id().into(), entry.name.clone());
+            self.chosen.insert(self.home.clone(), entry.name.clone());
             out.tool = Some(tool.name);
         }
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, kind: &dyn NodeType, values: &mut Object) -> Outcome {
+    pub fn ui(&mut self, ui: &mut Ui, home: &str, kind: &dyn NodeType, values: &mut Object) -> Outcome {
         let mut out = Outcome::default();
+        self.home = home.into();
         // The tool that the brushes are for.
         let Some(tool) = kind.presets().first().and_then(|p| kind.tools().iter().find(|t| t.name == p.tool)) else { return out };
         egui::Frame::NONE.inner_margin(8.0).show(ui, |ui| {
@@ -264,7 +268,7 @@ impl Brushes {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
         paper(ui, rect, self.now.as_ref().map(|n| &n.1));
         ui.add_space(2.0);
-        let (name, changed) = self.name(kind, tool, values);
+        let (name, changed) = self.name(&self.home, kind, tool, values);
         let own = self.kept.own.iter().position(|o| o.name == name && fits(o, kind));
         if let Some((which, text)) = &mut self.naming {
             let edit = ui.add(egui::TextEdit::singleline(text).hint_text("Name of the brush").desired_width(f32::INFINITY));
@@ -334,7 +338,7 @@ impl Brushes {
             }
             None => {
                 self.kept.own.push(Own { kind: kind.id().into(), tool: tool.name.into(), name: name.clone(), values: essence(tool, values) });
-                self.chosen.insert(kind.id().into(), name);
+                self.chosen.insert(self.home.clone(), name);
             }
         }
     }
@@ -409,7 +413,7 @@ impl Brushes {
         if !ui.is_rect_visible(rect) {
             return;
         }
-        let chosen = self.chosen.get(kind.id()) == Some(&entry.name);
+        let chosen = self.chosen.get(&self.home) == Some(&entry.name);
         theme::paint_row(ui, rect, &response, chosen);
         let Some(tool) = kind.tools().iter().find(|t| t.name == entry.tool) else { return };
         let key = key(tool, &entry.values);
@@ -499,22 +503,22 @@ mod tests {
         let tool = &kind.tools()[0];
         let (mut brushes, mut out) = (Brushes::default(), Outcome::default());
         let mut values: Object = vec![("color".into(), Value::Null), ("smoothing".into(), Value::float(40.0))];
-        assert_eq!(brushes.name(kind, tool, &values), ("Round".into(), false));
+        assert_eq!(brushes.name("", kind, tool, &values), ("Round".into(), false));
         let all = entries(kind, &brushes.kept);
         let charcoal = all.iter().find(|e| e.name == "Charcoal").unwrap();
         brushes.choose(kind, charcoal, &mut values, &mut out);
-        assert_eq!((brushes.name(kind, tool, &values), out.tool), (("Charcoal".into(), false), Some("brush")));
+        assert_eq!((brushes.name("", kind, tool, &values), out.tool), (("Charcoal".into(), false), Some("brush")));
         // What belongs to the hand stays as it is, and so does the color.
         assert_eq!((find(&values, "smoothing"), find(&values, "color")), (Some(&Value::float(40.0)), Some(&Value::Null)));
         put(&mut values, "wet", Value::float(20.0));
-        assert_eq!(brushes.name(kind, tool, &values), ("Charcoal".into(), true));
+        assert_eq!(brushes.name("", kind, tool, &values), ("Charcoal".into(), true));
         brushes.named(kind, tool, &values, None, "Charcoal".into(), &mut out);
         assert!(out.say.take().is_some() && brushes.kept.own.is_empty());
         brushes.named(kind, tool, &values, None, "Mine".into(), &mut out);
-        assert_eq!((brushes.name(kind, tool, &values), brushes.kept.own.len()), (("Mine".into(), false), 1));
+        assert_eq!((brushes.name("", kind, tool, &values), brushes.kept.own.len()), (("Mine".into(), false), 1));
         assert!(find(&brushes.kept.own[0].values, "color").is_none() && find(&brushes.kept.own[0].values, "smoothing").is_none());
         brushes.named(kind, tool, &values, Some("Mine".into()), "Other".into(), &mut out);
-        assert_eq!(brushes.name(kind, tool, &values).0, "Other");
+        assert_eq!(brushes.name("", kind, tool, &values).0, "Other");
         // Going back to a plain brush leaves nothing of it.
         brushes.choose(kind, &all[0], &mut values, &mut out);
         assert!(essence(tool, &values).is_empty());
@@ -543,7 +547,7 @@ mod tests {
             brushes.editing = editing;
             for _ in 0..3 {
                 let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(280.0, 900.0)));
-                let mut output = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| drop(brushes.ui(ui, kind, &mut values)));
+                let mut output = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| drop(brushes.ui(ui, "", kind, &mut values)));
                 output.textures_delta.clear();
             }
         }

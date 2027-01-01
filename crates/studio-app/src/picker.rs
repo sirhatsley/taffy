@@ -29,6 +29,8 @@ pub struct Picker {
     /// A kind of picker that only shows, since nothing is chosen in it yet.
     looking: Option<(egui::Id, String)>,
     pub named: Colors,
+    /// The brushes that the user saved, for settings that choose one.
+    pub presets: Vec<crate::brushes::Own>,
 }
 
 /// The width of the panel that a button opens.

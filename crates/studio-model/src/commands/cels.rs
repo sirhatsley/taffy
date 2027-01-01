@@ -82,8 +82,9 @@ pub fn draw_on_new_layer(scene: &Scene, layer: &Id, frame: i32, node: &Id, name:
     b.push(Edit::Block(block_id, Some(Arc::new(block))));
     let find = |s: &Scene| {
         let all = if s.nodes.contains_key(&places) { vec![&places] } else { s.nodes_in(&places) };
-        let fits = all.into_iter().filter(|n| s.nodes.get(n).is_some_and(|n| n.kind == node.kind && n.drawing.is_some()));
-        fits.min_by_key(|n| s.nodes[*n].own.is_some()).cloned()
+        // A sketch stays one, and lines don't become one.
+        let fits = all.into_iter().filter(|n| s.nodes.get(n).is_some_and(|n| n.kind == node.kind && n.drawing.is_some() && n.is_sketch() == node.is_sketch()));
+        fits.min_by_key(|n| (s.nodes[*n].params != node.params, s.nodes[*n].own.is_some())).cloned()
     };
     let to = match find(&b.scene) {
         Some(to) => to,

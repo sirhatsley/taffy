@@ -778,20 +778,21 @@ fn chains_that_are_no_longer_used_leave_the_shader() {
 fn with_sketch(e: &mut Editor, red: f32, sketch: f32) -> Id {
     let layer = drawing(e, &Id::root(), red);
     let group = e.scene().placed_on(&layer)[0].clone();
-    run(e, |s| cmd::add_part(s, &group, Node::new("core.sketch")));
+    let node = run(e, |s| cmd::add_part(s, &group, Node { params: vec![(cmd::SKETCH.into(), json::Value::Bool(true))], ..Node::new(cmd::STROKE) }));
+    let own = e.scene().nodes[&node].own.clone();
     let cel = e.scene().cel_at(&layer, 0).unwrap().clone();
-    act(e, |s| cmd::edit_art(s, &cel, "", |a| a.sketches.push(Stroke { pencil: Some(8.0), ..stroke(sketch) })));
-    layer
+    act(e, |s| cmd::draw(s, &cel, own.as_deref(), "Draw", Art { strokes: vec![Stroke { pencil: Some(8.0), ..stroke(sketch) }], ..Art::default() }));
+    node
 }
 
 #[test]
 fn sketches_only_show_in_the_editor_and_can_be_hidden() {
     let (mut e, mut c) = (editor(), compiler());
-    with_sketch(&mut e, 0.25, 0.5);
+    let node = with_sketch(&mut e, 0.25, 0.5);
     assert_eq!(reds(&compile(&mut c, &e, 0)), [0.25]);
     c.set_editing(BTreeMap::new());
     let frame = compile(&mut c, &e, 0);
-    // Under the strokes, with a width of its own.
+    // Behind the lines, with a width of its own.
     assert_eq!(reds(&frame), [0.25, 0.5]);
     let pencil = frame.shapes[1];
     assert_eq!(pencil.kind, Kind::Brush);
@@ -801,6 +802,21 @@ fn sketches_only_show_in_the_editor_and_can_be_hidden() {
     c.set_editing([(sketches.name.to_string(), false)].into());
     assert_eq!(reds(&compile(&mut c, &e, 0)), [0.25]);
     assert_eq!(compile(&mut c, &e, 0).problems, []);
+
+    // Another node that shows its strokes leaves them out of finished pictures, too.
+    let group = cmd::parent(e.scene(), &node).unwrap();
+    let on = run(&mut e, |s| cmd::add_graph_node(s, &group, Node::new("core.drawOn"), None));
+    let mix = cmd::composite(e.scene(), &group).unwrap();
+    act(&mut e, |s| cmd::connect_value(s, &node, cmd::STROKES, &on, cmd::STROKES));
+    act(&mut e, |s| Ok(cmd::connect(s, &on, &mix, IMAGE)));
+    c.set_editing(BTreeMap::new());
+    assert_eq!(reds(&compile(&mut c, &e, 0)).len(), 2);
+    assert_eq!(reds(&compile(&mut compiler(), &e, 0)), [0.25]);
+
+    // Without the switch, it is a Brush like any other.
+    act(&mut e, |s| cmd::remove_items(s, std::slice::from_ref(&on), false));
+    act(&mut e, |s| cmd::set_param(s, &node, cmd::SKETCH, json::Value::Bool(false)));
+    assert_eq!(reds(&compile(&mut compiler(), &e, 0)), [0.25, 0.5]);
 }
 
 /// The red and the opacity of each layer's stroke, front to back. A layer of this
@@ -858,21 +874,21 @@ fn pictures_hold_where_the_rate_is_lower() {
 fn a_stroke_that_is_being_drawn_shows_in_the_node_that_it_is_for() {
     let (mut e, mut c) = (editor(), compiler());
     c.set_editing(BTreeMap::new());
-    let layer = drawing(&mut e, &Id::root(), 1.0);
-    let cel = e.scene().cel_at(&layer, 0).unwrap().clone();
-    let node = |kind: &str| e.scene().nodes.iter().find(|(_, n)| n.kind == kind).unwrap().0.clone();
+    let sketch = with_sketch(&mut e, 1.0, 3.0);
+    let plain = e.scene().nodes.iter().find(|(id, n)| n.kind == cmd::STROKE && **id != sketch).unwrap().0.clone();
+    let cel = e.scene().cels.keys().next().unwrap().clone();
     let airbrush = Stroke { pencil: Some(9.0), brush: vec![("softness".into(), json::Value::float(80.0))], ..stroke(2.0) };
-    let mut shows = |kind: &str, stroke: &Stroke| {
-        c.set_tool(Some((node(kind), "brush".into())));
+    let mut shows = |node: &Id, stroke: &Stroke| {
+        c.set_tool(Some((node.clone(), "brush".into())));
         let live = c.compile_live(e.scene(), &BTreeMap::new(), 0, &cel, stroke);
         assert!(live.shapes.iter().any(|s| s.kind == Kind::Brush) && live.problems.is_empty(), "{:?}", live.problems);
         // Which list it is in shows in the picture: the sketch is behind the strokes.
         live.params
     };
-    assert_ne!(shows("core.stroke", &airbrush), shows("core.sketch", &airbrush));
+    assert_ne!(shows(&plain, &airbrush), shows(&sketch, &airbrush));
     // Sketches from before they had brushes look like a brush without settings.
     let pencil = Stroke { pencil: Some(9.0), ..stroke(2.0) };
-    shows("core.sketch", &pencil);
+    shows(&sketch, &pencil);
 }
 
 /// A drawing with one stroke in some node's own art.

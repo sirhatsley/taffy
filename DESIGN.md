@@ -34,7 +34,7 @@ An animator is in-betweening a character and doesn't want to redraw the torso on
 | Deformers | Chainable nodes placed after the drawing |
 | Composite default | Pass-through |
 | Depth | Every sample returns an integer z value, which may vary by position |
-| Drawing | A group of Brush, Sketch, Fill and Drawing Pegs nodes, acting as one layer. Several layers means several drawings and a composite |
+| Drawing | A group of nodes that share their cels, acting as one layer. It starts as a Brush and a Fill, and each project adds what it needs, such as a sketch. Several layers means several drawings and a composite |
 | Fills | Stored as Bézier shapes, optionally with masks. Never carried over between frames |
 | Project files | A folder of JSON files, with one folder per scene |
 | Timeline | Rows are layers, which may hold different nodes over time |
@@ -213,7 +213,7 @@ Built on 2026-12-29.
 - **Drawing through deformers:** strokes made on the deformed view are mapped back to the drawing under the rules in section 5.
 - **Bake to drawing:** turns a deformed frame into an editable drawing. It needs `to_output` on every deformer in the chain.
 - **Onion skins:** evaluate the graph at neighboring times, deformation included. Each layer's other frames are right behind it.
-- **Sketches:** rough strokes on the same cels, which finished pictures never have.
+- **Sketches:** the strokes of a Brush that is marked as a sketch, on the same cels. Finished pictures never have them.
 - **Known tradeoff:** deforming after the drawing also deforms line thickness. Baking could restore the original width.
 
 ### Filling

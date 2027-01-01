@@ -1,4 +1,4 @@
-//! The nodes that hold a drawing: its strokes, its fills, a sketch, and its pegs. Their
+//! The nodes that hold a drawing: its strokes, its fills, and its pegs. Their
 //! tools only use what every plugin can use, like the effects do.
 
 mod brush;
@@ -12,7 +12,6 @@ mod region;
 mod reshape;
 mod restyle;
 mod select;
-mod sketch;
 mod stroke;
 
 use crate::area::Area;
@@ -25,9 +24,8 @@ use crate::icons;
 use crate::pickers;
 use brush::{Brush, shape};
 pub use pegs::DrawingPeg;
-pub use sketch::Sketch;
 pub use stroke::BrushNode;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use studio_model::json::{Object, Value};
 use studio_model::{Art, Id, Record, Stroke as Line2d, TIMING};
 
@@ -56,7 +54,7 @@ fn tolerance(eval: &Eval) -> f32 {
 /// Reads what `copy` returned, with new IDs.
 fn copied(value: &Value) -> Art {
     let mut art = Art::read(value.clone()).unwrap_or_default();
-    art.strokes.iter_mut().chain(&mut art.lines).chain(&mut art.sketches).for_each(|s| s.id = Id::new("s"));
+    art.strokes.iter_mut().chain(&mut art.lines).for_each(|s| s.id = Id::new("s"));
     art.fills.iter_mut().for_each(|f| f.id = Id::new("f"));
     art
 }
@@ -119,7 +117,7 @@ impl NodeType for Fill {
     fn first_tool(&self, _eval: &Eval) -> Option<&'static str> {
         Some(FILL)
     }
-    fn tool_starting(&self, colors: &Swatches) -> Object {
+    fn tool_starting(&self, colors: &Swatches, _params: &Object) -> Object {
         let other = colors.find(|name| !name.eq_ignore_ascii_case("line"));
         other.map_or(vec![], |c| vec![("color".into(), c.write())])
     }

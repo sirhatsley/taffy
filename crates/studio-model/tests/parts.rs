@@ -17,6 +17,15 @@ fn to_all(e: &mut Editor, layer: &Id, node: Node) {
     groups.iter().for_each(|g| drop(run(e, |s| cmd::add_part(s, g, node.clone()))));
 }
 
+/// A scene of a project where every new drawing has Drawing Pegs as well.
+fn with_pegs() -> Scene {
+    let mut e = Editor::new(Scene::new("Shot", 48));
+    let layer = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "a", 0));
+    to_all(&mut e, &layer, Node::new(cmd::DRAWING_PEG));
+    let preset = Preset::of(e.scene(), &layer, 0, "Drawing").unwrap();
+    Scene { presets: Arc::new([(Preset::drawing_id(), Arc::new(preset))].into()), ..Scene::new("Shot", 48) }
+}
+
 #[test]
 fn a_node_goes_into_one_drawing_and_not_the_others_on_its_layer() {
     let mut e = Editor::new(Scene::new("Shot", 48));
@@ -28,21 +37,21 @@ fn a_node_goes_into_one_drawing_and_not_the_others_on_its_layer() {
     run(&mut e, |s| cmd::cel_for_stroke(s, &layer, 9, true));
     let third = e.scene().placed_on(&layer)[2].clone();
     let kinds = |e: &Editor, group: &Id| e.scene().groups[group].nodes.iter().map(|n| e.scene().nodes[n].kind.trim_start_matches("core.").to_string()).collect::<Vec<_>>().join(" ");
-    let usual = "stroke sketch fill drawingPeg composite";
-    assert_eq!([&first, &second, &third].map(|g| kinds(&e, g)), ["stroke boilLines sketch fill drawingPeg composite", usual, usual]);
+    let usual = "stroke fill composite";
+    assert_eq!([&first, &second, &third].map(|g| kinds(&e, g)), ["stroke boilLines fill composite", usual, usual]);
     let s = e.scene();
-    let [stroke, boil, sketch] = [0, 1, 2].map(|i| &s.groups[&first].nodes[i]);
-    assert_eq!((boil, &s.nodes[stroke].drawing), (&new, &s.nodes[sketch].drawing));
+    let [stroke, boil, fill] = [0, 1, 2].map(|i| &s.groups[&first].nodes[i]);
+    assert_eq!((boil, &s.nodes[stroke].drawing), (&new, &s.nodes[fill].drawing));
     // One that isn't known works with the strokes. The others only need the timing.
-    for (node, what) in [(boil, "strokes"), (sketch, "timing")] {
+    for (node, what) in [(boil, "strokes"), (fill, "timing")] {
         let from: Vec<_> = s.wires.values().filter(|w| w.to == *node).map(|w| (&w.from, &*w.output, &*w.socket)).collect();
         assert_eq!(from, [(stroke, what, what)]);
     }
-    assert!(s.wires.values().any(|w| w.from == *sketch && w.to == s.groups[&first].nodes[5] && w.is_image()));
+    assert!(s.wires.values().any(|w| w.from == *fill && w.to == s.groups[&first].nodes[3] && w.is_image()));
     // The same goes for taking one out, and for tags.
-    let sketch = sketch.clone();
-    act(&mut e, |s| cmd::remove_items(s, std::slice::from_ref(&sketch), false));
-    assert_eq!([&first, &second].map(|g| kinds(&e, g)), ["stroke boilLines fill drawingPeg composite", usual]);
+    let fill = fill.clone();
+    act(&mut e, |s| cmd::remove_items(s, std::slice::from_ref(&fill), false));
+    assert_eq!([&first, &second].map(|g| kinds(&e, g)), ["stroke boilLines composite", usual]);
     act(&mut e, |s| cmd::set_tagged(s, std::slice::from_ref(&new), Some(Tag::Lime)));
     assert_eq!(e.scene().nodes.values().filter(|n| n.tag == Some(Tag::Lime)).count(), 1);
     assert!(e.problems().is_empty());
@@ -67,7 +76,7 @@ fn rates_hold_pictures_from_where_they_start() {
     e.undo();
     assert!(cmd::set_rate(e.scene(), 5, 0).is_err() && cmd::move_rate(e.scene(), 40, 1).is_err());
 
-    // Rates, the onion skin and sketches survive being saved.
+    // Rates, the onion skin and pencil strokes survive being saved.
     let layer = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "a", 0));
     act(&mut e, |s| cmd::set_onion_skin(s, &layer, false));
     to_all(&mut e, &layer, Node::new("core.boilLines"));
@@ -75,7 +84,7 @@ fn rates_hold_pictures_from_where_they_start() {
     let point = StrokePoint { path: PathPoint::default(), width: 0.5 };
     let color = Color::Fixed { space: "linear-srgb".into(), rgba: [0.0; 4] };
     let stroke = Stroke { id: Id::new("s"), color, points: vec![point], pencil: Some(4.0), brush: vec![], extra: vec![] };
-    act(&mut e, |s| cmd::edit_art(s, &cel, "", |a| a.sketches.push(stroke)));
+    act(&mut e, |s| cmd::edit_art(s, &cel, "", |a| a.strokes.push(stroke)));
     let dir = std::env::temp_dir().join(format!("studio-parts-{}", Id::new("t")));
     store::save_scene(&dir, e.scene(), None).unwrap();
     let loaded = store::load_scene(&dir, &e.scene().info.id).unwrap();
@@ -128,10 +137,11 @@ fn the_onion_skin_can_always_show_a_picture() {
 fn a_drawing_gets_its_parts_from_the_preset_and_can_lose_and_get_them() {
     let mut e = Editor::new(Scene::new("Shot", 48));
     let layer = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "a", 0));
-    assert_eq!(cmd::new_parts(e.scene(), &layer), ["core.stroke", "core.sketch", "core.fill", "core.drawingPeg"]);
-    let old = e.scene().nodes.iter().find(|(_, n)| n.kind == cmd::DRAWING_PEG).unwrap().0.clone();
+    assert_eq!(cmd::new_parts(e.scene(), &layer), ["core.stroke", "core.fill"]);
+    let old = e.scene().nodes.iter().find(|(_, n)| n.kind == cmd::FILL).unwrap().0.clone();
     act(&mut e, |s| cmd::remove_items(s, std::slice::from_ref(&old), false));
     to_all(&mut e, &layer, Node::new(cmd::DRAWING_PEG));
+    to_all(&mut e, &layer, Node::new(cmd::FILL));
     // Its pegs go to the composite, but no picture does.
     let s = e.scene();
     let pegs: Vec<&Id> = s.nodes.iter().filter(|(_, n)| n.kind == cmd::DRAWING_PEG).map(|n| n.0).collect();
@@ -198,7 +208,7 @@ fn trimming_leaves_a_video_where_it_is() {
 
 #[test]
 fn pegs_are_wired_to_what_uses_them() {
-    let mut e = Editor::new(Scene::new("Shot", 48));
+    let mut e = Editor::new(with_pegs());
     let root = Id::root();
     let [arm, leg] = ["arm", "leg"].map(|n| run(&mut e, |s| cmd::add_drawing_layer(s, &root, n, 0)));
     for (layer, names) in [(&arm, &["elbow", "hand"][..]), (&leg, &["foot"])] {
@@ -254,7 +264,7 @@ fn pegs_are_wired_to_what_uses_them() {
 
 #[test]
 fn drawings_from_before_the_brush_had_a_timing_are_changed_when_they_are_opened() {
-    let mut e = Editor::new(Scene::new("Shot", 48));
+    let mut e = Editor::new(with_pegs());
     let layer = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "a", 0));
     to_all(&mut e, &layer, Node::new("core.drawOn"));
     let get = run(&mut e, |s| cmd::add_graph_node(s, &Id::root(), Node::new("core.getPeg"), [0.0; 2]));
@@ -270,7 +280,7 @@ fn drawings_from_before_the_brush_had_a_timing_are_changed_when_they_are_opened(
     store::save_scene(&dir, &old, None).unwrap();
     let path = dir.join("scenes").join(old.info.id.to_string()).join("scene.json");
     let text = std::fs::read_to_string(&path).unwrap();
-    std::fs::write(&path, text.replacen(r#""version": 9"#, r#""version": 7"#, 1)).unwrap();
+    std::fs::write(&path, text.replacen(r#""version": 11"#, r#""version": 7"#, 1)).unwrap();
     let new = store::load_scene(&dir, &old.info.id).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(new.problems.is_empty(), "{:?}", new.problems);
@@ -282,12 +292,13 @@ fn drawings_from_before_the_brush_had_a_timing_are_changed_when_they_are_opened(
     assert_eq!(list(&new.value), list(e.scene()));
     assert_eq!(new.value.wires.values().filter(|w| w.output == cmd::STROKES).count(), 1, "Draw On still gets them");
 
-    let mut preset = Preset::drawing();
+    let usual = Preset::clone(&with_pegs().presets[&Preset::drawing_id()]);
+    let mut preset = usual.clone();
     let pegs = preset.wires.iter().find(|(_, w)| w.output == cmd::PEGS).unwrap().0.clone();
     preset.wires.remove(&pegs);
     preset.wires.values_mut().filter(|w| w.output == TIMING).for_each(|w| (w.output, w.socket) = (cmd::STROKES.into(), cmd::STROKES.into()));
     let ends = |p: &Preset| p.wires.values().map(|w| (w.from.clone(), w.output.clone(), w.to.clone(), w.socket.clone())).collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(ends(&Preset::read(preset.write()).unwrap()), ends(&Preset::drawing()));
+    assert_eq!(ends(&Preset::read(preset.write()).unwrap()), ends(&usual));
 }
 
 #[test]
@@ -340,8 +351,8 @@ fn a_drawing_can_hold_groups_and_presets_or_nothing() {
         let name = |id: &Id| s.nodes.get(id).map_or_else(|| s.groups[id].name.clone(), |n| n.kind.clone());
         studio_model::order::inputs(s).remove(&mix).unwrap().into_iter().map(name).collect::<Vec<_>>()
     };
-    assert_eq!(front(e.scene()), ["core.stroke", "core.sketch", "core.fill"]);
-    let nodes = e.scene().groups[&group].nodes[1..3].to_vec();
+    assert_eq!(front(e.scene()), ["core.stroke", "core.fill"]);
+    let nodes = e.scene().groups[&group].nodes[1..2].to_vec();
     let inner = run(&mut e, |s| cmd::group_items(s, &nodes, "rough"));
     // It takes their place, and is still part of the drawing.
     assert_eq!(front(e.scene()), ["core.stroke", "rough"]);
@@ -353,7 +364,7 @@ fn a_drawing_can_hold_groups_and_presets_or_nothing() {
     // A drawing in a drawing is a group with art of its own.
     let more = run(&mut e, |s| cmd::add_preset(s, &group, &Preset::drawing_id(), "more", 0));
     let s = e.scene();
-    assert_eq!((s.drawings.len(), s.nodes_in(&more).len(), cmd::parent(s, &more)), (1, 5, Some(group.clone())));
+    assert_eq!((s.drawings.len(), s.nodes_in(&more).len(), cmd::parent(s, &more)), (1, 3, Some(group.clone())));
     let parts: Vec<String> = s.nodes_in(&group).into_iter().map(|n| s.nodes[n].part()).filter(|p| p != cmd::COMPOSITE).collect();
     assert_eq!(parts.iter().collect::<std::collections::BTreeSet<_>>().len(), parts.len());
 
@@ -452,4 +463,51 @@ fn a_new_scene_has_an_output_and_a_composite() {
     let kinds: Vec<_> = scene.nodes.values().map(|n| n.kind.as_str()).collect();
     assert_eq!((kinds, scene.layers.len(), scene.blocks.len(), scene.drawings.len()), (vec![cmd::COMPOSITE], 0, 0, 0));
     assert_eq!(scene.wires.values().filter(|w| w.to == Id::root()).count(), 1);
+}
+
+#[test]
+fn a_sketch_from_before_format_11_becomes_a_brush_that_is_marked_as_one() {
+    let mut e = Editor::new(Scene::new("Shot", 48));
+    let layer = run(&mut e, |s| cmd::add_drawing_layer(s, &Id::root(), "a", 0));
+    to_all(&mut e, &layer, Node::new(cmd::STROKE));
+    let cel = e.scene().cel_at(&layer, 0).unwrap().clone();
+    let color = Color::Fixed { space: "linear-srgb".into(), rgba: [0.0; 4] };
+    let line = |id: &str| Stroke { id: Id::parse(id).unwrap(), color: color.clone(), points: vec![StrokePoint::default()], pencil: Some(4.0), brush: vec![], extra: vec![] };
+    act(&mut e, |s| cmd::edit_art(s, &cel, "", |a| {
+        a.strokes.push(line("s-ink"));
+        a.more.insert("stroke2".into(), Art { strokes: vec![line("s-second")], ..Art::default() });
+    }));
+    // As it was saved then: one with the drawing's own list, and one more in the graph.
+    let dir = std::env::temp_dir().join(format!("studio-sketch-{}", Id::new("t")));
+    store::save_scene(&dir, e.scene(), None).unwrap();
+    let folder = dir.join("scenes").join(e.scene().info.id.to_string());
+    let change = |path: std::path::PathBuf, from: &str, to: &str| {
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(from), "{from} is not in {text}");
+        std::fs::write(&path, text.replacen(from, to, 1)).unwrap();
+    };
+    let file = folder.join("scene.json");
+    let second = e.scene().nodes.iter().find(|(_, n)| n.own.is_some()).unwrap().0.clone();
+    let mut fields = json::Fields::new(json::parse(&std::fs::read_to_string(&file).unwrap()).unwrap()).unwrap().rest();
+    let nodes = &mut fields.iter_mut().find(|(k, _)| k == "nodes").unwrap().1;
+    let json::Value::Object(all) = nodes else { panic!() };
+    let json::Value::Object(node) = &mut all.iter_mut().find(|(id, _)| *id == second.to_string()).unwrap().1 else { panic!() };
+    node.retain(|(k, _)| k != "own");
+    node.iter_mut().find(|(k, _)| k == "type").unwrap().1 = json::Value::text("core.sketch");
+    std::fs::write(&file, json::write(&json::Value::Object(fields)).replacen(r#""version": 11"#, r#""version": 9"#, 1)).unwrap();
+    let art = json::write(&line("s-rough").write());
+    change(folder.join("cels").join(format!("{cel}.json")), r#""fills""#, &format!(r#""sketches": [{art}], "fills""#));
+
+    let loaded = store::load_scene(&dir, &e.scene().info.id).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
+    let s = loaded.value;
+    let node = &s.nodes[&second];
+    let has = |name: &str| node.params.iter().any(|(k, _)| k == name);
+    assert!(node.kind == cmd::STROKE && has(cmd::SKETCH) && has("color") && has("brush"));
+    let art = s.cels[&cel].art.as_ref().unwrap();
+    let ids = |own: Option<&str>| art.own(own).strokes.iter().map(|s| s.id.to_string()).collect::<Vec<_>>();
+    assert_eq!((ids(None), ids(node.own.as_deref()), ids(Some("stroke2"))), (vec!["s-ink".to_string()], vec!["s-rough".to_string()], vec!["s-second".to_string()]));
+    // Reading it again changes nothing more.
+    assert_eq!(Node::read(node.write()).unwrap(), **node);
 }

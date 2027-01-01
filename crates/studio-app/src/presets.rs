@@ -50,6 +50,7 @@ enum Wish {
     Select(Id),
     Open(Id),
     Keep(Id),
+    ForNew(Id),
     Ungroup(Id),
     Remove(Id),
 }
@@ -147,6 +148,21 @@ impl Open {
         self.say(format!("Saved the preset \"{name}\". It is in the list of things to add"));
     }
 
+    /// Makes a drawing what every new drawing in the project starts as.
+    pub fn use_for_new(&mut self, item: &Id) {
+        let id = Preset::drawing_id();
+        let old = self.all_presets().into_iter().find(|p| p.0 == id).map(|p| p.1);
+        let Some(new) = Preset::of(self.editor.scene(), item, self.frame(), old.as_ref().map_or("Drawing", |p| &p.name)) else {
+            return self.say("Select a layer with a drawing first");
+        };
+        if !new.is_drawing() {
+            return self.say("Only a drawing without layers in it can be what new drawings start as");
+        }
+        if self.set_preset(&id, Some(new)) {
+            self.say("New drawings in this project start like this one from now on. Those that are there stay as they are");
+        }
+    }
+
     /// Opens a preset in the graph view.
     pub fn change_preset(&mut self, id: &Id) {
         let Some((_, preset)) = self.all_presets().into_iter().find(|p| p.0 == *id) else { return };
@@ -169,7 +185,7 @@ impl Open {
         let Some(open) = &self.presets.open else { return };
         let preset = Preset::of(open.editor.scene(), &open.row, 0, &open.name).map(|p| Preset { folder: open.folder.clone(), ..p });
         let Some(preset) = preset.filter(|p| p.is_drawing() == open.drawing) else {
-            return self.say("A drawing needs a Stroke or a Fill node");
+            return self.say("A drawing needs a Brush or a Fill node");
         };
         let (id, name) = (open.id.clone(), open.name.clone());
         if self.set_preset(&id, Some(preset)) {
@@ -274,11 +290,17 @@ impl Open {
         egui::Frame::NONE.inner_margin(8.0).show(ui, |ui| {
             let scene = self.editor.scene().clone();
             let selected = self.selected.clone().filter(|id| Preset::of(&scene, id, self.frame(), "").is_some());
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let add = ui.add_enabled(selected.is_some(), egui::Button::new("Save selected as preset..."));
                 let add = add.on_hover_text("Keep the selected group or drawing, to start from it again").on_disabled_hover_text("Select a group or a layer with drawings first");
                 if add.clicked() {
                     wishes.extend(selected.clone().map(Wish::Keep));
+                }
+                let drawing = selected.clone().filter(|id| Preset::of(&scene, id, self.frame(), "").is_some_and(|p| p.is_drawing()));
+                let new = ui.add_enabled(drawing.is_some(), egui::Button::new("Use for new drawings"));
+                let new = new.on_hover_text("Every new drawing in this project starts with the same nodes and settings as the selected one").on_disabled_hover_text("Select a layer with a drawing first");
+                if new.clicked() {
+                    wishes.extend(drawing.map(Wish::ForNew));
                 }
             });
             ui.add_space(4.0);
@@ -549,6 +571,7 @@ impl Open {
                 self.wants_graph = true;
             }
             Wish::Keep(id) => self.name_preset(&id),
+            Wish::ForNew(id) => self.use_for_new(&id),
             Wish::Ungroup(id) => {
                 let change = cmd::ungroup(self.editor.scene(), &id).map(|c| c.0);
                 self.apply(change);

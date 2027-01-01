@@ -32,6 +32,8 @@ pub enum Command {
     Split,
     Fit,
     SavePreset,
+    /// Makes the drawing the one that new drawings in the project are made of.
+    ForNewDrawings,
     /// Puts a node after what is selected, which follows these pegs.
     Follow { kind: &'static str, pegs: Vec<(&'static str, Value)> },
     /// Puts one there that follows a path, which is drawn next.
@@ -39,7 +41,7 @@ pub enum Command {
     /// Puts one there that applies a transformation again and again: at every new
     /// drawing, or at marks.
     Step { marks: bool },
-    /// Adds a type of node to every drawing on the selected layer, and uses it.
+    /// Adds a type of node to the drawing on this frame, and uses it.
     AddPart(String),
 }
 
@@ -74,6 +76,8 @@ pub struct Menu {
     fresh: bool,
     /// Choosing pegs for one of `FOLLOW`, and the ones chosen so far.
     pegs: Option<(usize, Vec<Value>)>,
+    /// Choosing what to add to the drawing.
+    adding: bool,
 }
 
 /// The things in a list, with what picking one does.
@@ -168,7 +172,7 @@ pub fn is_selected(pick: &Pick, selected: Selected) -> bool {
 
 impl Menu {
     pub fn new(at: Pos2) -> Menu {
-        Menu { at, text: String::new(), fresh: true, pegs: None }
+        Menu { at, text: String::new(), fresh: true, pegs: None, adding: false }
     }
 
     #[expect(clippy::too_many_arguments)]
@@ -232,6 +236,13 @@ impl Menu {
             }
             return None;
         }
+        if self.adding {
+            ui.horizontal(|ui| {
+                self.adding = !ui.button("<").on_hover_text("Back").clicked();
+                ui.strong("Add to this drawing");
+            });
+            return crate::timeline::part_buttons(ui, registry).map(Command::AddPart);
+        }
         let mut out = None;
         for (enabled, name, keys, command) in [
             (draws, "Cut", "Ctrl+X", Command::Cut),
@@ -274,10 +285,12 @@ impl Menu {
         if selects && button(ui, true, "New drawing from selection", "") {
             out = Some(Command::Split);
         }
-        for part in selected.row.into_iter().flat_map(|row| crate::timeline::parts(registry, scene, row, frame)).filter(|p| p.node.is_none()) {
-            let hint = format!("Adds a {} node to the drawing on this frame", part.name);
-            if ui.button(format!("Add {} to this drawing", part.name)).on_hover_text(hint).clicked() {
-                out = Some(Command::AddPart(part.part));
+        let drawing = selected.row.is_some_and(|row| !crate::timeline::parts(registry, scene, row, frame).is_empty());
+        if drawing {
+            self.adding = ui.button("Add to this drawing...").on_hover_text("Another Brush, a Fill, Drawing Pegs and so on").clicked();
+            let hint = "From now on, every new drawing in this project starts with the same nodes and settings as this one, but empty";
+            if ui.button("Use for new drawings").on_hover_text(hint).clicked() {
+                out = Some(Command::ForNewDrawings);
             }
         }
         if button(ui, selected.row.is_some(), "Save as preset...", "") {
@@ -315,15 +328,15 @@ mod tests {
             let all = nodes(&scene, &registry, Selected { row, part: "core.stroke", node }, 0);
             all.iter().map(|(e, _)| format!("{}: {}", e.group, e.name)).collect()
         };
-        assert_eq!(names(Some(&legs), None), ["Tagged in legs: Brush", "legs: Sketch", "legs: Fill", "legs: Drawing Pegs", "body: legs", "body: Opacity"]);
+        assert_eq!(names(Some(&legs), None), ["Tagged in legs: Brush", "legs: Fill", "body: legs", "body: Opacity"]);
         assert_eq!(names(Some(&legs), Some(&fade)), ["body: legs", "body: Opacity", "Shot: sky", "Shot: body"]);
         // A group has what is in it.
         assert_eq!(names(Some(&body), None), ["body: legs", "body: Opacity", "Shot: sky", "Shot: body"]);
         let all = nodes(&scene, &registry, Selected { row: Some(&legs), part: "core.stroke", node: None }, 0);
-        assert_eq!(all[2].1, Pick::Part(legs.clone(), "core.fill".into()));
+        assert_eq!(all[1].1, Pick::Part(legs.clone(), "core.fill".into()));
         let on = |i: usize| is_selected(&all[i].1, Selected { row: Some(&legs), part: "core.stroke", node: None });
         // The layer is also marked, one level up.
-        assert_eq!([on(0), on(1), on(4)], [true, false, true]);
+        assert_eq!([on(0), on(1), on(2)], [true, false, true]);
         // What is tagged comes first, by level and then by color.
         let mut e = Editor::new(scene.clone());
         for (id, tag) in [(&body, Tag::Lime), (&legs, Tag::Grape), (&fade, Tag::Orange)] {
@@ -331,6 +344,6 @@ mod tests {
         }
         let all = nodes(e.scene(), &registry, Selected { row: Some(&legs), part: "core.stroke", node: None }, 0);
         let all: Vec<String> = all.iter().map(|(e, _)| format!("{}: {}", e.group, e.name)).collect();
-        assert_eq!(all[..4], ["Tagged in legs: Brush", "Tagged in body: Opacity", "Tagged in body: legs", "legs: Sketch"]);
+        assert_eq!(all[..4], ["Tagged in legs: Brush", "Tagged in body: Opacity", "Tagged in body: legs", "legs: Fill"]);
     }
 }

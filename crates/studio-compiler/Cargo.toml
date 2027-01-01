@@ -8,5 +8,9 @@ license-file.workspace = true
 repository.workspace = true
 
 [dependencies]
-png = "0.18.1"
+studio-api = { path = "../studio-api" }
 studio-model = { path = "../studio-model" }
+studio-nodes = { path = "../studio-nodes" }
+
+[dev-dependencies]
+png = "0.18.1"

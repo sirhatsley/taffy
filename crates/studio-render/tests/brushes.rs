@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use studio_compiler::shape::Shape;
-use studio_compiler::{Compiler, NodeType, Registry, ink};
+use studio_compiler::{Compiler, NodeKind, Registry, ink};
 use studio_model::commands as cmd;
 use studio_model::json::{Object, Value};
 use studio_model::*;
@@ -34,7 +34,7 @@ fn stroke(brush: Object, wide: f32, pencil: bool) -> Stroke {
 
 fn presets() -> Vec<(&'static str, Object, f32)> {
     let registry = Registry::builtin();
-    let kind: &dyn NodeType = registry.get(cmd::STROKE, 1).unwrap();
+    let kind: &NodeKind = registry.get(cmd::STROKE, 1).unwrap();
     let one = |p: &studio_compiler::ToolPreset| {
         let values: Object = p.values.iter().map(|(name, v)| (name.to_string(), v.value())).collect();
         let size = values.iter().find(|v| v.0 == "size").map_or(8.0, |v| v.1.as_float().unwrap()).min(40.0);

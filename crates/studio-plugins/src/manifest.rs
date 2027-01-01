@@ -1,11 +1,11 @@
 //! `plugin.json`, which says what a plugin is and has.
 
-use crate::declared::{Declared, Reach};
+use crate::declared::{Declared, Reach, params};
 use std::collections::BTreeSet;
 use std::fmt;
-use std::sync::Mutex;
-use studio_compiler::{Input, Role, Setting};
-use studio_model::is_plugin_id;
+use studio_api::text::{keep, keep_all};
+use studio_api::{Description, Input, Role, Setting, Socket, ValueType};
+use studio_model::{MATTE, is_plugin_id};
 use studio_model::json::{self, Fields, Object, Result, Value, err};
 
 /// What a plugin can ask for. It goes up when something is added that older versions
@@ -52,29 +52,6 @@ pub(crate) struct Manifest {
     pub nodes: Vec<(Declared, String)>,
     /// What wasn't understood, for the author.
     pub warnings: Vec<String>,
-}
-
-/// Node types hand out text that lasts as long as the program. Each different text
-/// is kept once, so reading a plugin again and again takes no more room.
-pub(crate) fn keep(text: &str) -> &'static str {
-    static ALL: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
-    let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(found) = all.get(text) {
-        return found;
-    }
-    let new: &'static str = Box::leak(text.into());
-    all.insert(new);
-    new
-}
-fn keep_list(list: Vec<&'static str>) -> &'static [&'static str] {
-    static ALL: Mutex<BTreeSet<&'static [&'static str]>> = Mutex::new(BTreeSet::new());
-    let mut all = ALL.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(found) = all.get(&*list) {
-        return found;
-    }
-    let new: &'static [&'static str] = Box::leak(list.into());
-    all.insert(new);
-    new
 }
 
 /// Text for one line of the interface.
@@ -166,23 +143,22 @@ fn node(mut f: Fields, plugin: &About, warnings: &mut Vec<String>) -> Result<(De
         None => None,
         Some(v) => Some(reach(v, &settings).or_else(|e| err(format!("\"reach\": {e}")))?),
     };
-    let node = Declared {
-        id: format!("{}.{name}", plugin.id),
+    let id = format!("{}.{name}", plugin.id);
+    let matte = f.read_or("matte", None, |v| needed(v).map(Some))?;
+    let about = Description {
         version: f.read_or("version", 1, |v| v.as_int().and_then(|n: u32| if n > 0 { Ok(n) } else { err("starts at 1") }))?,
-        label: f.read("label", needed)?,
-        group: f.read_or("group", plugin.name.clone(), needed)?,
-        about: f.read_or("about", String::new(), line)?,
-        role,
-        settings,
-        places,
-        matte: f.read_or("matte", None, |v| needed(v).map(|t| Some(keep(&t))))?,
-        in_place: f.read_or("inPlace", role == Role::Source, |v| v.as_bool())?,
-        reach,
-        ..Declared::default()
+        label: f.read("label", needed)?.into(),
+        group: f.read_or("group", plugin.name.clone(), needed)?.into(),
+        about: f.read_or("about", String::new(), line)?.into(),
+        params: params(&settings, &places, matte.is_some()).into(),
+        settings: settings.into(),
+        inputs: matte.iter().map(|label| Socket::new(MATTE, keep(label), ValueType::Image)).collect(),
+        ..Description::new(id.clone(), role)
     };
+    let node = Declared { about, places, in_place: f.read_or("inPlace", role == Role::Source, |v| v.as_bool())?, reach };
     let shader = f.read("shader", |v| v.as_str().map(String::from))?;
-    unknown(&node.id, f.rest(), warnings);
-    Ok((node.finish(), shader))
+    unknown(&id, f.rest(), warnings);
+    Ok((node, shader))
 }
 
 enum Read {
@@ -225,7 +201,7 @@ fn setting(mut f: Fields, warnings: &mut Vec<String>) -> Result<Read> {
             if options.len() < 2 || different.len() < options.len() {
                 return err("\"options\" must be at least two different names");
             }
-            Read::One(Setting::choice(name, label, keep_list(options.iter().map(|o| keep(o)).collect())))
+            Read::One(Setting::choice(name, label, keep_all(&options)))
         }
         "color" => {
             let rgba = f.read("default", |v| json::list(&v, |n| n.as_float())?.try_into().or_else(|_| err("must be four numbers: red, green, blue and alpha, in linear light")))?;

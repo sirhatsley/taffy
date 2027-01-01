@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use studio_compiler::{NodeType, Registry};
+use studio_api::NodeType;
+use studio_compiler::Registry;
 
 /// What packed plugins are called. Both are zip files.
 pub const FILE_TYPES: [&str; 2] = ["taffyplugin", "zip"];
@@ -107,16 +108,17 @@ impl Package {
         let mut nodes = vec![];
         for (mut node, shader) in manifest.nodes {
             if !is_safe(&shader) || !shader.ends_with(".wgsl") {
-                return Err(format!("{}: \"{shader}\" must be a .wgsl file in the plugin's folder, with \"/\" between folders", node.id));
+                return Err(format!("{}: \"{shader}\" must be a .wgsl file in the plugin's folder, with \"/\" between folders", node.about.id));
             }
             if !files.contains_key(&shader) {
-                let data = from.get(&shader)?.ok_or_else(|| format!("{}: {shader} is missing", node.id))?;
+                let data = from.get(&shader)?.ok_or_else(|| format!("{}: {shader} is missing", node.about.id))?;
                 files.insert(shader.clone(), data);
             }
-            node.shader = text(&files[&shader], &shader)?;
-            if node.shader.len() > check::LONGEST {
-                return Err(format!("{}: {shader} is too long", node.id));
+            let code = text(&files[&shader], &shader)?;
+            if code.len() > check::LONGEST {
+                return Err(format!("{}: {shader} is too long", node.about.id));
             }
+            node.about.kernel = code.into();
             nodes.push(node);
         }
         for name in PAPERS {
@@ -132,7 +134,7 @@ impl Package {
     fn check(&self) -> Result<(), String> {
         let mut registry = Registry::empty();
         self.add_to(&mut registry)?;
-        let wrong = self.nodes.iter().filter_map(|n| Some(format!("{}: {}", n.id, check::shader(&registry, &n.id, n.version).err()?)));
+        let wrong = self.nodes.iter().filter_map(|n| Some(format!("{}: {}", n.about.id, check::shader(&registry, &n.about.id, n.about.version).err()?)));
         let wrong: Vec<String> = wrong.collect();
         if wrong.is_empty() { Ok(()) } else { Err(wrong.join("\n")) }
     }
@@ -145,11 +147,11 @@ impl Package {
     /// What the nodes are called, each once.
     pub fn labels(&self) -> Vec<&str> {
         let mut seen = BTreeSet::new();
-        self.nodes.iter().rev().filter(|n| seen.insert(&n.id)).map(|n| &*n.label).collect::<Vec<_>>().into_iter().rev().collect()
+        self.nodes.iter().rev().filter(|n| seen.insert(&n.about.id)).map(|n| &*n.about.label).collect::<Vec<_>>().into_iter().rev().collect()
     }
     /// The types of nodes, with their versions.
     pub fn types(&self) -> BTreeSet<(String, u32)> {
-        self.nodes.iter().map(|n| (n.id.clone(), n.version)).collect()
+        self.nodes.iter().map(|n| (n.about.id.to_string(), n.about.version)).collect()
     }
 
     /// Writes the files into an empty folder.

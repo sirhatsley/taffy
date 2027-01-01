@@ -15,23 +15,14 @@ struct Part {
     outputs: &'static [Socket],
 }
 impl NodeType for Part {
-    fn id(&self) -> &str {
-        self.id
-    }
-    fn role(&self) -> Role {
-        self.role
-    }
-    fn in_drawing(&self) -> bool {
-        true
-    }
-    fn inputs(&self) -> &[Socket] {
-        self.inputs
-    }
-    fn outputs(&self) -> &[Socket] {
-        self.outputs
-    }
-    fn kernel(&self) -> &str {
-        "fn sample(p: vec2f, ctx: Ctx) -> vec4f { return vec4f(0.0); }"
+    fn describe(&self) -> Description {
+        Description {
+            in_drawing: true,
+            inputs: self.inputs.into(),
+            outputs: self.outputs.into(),
+            kernel: "fn sample(p: vec2f, ctx: Ctx) -> vec4f { return vec4f(0.0); }".into(),
+            ..Description::new(self.id, self.role)
+        }
     }
 }
 const TIMED: &[Socket] = &[Socket::new(TIMING, "Timing", ValueType::Timing)];
@@ -131,4 +122,11 @@ fn only_the_nodes_on_a_layer_that_have_an_input_get_a_wire() {
     e.apply(cmd::connect_value(e.scene(), &number, "number", &layer, "rotation").unwrap()).unwrap();
     let to: Vec<&str> = e.scene().wires.values().filter(|w| w.from == number).map(|w| &*e.scene().nodes[&w.to].kind).collect();
     assert_eq!(to, ["core.transform"]);
+}
+
+#[test]
+fn every_node_says_what_it_does() {
+    for kind in Registry::builtin().types() {
+        assert!(!kind.about().is_empty() && kind.group() != "Other", "{}", kind.id());
+    }
 }

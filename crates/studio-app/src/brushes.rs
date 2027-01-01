@@ -1,6 +1,6 @@
 //! The Brushes panel: every preset of a node's tools with a picture of what it
 //! draws, the user's own ones, and all settings. What there is comes from the
-//! node type: see `NodeType::presets`, `NodeType::sample` and `Tool::more`.
+//! node type: see `NodeKind::presets`, `NodeKind::sample` and `Tool::more`.
 
 use crate::controls::paint_icon;
 use crate::library::heading;
@@ -8,7 +8,7 @@ use crate::theme;
 use eframe::egui::{self, Align2, Color32, ColorImage, FontId, Key, Rect, RichText, Sense, TextureHandle, TextureOptions, Ui, pos2, vec2};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use studio_compiler::{Control, Input, NodeType, Setting, Tool};
+use studio_compiler::{Control, Input, NodeKind, Setting, Tool};
 use studio_model::json::{self, Fields, Object, Value};
 
 const ROW: f32 = 40.0;
@@ -125,11 +125,11 @@ fn key(tool: &Tool, values: &Object) -> String {
 
 /// Whether a node has the tool that a brush is for. Until version 0.2, sketches had a
 /// node of their own, and brushes that were made with it are still there.
-fn fits(own: &Own, kind: &dyn NodeType) -> bool {
+fn fits(own: &Own, kind: &NodeKind) -> bool {
     own.kind == kind.id() || kind.presets().iter().any(|p| p.tool == own.tool)
 }
 
-fn entries(kind: &dyn NodeType, kept: &Kept) -> Vec<Entry> {
+fn entries(kind: &NodeKind, kept: &Kept) -> Vec<Entry> {
     let own = kept.own.iter().filter(|o| fits(o, kind)).filter_map(|o| {
         let tool = kind.tools().iter().find(|t| t.name == o.tool)?;
         Some(Entry { name: o.name.clone(), group: OWN.into(), hint: "One of your brushes. Right-click to rename or delete it".into(), tool: tool.name, values: o.values.clone(), own: true })
@@ -145,8 +145,8 @@ fn entries(kind: &dyn NodeType, kept: &Kept) -> Vec<Entry> {
     own.chain(ready).collect()
 }
 
-fn picture(ctx: &egui::Context, kind: &dyn NodeType, tool: &str, values: &Object, size: [usize; 2]) -> Option<TextureHandle> {
-    let pixels = kind.sample(tool, values, INK, size)?;
+fn picture(ctx: &egui::Context, kind: &NodeKind, tool: &str, values: &Object, size: [usize; 2]) -> Option<TextureHandle> {
+    let pixels = kind.interact().sample(tool, values, INK, size)?;
     let pixels = pixels.into_iter().map(|[r, g, b, a]| Color32::from_rgba_unmultiplied(r, g, b, a)).collect();
     Some(ctx.load_texture("brush", ColorImage::new(size, pixels), TextureOptions::LINEAR))
 }
@@ -211,7 +211,7 @@ fn control(ui: &mut Ui, setting: &Setting, values: &mut Object) {
 impl Brushes {
     /// The name of the brush that was picked last, and whether it was changed since.
     /// `home` stands for the nodes that share these values.
-    pub fn name(&self, home: &str, kind: &dyn NodeType, tool: &Tool, values: &Object) -> (String, bool) {
+    pub fn name(&self, home: &str, kind: &NodeKind, tool: &Tool, values: &Object) -> (String, bool) {
         let all = entries(kind, &self.kept);
         let chosen = self.chosen.get(home).and_then(|name| all.iter().find(|e| e.name == *name && e.tool == tool.name));
         let now = key(tool, values);
@@ -224,7 +224,7 @@ impl Brushes {
         self.chosen.remove(home);
     }
 
-    fn choose(&mut self, kind: &dyn NodeType, entry: &Entry, values: &mut Object, out: &mut Outcome) {
+    fn choose(&mut self, kind: &NodeKind, entry: &Entry, values: &mut Object, out: &mut Outcome) {
         if let Some(tool) = kind.tools().iter().find(|t| t.name == entry.tool) {
             tool.apply(&entry.values, values);
             self.chosen.insert(self.home.clone(), entry.name.clone());
@@ -232,7 +232,7 @@ impl Brushes {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, home: &str, kind: &dyn NodeType, values: &mut Object) -> Outcome {
+    pub fn ui(&mut self, ui: &mut Ui, home: &str, kind: &NodeKind, values: &mut Object) -> Outcome {
         let mut out = Outcome::default();
         self.home = home.into();
         // The tool that the brushes are for.
@@ -258,7 +258,7 @@ impl Brushes {
     }
 
     /// The brush as it is now, and what can be done with it.
-    fn head(&mut self, ui: &mut Ui, kind: &dyn NodeType, tool: &Tool, values: &mut Object, out: &mut Outcome) {
+    fn head(&mut self, ui: &mut Ui, kind: &NodeKind, tool: &Tool, values: &mut Object, out: &mut Outcome) {
         let now = key(tool, values);
         if self.now.as_ref().is_none_or(|n| n.0 != now)
             && let Some(picture) = picture(ui.ctx(), kind, tool.name, values, LARGE)
@@ -318,7 +318,7 @@ impl Brushes {
     }
 
     /// Saves a new brush, or gives one another name.
-    fn named(&mut self, kind: &dyn NodeType, tool: &Tool, values: &Object, which: Option<String>, name: String, out: &mut Outcome) {
+    fn named(&mut self, kind: &NodeKind, tool: &Tool, values: &Object, which: Option<String>, name: String, out: &mut Outcome) {
         if which.as_deref() == Some(&*name) {
             return;
         }
@@ -361,7 +361,7 @@ impl Brushes {
         Ok(if count == 1 { "1 brush was imported".into() } else { format!("{count} brushes were imported") })
     }
 
-    fn list(&mut self, ui: &mut Ui, kind: &dyn NodeType, values: &mut Object, out: &mut Outcome) {
+    fn list(&mut self, ui: &mut Ui, kind: &NodeKind, values: &mut Object, out: &mut Outcome) {
         let all = entries(kind, &self.kept);
         let wanted = self.text.trim().to_lowercase();
         let fits = |e: &&Entry| [&e.name, &e.group, &e.hint].iter().any(|t| t.to_lowercase().contains(&wanted));
@@ -407,7 +407,7 @@ impl Brushes {
     }
 
     #[expect(clippy::too_many_arguments)]
-    fn row(&mut self, ui: &mut Ui, kind: &dyn NodeType, group: &str, entry: &Entry, width: f32, values: &mut Object, left: &mut usize, out: &mut Outcome) {
+    fn row(&mut self, ui: &mut Ui, kind: &NodeKind, group: &str, entry: &Entry, width: f32, values: &mut Object, left: &mut usize, out: &mut Outcome) {
         let (rect, response) = ui.allocate_exact_size(vec2(width, ROW), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &entry.name));
         if !ui.is_rect_visible(rect) {

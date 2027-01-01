@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use studio_compiler::{Compiler, Eval, GpuType, NodeType, Registry, Role};
+use studio_compiler::{Compiler, Description, Eval, GpuType, NodeType, Registry, Role};
 use studio_model::{Editor, Id, Node, Scene, commands as cmd};
 use studio_plugins::{Package, Plugins, Replaces, Version, missing};
 
@@ -187,7 +187,7 @@ fn a_linked_folder_is_read_again_and_mistakes_keep_the_last_good_one() {
     let mut plugins = Plugins::load(Some(dir.clone()));
     plugins.link(&folder).unwrap();
     assert!(plugins.refresh().is_empty());
-    let kernel = |p: &Plugins| p.registry().get("acme.fade", 1).unwrap().kernel().to_string();
+    let kernel = |p: &Plugins| p.registry().get("acme.fade", 1).unwrap().code().to_string();
 
     let brighter = SHADER.replace("params.amount", "(params.amount + 1.0)");
     std::fs::write(folder.join("a.wgsl"), &brighter).unwrap();
@@ -216,11 +216,8 @@ fn a_linked_folder_is_read_again_and_mistakes_keep_the_last_good_one() {
 fn a_plugin_only_gets_names_of_its_own() {
     struct Named(&'static str);
     impl NodeType for Named {
-        fn id(&self) -> &str {
-            self.0
-        }
-        fn role(&self) -> Role {
-            Role::Value
+        fn describe(&self) -> Description {
+            Description::new(self.0, Role::Value)
         }
         fn evaluate(&self, _: &Eval) -> Vec<studio_compiler::GpuValue> {
             vec![]

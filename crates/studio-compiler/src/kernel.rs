@@ -5,7 +5,7 @@
 //! where a local variable has the same name, because both change together. Only
 //! struct members are separate, and those are recognised by position.
 
-use crate::node::Role;
+use studio_api::node::Role;
 use std::collections::BTreeSet;
 
 /// Names starting with this belong to the compiler.

@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 naga = { version = "30", features = ["wgsl-in"] }
+studio-api = { path = "../studio-api" }
 studio-compiler = { path = "../studio-compiler" }
 studio-model = { path = "../studio-model" }
 zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }

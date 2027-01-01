@@ -563,20 +563,15 @@ fn an_effect_with_nothing_to_do_never_shows_a_drawing_twice() {
 
 struct Plugin(&'static str, Role, &'static [(&'static str, GpuType)]);
 impl NodeType for Plugin {
-    fn id(&self) -> &str {
-        "acme.test"
-    }
-    fn role(&self) -> Role {
-        self.1
-    }
-    fn params(&self) -> &[(&str, GpuType)] {
-        self.2
+    fn describe(&self) -> Description {
+        Description {
+            params: self.2.into(),
+            kernel: self.0.into(),
+            ..Description::new("acme.test", self.1)
+        }
     }
     fn evaluate(&self, _: &Eval) -> Vec<GpuValue> {
         vec![]
-    }
-    fn kernel(&self) -> &str {
-        self.0
     }
 }
 
@@ -627,21 +622,16 @@ fn a_plugin_returning_the_wrong_values_is_skipped() {
 /// A plugin that works until something is being drawn.
 struct Careless;
 impl NodeType for Careless {
-    fn id(&self) -> &str {
-        "acme.careless"
-    }
-    fn role(&self) -> Role {
-        Role::Source
-    }
-    fn params(&self) -> &[(&str, GpuType)] {
-        &[("a", GpuType::Shapes), ("b", GpuType::Shapes)]
+    fn describe(&self) -> Description {
+        Description {
+            params: vec![("a", GpuType::Shapes), ("b", GpuType::Shapes)].into(),
+            kernel: "fn sample(p: vec2f, ctx: Ctx) -> vec4f { return vec4f(0.0); }".into(),
+            ..Description::new("acme.careless", Role::Source)
+        }
     }
     fn evaluate(&self, eval: &Eval) -> Vec<GpuValue> {
         let strokes = GpuValue::Shapes(eval.strokes());
         if eval.strokes().shapes().is_empty() { vec![strokes; 2] } else { vec![strokes] }
-    }
-    fn kernel(&self) -> &str {
-        "fn sample(p: vec2f, ctx: Ctx) -> vec4f { return vec4f(0.0); }"
     }
 }
 
@@ -665,14 +655,11 @@ fn wrong_values_for_a_stroke_being_drawn_are_reported() {
 /// A plugin with these outputs, that gives a point for each of them.
 struct Outputs(&'static [Socket]);
 impl NodeType for Outputs {
-    fn id(&self) -> &str {
-        "acme.outputs"
-    }
-    fn role(&self) -> Role {
-        Role::Value
-    }
-    fn outputs(&self) -> &[Socket] {
-        self.0
+    fn describe(&self) -> Description {
+        Description {
+            outputs: self.0.into(),
+            ..Description::new("acme.outputs", Role::Value)
+        }
     }
     fn output(&self, _: &Eval, _: &str) -> Option<Data> {
         Some(Data::Point([1.0, 2.0]))

@@ -1,5 +1,5 @@
 //! Tools, and controls over the picture, for the selected node. Which ones there
-//! are comes from the node type: see `NodeType::tools`, `NodeType::overlay` and
+//! are comes from the node type: see `NodeKind::tools`, `NodeKind::overlay` and
 //! `Setting::control`. Drawing strokes goes through here like everything else.
 
 use crate::fields;
@@ -8,7 +8,7 @@ use crate::viewport::PenEvent;
 use eframe::egui::{self, Color32, CursorIcon, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
 use std::collections::BTreeMap;
 use studio_compiler::{
-    Action, Changes as NodeChanges, Compiler, Control, Drag, FieldInput, FieldKind, Gesture, Handle, Icon, Input, Job, Look, MapResult, NodeType,
+    Action, Changes as NodeChanges, Compiler, Control, Drag, FieldInput, FieldKind, Gesture, Handle, Icon, Input, Job, Look, MapResult, NodeKind,
     Overlay, Pointer, Route, Setting, Style, Tool, Use,
 };
 use studio_model::json::{Object, Value};
@@ -360,7 +360,7 @@ pub fn part_of(scene: &Scene, layer: &Id, part: &str, frame: i32) -> Option<Targ
     Some(Target { id: id.clone(), layer: Some(layer.clone()) })
 }
 
-fn find_tool(kind: &dyn NodeType, name: &str) -> Option<Tool> {
+fn find_tool(kind: &NodeKind, name: &str) -> Option<Tool> {
     kind.tools().iter().find(|t| t.name == name).copied()
 }
 
@@ -381,7 +381,7 @@ impl Controls {
         self.tool.as_ref().map(|t| &t.1)
     }
     /// Picks a tool of a type of node. `node` is the one that is selected.
-    pub fn pick(&mut self, kind: &dyn NodeType, node: Option<&Id>, tool: &Tool) {
+    pub fn pick(&mut self, kind: &NodeKind, node: Option<&Id>, tool: &Tool) {
         if tool.stays {
             self.kept.insert(kind.id().into(), tool.name);
             self.picked = None;
@@ -438,14 +438,14 @@ impl Controls {
     /// The buttons of a node's tools, and the settings of the one in use. New
     /// values go into `values`.
     #[expect(clippy::too_many_arguments)]
-    pub fn toolbar(&mut self, ui: &mut Ui, picker: &mut Picker, cx: &Context, kind: &dyn NodeType, moving: bool, new_values: &mut Object, out: &mut Out) -> bool {
+    pub fn toolbar(&mut self, ui: &mut Ui, picker: &mut Picker, cx: &Context, kind: &NodeKind, moving: bool, new_values: &mut Object, out: &mut Out) -> bool {
         let mut picked = false;
         let effect = cx.target.and_then(|t| t.effect(cx.scene, cx.frame));
         let none = vec![];
         let params = effect.as_ref().map_or(&none, |e| &e.node.params);
         for tool in kind.tools() {
             let on = !moving && self.tool().is_some_and(|t| t.name == tool.name);
-            let keys = kind.tool_key(params, tool).map_or(String::new(), |k| format!(" ({k})"));
+            let keys = kind.interact().tool_key(params, tool).map_or(String::new(), |k| format!(" ({k})"));
             if tool_button(ui, &tool.icon, tool.label, on).on_hover_text(format!("{}{keys}\n{}", tool.label, tool.hint)).clicked() {
                 if on && !tool.stays {
                     self.picked = None;
@@ -477,7 +477,7 @@ impl Controls {
             } else {
                 let key = egui::Id::unique(("tool", kind.id(), setting.name));
                 let value = stored.map(|i| new_values[i].1.clone());
-                let (response, new) = fields::show(ui, picker, cx.scene, None, &swatches, setting, value.as_ref(), key, vec2(34.0, 18.0));
+                let (response, new) = fields::show(ui, picker, cx.scene, None, cx.compiler.registry(), &swatches, setting, value.as_ref(), key, vec2(34.0, 18.0));
                 if let Input::Color { .. } = setting.input {
                     crate::tutorial::mark(ui, "tool color", response.rect.expand(4.0));
                 }
@@ -683,7 +683,7 @@ impl Controls {
             let stored = effect.node.params.iter().find(|(key, _)| key == setting.name).map(|(_, v)| v);
             let key = egui::Id::unique(("panel", effect.id.as_str(), setting.name));
             let size = if matches!(setting.input, Input::Switch { .. }) { Vec2::splat(18.0) } else { vec2(150.0, 18.0) };
-            let (_, new) = fields::show(ui, picker, scene, Some(effect.id), &cx.compiler.swatches(cx.models), setting, stored, key, size);
+            let (_, new) = fields::show(ui, picker, scene, Some(effect.id), cx.compiler.registry(), &cx.compiler.swatches(cx.models), setting, stored, key, size);
             if let Some(new) = new {
                 let step = picker.step(ui);
                 let change = cmd::set_param(scene, effect.id, setting.name, new).map_err(text);

@@ -1,16 +1,18 @@
-use crate::area::Area;
+use studio_api::Area;
 use crate::geometry::Geometry;
-use crate::color::{Image, MISSING, Swatches};
-use crate::media::Media;
+use studio_api::color::{Image, MISSING, Swatches};
+use studio_api::Media;
 use crate::graph::{Expr, Files, Item, Known, Live, NOTHING, Place, Step, Tools, View, Walker};
-use crate::node::{
-    Changes, Data, Drag, Eval, Field, FieldInput, Gesture, GpuValue, MapResult, NodeType, Overlay, Pointer, Preview, Registry, Role, checked_output,
+use studio_api::node::{
+    Changes, Data, Drag, Eval, Field, FieldInput, Gesture, GpuValue, MapResult, Overlay, Pointer, Preview, Role,
 };
+use crate::registry::{NodeKind, Registry, checked_output};
 use crate::shader::Programs;
-use crate::shape::{Kind, Shape, ShapeSet};
+use studio_api::host::CelShapes;
+use studio_api::shape::{Kind, Shape, ShapeSet};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::cell::RefCell;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use studio_model::json::{Object, Value};
 use studio_model::commands as cmd;
 use studio_model::{Art, Cel, Color, ColorModel, Effect, Id, PathPoint, Problem, Scene, Stroke};
@@ -142,19 +144,6 @@ impl GpuShape {
 /// Converted shapes for each cel, kept while the cel doesn't change.
 #[derive(Default)]
 pub(crate) struct Shapes(HashMap<(Id, Option<String>), (Arc<Cel>, CelShapes)>);
-
-#[derive(Clone, Default)]
-pub(crate) struct CelShapes {
-    pub strokes: Arc<ShapeSet>,
-    pub fills: Arc<ShapeSet>,
-}
-
-impl CelShapes {
-    pub fn none() -> &'static CelShapes {
-        static NONE: LazyLock<CelShapes> = LazyLock::new(CelShapes::default);
-        &NONE
-    }
-}
 
 /// How the interface uses an effect or a drawing node.
 #[derive(Clone, Copy)]
@@ -370,7 +359,7 @@ impl Compiler {
     }
 
     /// Lets a node look at its values and inputs.
-    fn eval<R>(&self, with: &Use, effect: &Effect, f: impl FnOnce(&dyn NodeType, &Eval) -> R) -> Option<R> {
+    fn eval<R>(&self, with: &Use, effect: &Effect, f: impl FnOnce(&NodeKind, &Eval) -> R) -> Option<R> {
         let colors = self.swatches(with.colors);
         let (mut shapes, mut known) = (self.shapes.borrow_mut(), self.known.borrow_mut());
         // The effect may come from the same scene, or from a copy of it.
@@ -401,7 +390,7 @@ impl Compiler {
 
     /// What a node draws over the picture, in its output.
     pub fn overlay(&self, with: &Use, effect: &Effect) -> Overlay {
-        let mut overlay = self.eval(with, effect, |kind, eval| kind.overlay(eval)).unwrap_or_default();
+        let mut overlay = self.eval(with, effect, |kind, eval| kind.interact().overlay(eval)).unwrap_or_default();
         let finite = |p: &[f32; 2]| p.iter().all(|n| n.is_finite());
         overlay.handles.retain(|h| finite(&h.at));
         overlay.lines.retain(|l| l.points.iter().all(finite));
@@ -410,26 +399,26 @@ impl Compiler {
 
     /// The tool to start with, if a node says so.
     pub fn first_tool(&self, with: &Use, effect: &Effect) -> Option<&'static str> {
-        self.eval(with, effect, |kind, eval| kind.first_tool(eval))?
+        self.eval(with, effect, |kind, eval| kind.interact().first_tool(eval))?
     }
 
-    fn change(&self, with: &Use, effect: &Effect, f: impl FnOnce(&dyn NodeType, &Eval) -> Changes) -> Changes {
+    fn change(&self, with: &Use, effect: &Effect, f: impl FnOnce(&NodeKind, &Eval) -> Changes) -> Changes {
         self.eval(with, effect, f).filter(Changes::is_valid).unwrap_or_default()
     }
 
     /// What dragging a handle of a node changes.
     pub fn drag(&self, with: &Use, effect: &Effect, drag: &Drag) -> Changes {
-        self.change(with, effect, |kind, eval| kind.drag(eval, drag))
+        self.change(with, effect, |kind, eval| kind.interact().drag(eval, drag))
     }
 
     /// What a node's own tool changes.
     pub fn pointer(&self, with: &Use, effect: &Effect, pointer: &Pointer) -> Changes {
-        self.change(with, effect, |kind, eval| kind.pointer(eval, pointer))
+        self.change(with, effect, |kind, eval| kind.interact().pointer(eval, pointer))
     }
 
     /// Starts using a node's tool, if it wants the whole gesture.
     pub fn gesture(&self, with: &Use, effect: &Effect) -> Option<Box<dyn Gesture>> {
-        self.eval(with, effect, |kind, eval| kind.gesture(eval))?
+        self.eval(with, effect, |kind, eval| kind.interact().gesture(eval))?
     }
     pub fn gesture_pen(&self, with: &Use, effect: &Effect, gesture: &mut dyn Gesture, pointers: &[Pointer]) {
         self.eval(with, effect, |_, eval| pointers.iter().for_each(|p| gesture.pen(eval, p)));
@@ -442,25 +431,25 @@ impl Compiler {
     }
 
     /// Gives a node the result of a job that it asked for.
-    pub fn done(&self, with: &Use, effect: &Effect, done: &crate::node::Done) -> Changes {
-        self.change(with, effect, |kind, eval| kind.done(eval, done))
+    pub fn done(&self, with: &Use, effect: &Effect, done: &studio_api::node::Done) -> Changes {
+        self.change(with, effect, |kind, eval| kind.interact().done(eval, done))
     }
 
     pub fn fields(&self, with: &Use, effect: &Effect) -> Vec<Field> {
-        self.eval(with, effect, |kind, eval| kind.fields(eval)).unwrap_or_default()
+        self.eval(with, effect, |kind, eval| kind.interact().fields(eval)).unwrap_or_default()
     }
     pub fn field(&self, with: &Use, effect: &Effect, id: &str, input: &FieldInput) -> Changes {
-        self.change(with, effect, |kind, eval| kind.field(eval, id, input))
+        self.change(with, effect, |kind, eval| kind.interact().field(eval, id, input))
     }
 
     pub fn copy(&self, with: &Use, effect: &Effect) -> Option<Value> {
-        self.eval(with, effect, |kind, eval| kind.copy(eval))?
+        self.eval(with, effect, |kind, eval| kind.interact().copy(eval))?
     }
     pub fn paste(&self, with: &Use, effect: &Effect, copied: &Value) -> Changes {
-        self.change(with, effect, |kind, eval| kind.paste(eval, copied))
+        self.change(with, effect, |kind, eval| kind.interact().paste(eval, copied))
     }
     pub fn clear(&self, with: &Use, effect: &Effect) -> Changes {
-        self.change(with, effect, |kind, eval| kind.clear(eval))
+        self.change(with, effect, |kind, eval| kind.interact().clear(eval))
     }
 
     /// Finds out how to get from the picture to the drawing on a layer. For
@@ -521,7 +510,7 @@ impl Compiler {
     /// type as well.
     pub fn to_drawing(&self, route: &Route, point: [f32; 2]) -> Result<[f32; 2], (MapResult, &str)> {
         route.0.iter().rev().try_fold(point, |point, step| {
-            let node = &self.registry.types[step.kind].node;
+            let node = &self.registry.types[step.kind];
             mapped(node.to_input(&step.values, point), node.id())
         })
     }
@@ -529,7 +518,7 @@ impl Compiler {
     /// Maps a point in the drawing to where it shows in the picture.
     pub fn to_picture(&self, route: &Route, point: [f32; 2]) -> Result<[f32; 2], (MapResult, &str)> {
         route.0.iter().try_fold(point, |point, step| {
-            let node = &self.registry.types[step.kind].node;
+            let node = &self.registry.types[step.kind];
             mapped(node.to_output(&step.values, point), node.id())
         })
     }
@@ -561,7 +550,7 @@ impl Compiler {
             let grown = ((x[0] - o[0]) * (y[1] - o[1]) - (x[1] - o[1]) * (y[0] - o[0])).abs().sqrt();
             stroke.points.iter_mut().try_for_each(|p| moved(&mut p.path))?;
             if grown.is_finite() && grown > 0.0 {
-                crate::ink::widen(stroke, grown);
+                studio_api::ink::widen(stroke, grown);
             }
         }
         out.fills.iter_mut().flat_map(|f| &mut f.contours).flatten().try_for_each(moved)?;
@@ -660,7 +649,7 @@ fn moves(registry: &Registry, expr: &Expr) -> bool {
         Expr::Flat(items) => items.iter().any(|e| moves(registry, e)),
         Expr::Node { kind, input, matte, .. } => {
             let kind = &registry.types[*kind];
-            kind.node.role() != Role::Retime && (kind.kernel.uses_time() || [input, matte].into_iter().flatten().any(|e| moves(registry, e)))
+            kind.role() != Role::Retime && (kind.kernel.uses_time() || [input, matte].into_iter().flatten().any(|e| moves(registry, e)))
         }
     }
 }
@@ -671,7 +660,7 @@ fn area(registry: &Registry, expr: &Expr) -> Area {
         Expr::Flat(items) => items.iter().fold(Area::EMPTY, |all, e| all.union(area(registry, e))),
         Expr::Node { kind, values, live, input, matte } => {
             let input = [input, matte].into_iter().flatten().fold(Area::EMPTY, |all, e| all.union(area(registry, e)));
-            let node = &registry.types[*kind].node;
+            let node = &registry.types[*kind];
             let area = [values].into_iter().chain(live).map(|v| node.area(v, input)).reduce(Area::union).unwrap_or(input);
             if area.has_nan() { Area::EVERYWHERE } else { area }
         }

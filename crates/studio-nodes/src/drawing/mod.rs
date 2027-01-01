@@ -1,0 +1,241 @@
+//! The nodes that hold a drawing: its strokes, its fills, and its pegs. Their
+//! tools only use what every plugin can use, like the effects do.
+
+mod brush;
+mod brushes;
+mod curve;
+mod erase;
+mod fill;
+mod fit;
+mod pegs;
+mod region;
+mod reshape;
+mod restyle;
+mod select;
+mod stroke;
+
+use studio_api::{Description, Interact};
+use studio_api::Area;
+use studio_api::color::Swatches;
+use studio_api::node::{
+    Action, Changes, Eval, Field, FieldInput, FieldKind, Gesture, GpuType, GpuValue, Line, NodeType, Overlay,
+    Pointer, Preview, Role, Setting, Socket, Style, Tool, ValueType,
+};
+use studio_api::icons;
+use crate::pickers;
+use brush::{Brush, shape};
+pub use pegs::DrawingPeg;
+pub use stroke::BrushNode;
+use std::sync::Mutex;
+use studio_model::json::{Object, Value};
+use studio_model::{Art, Id, Record, Stroke as Line2d, TIMING};
+
+const FILLS_KERNEL: &str = "
+fn sample(p: vec2f, ctx: Ctx) -> vec4f {
+    return fills_color(params.shapes, p);
+}";
+
+const SOFT_BLACK: [f32; 4] = [0.01, 0.01, 0.02, 1.0];
+const GRAY: [f32; 4] = [0.5, 0.5, 0.5, 1.0];
+
+/// The area of a node whose only value is a list of shapes.
+fn shapes_area(values: &[GpuValue]) -> Area {
+    match values {
+        [GpuValue::Shapes(shapes)] => shapes.area(),
+        _ => Area::EVERYWHERE,
+    }
+}
+
+/// How far a stroke may be from where the pen went: finer than can be seen now,
+/// but no finer than is ever useful.
+fn tolerance(eval: &Eval) -> f32 {
+    (0.35 * eval.pixel).clamp(0.02, 0.7) * eval.scale
+}
+
+/// Reads what `copy` returned, with new IDs.
+fn copied(value: &Value) -> Art {
+    let mut art = Art::read(value.clone()).unwrap_or_default();
+    art.strokes.iter_mut().chain(&mut art.lines).for_each(|s| s.id = Id::new("s"));
+    art.fills.iter_mut().for_each(|f| f.id = Id::new("f"));
+    art
+}
+
+const NO_ART: &str = "There is no drawing on this frame";
+
+/// The fills of a drawing, and the boundary lines they were made with.
+#[derive(Default)]
+pub struct Fill {
+    /// What shows over the picture while filling, kept until it changes.
+    guides: Mutex<fill::Guides>,
+}
+
+const FILL: &str = "fill";
+const LINE: &str = "line";
+const GAP: Setting = Setting::slider("gap", "Gap", 20.0, 0.0, 100.0)
+    .hint("The largest gap that filling closes by itself. Green lines show the gaps it will close");
+
+impl Fill {
+}
+
+impl NodeType for Fill {
+    fn describe(&self) -> Description {
+        Description {
+            label: "Fill".into(),
+            group: "Drawing".into(),
+            about: "The colored areas of a drawing".into(),
+            in_drawing: true,
+            inputs: const { &[Socket::new(TIMING, "Timing", ValueType::Timing)] }.into(),
+            tools: const {
+                &[
+                    Tool {
+                        key: Some('G'),
+                        settings: &[GAP, Setting::color("color", "Color", GRAY)],
+                        stays: true,
+                        ..Tool::new(FILL, "Fill", "Click to fill a closed area. Shift+click removes a fill", icons::FILL)
+                    },
+                    Tool {
+                        key: Some('L'),
+                        settings: &[GAP],
+                        stays: true,
+                        ..Tool::new(LINE, "Line", "Draw lines that close gaps for filling. They never show in the picture", icons::LINE)
+                    },
+                ]
+            }.into(),
+            params: vec![("shapes", GpuType::Shapes)].into(),
+            kernel: FILLS_KERNEL.into(),
+            ..Description::new("core.fill", Role::Source)
+        }
+    }
+    fn evaluate(&self, eval: &Eval) -> Vec<GpuValue> {
+        vec![GpuValue::Shapes(eval.fills())]
+    }
+    fn area(&self, values: &[GpuValue], _input: Area) -> Area {
+        shapes_area(values)
+    }
+    fn interact(&self) -> Option<&dyn Interact> {
+        Some(self)
+    }
+}
+
+impl Interact for Fill {
+    fn first_tool(&self, _eval: &Eval) -> Option<&'static str> {
+        Some(FILL)
+    }
+    fn tool_starting(&self, colors: &Swatches, _params: &Object) -> Object {
+        let other = colors.find(|name| !name.eq_ignore_ascii_case("line"));
+        other.map_or(vec![], |c| vec![("color".into(), c.write())])
+    }
+    fn gesture(&self, eval: &Eval) -> Option<Box<dyn Gesture>> {
+        (eval.tool == Some(LINE)).then(|| Box::new(Lining(vec![])) as Box<dyn Gesture>)
+    }
+    fn pointer(&self, eval: &Eval, pointer: &Pointer) -> Changes {
+        if eval.tool != Some(FILL) || !matches!(pointer.action, Action::Press | Action::DoublePress) {
+            return Changes::none();
+        }
+        let Some(mut art) = eval.art().cloned() else { return Changes::say(NO_ART) };
+        if pointer.shift {
+            return if fill::unfill(&mut art, pointer.at) {
+                Changes::draw("Remove fill", art)
+            } else {
+                Changes::say("There is no fill here on this drawing")
+            };
+        }
+        let outline = eval.brush_strokes();
+        let generate = fill::needs_lines(&art, outline);
+        if generate {
+            art.generate_lines_from(outline);
+        }
+        let color = eval.tool_color("color", GRAY);
+        match fill::fill(&mut art, pointer.at, eval.tool_number("gap", 20.0) * eval.scale, color) {
+            Ok(()) => Changes::draw("Fill", art),
+            // The lines stay even if the area isn't closed, to show where it is open.
+            Err(e) if generate => Changes { say: Some(e.into()), ..Changes::draw("Generate lines", art) },
+            Err(e) => Changes::say(e),
+        }
+    }
+    fn overlay(&self, eval: &Eval) -> Overlay {
+        let (Some(_), Some(cel)) = (eval.tool, eval.cel()) else { return Overlay::default() };
+        let mut guides = self.guides.lock().unwrap_or_else(|e| e.into_inner());
+        guides.update(cel, eval.tool_number("gap", 20.0) * eval.scale);
+        let line = |points: &[[f32; 2]], style| Line { points: points.to_vec(), style };
+        let lines = guides.lines.iter().map(|(points, generated)| line(points, if *generated { Style::Guide } else { Style::Drawn }));
+        Overlay { lines: lines.chain(guides.gaps.iter().map(|g| line(g, Style::Closed))).collect(), handles: vec![] }
+    }
+    fn fields(&self, eval: &Eval) -> Vec<Field> {
+        let (Some(_), Some(art)) = (eval.tool, eval.art()) else { return vec![] };
+        let outline = eval.brush_strokes();
+        let stale = art.lines.iter().any(Line2d::is_generated) && !art.lines_follow(outline);
+        let hint = if stale {
+            "The strokes have changed since the lines were generated. Click to generate them again. Lines drawn by hand are kept"
+        } else {
+            "Make boundary lines along the middle of the strokes. Filling does this by itself the first time"
+        };
+        vec![
+            Field {
+                id: "generate".into(),
+                label: "Generate lines".into(),
+                hint: hint.into(),
+                kind: FieldKind::Button { enabled: stale || !outline.is_empty(), warn: stale },
+            },
+            Field {
+                id: "clear".into(),
+                label: "Clear drawn lines".into(),
+                hint: "Remove the boundary lines drawn by hand on this drawing".into(),
+                kind: FieldKind::Button { enabled: art.lines.iter().any(|l| !l.is_generated()), warn: false },
+            },
+        ]
+    }
+    fn field(&self, eval: &Eval, id: &str, _input: &FieldInput) -> Changes {
+        let Some(mut art) = eval.art().cloned() else { return Changes::none() };
+        if id == "generate" {
+            art.generate_lines_from(eval.brush_strokes());
+            Changes::draw("Generate lines", art)
+        } else {
+            art.lines.retain(Line2d::is_generated);
+            Changes::draw("Clear drawn lines", art)
+        }
+    }
+    fn copy(&self, eval: &Eval) -> Option<Value> {
+        let art = eval.art().filter(|a| !a.fills.is_empty() || !a.lines.is_empty())?;
+        Some(Art { fills: art.fills.clone(), lines: art.lines.clone(), ..Art::default() }.write())
+    }
+    fn paste(&self, eval: &Eval, value: &Value) -> Changes {
+        let Some(mut art) = eval.art().cloned() else { return Changes::say(NO_ART) };
+        let new = copied(value);
+        if new.fills.is_empty() && new.lines.is_empty() {
+            return Changes::say("There are no fills in what was copied. Select the Brush node to paste strokes");
+        }
+        // Generated lines follow the strokes that are here.
+        art.lines.extend(new.lines.into_iter().filter(|l| !l.is_generated()));
+        art.fills.extend(new.fills);
+        Changes::draw("Paste fills", art)
+    }
+    fn clear(&self, eval: &Eval) -> Changes {
+        let Some(mut art) = eval.art().cloned() else { return Changes::say(NO_ART) };
+        (art.fills, art.lines) = (vec![], vec![]);
+        Changes::draw("Clear fills", art)
+    }
+}
+
+/// A boundary line that is being drawn.
+struct Lining(Vec<([f32; 2], Option<f32>)>);
+
+impl Gesture for Lining {
+    fn pen(&mut self, _eval: &Eval, pointer: &Pointer) {
+        self.0.push((pointer.at, None));
+    }
+    fn preview(&mut self, _eval: &Eval) -> Preview {
+        let points: Vec<[f32; 2]> = self.0.iter().map(|p| p.0).collect();
+        Preview { lines: vec![Line { points, style: Style::Drawn }], ..Preview::default() }
+    }
+    fn finish(self: Box<Self>, eval: &Eval) -> Changes {
+        let Some(mut art) = eval.art().cloned() else { return Changes::none() };
+        let points = shape(&self.0, &Brush::plain(0.0, 1.0), eval.scale, tolerance(eval));
+        // A click doesn't make a line.
+        if points.len() < 2 {
+            return Changes::none();
+        }
+        art.lines.push(Line2d { id: Id::new("s"), color: pickers::wheel([0.0, 0.0, 0.0, 1.0]), points, pencil: None, brush: vec![], extra: vec![] });
+        Changes::draw("Draw line", art)
+    }
+}

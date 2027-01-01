@@ -134,7 +134,7 @@ impl Picker {
     /// The kinds of pickers, and what is in the chosen one. Pictures get at most
     /// `room`, or what is left if that has no end.
     fn body(&mut self, ui: &mut Ui, asker: egui::Id, color: &Color, swatches: &Swatches, room: Vec2) -> Option<Color> {
-        let registry = swatches.registry();
+        let registry = swatches.pickers();
         // A named color that was just added.
         let arrived = self.named.arrived(asker, swatches.models).map(|(group, id)| named(&group, &id));
         let mut changed = arrived.is_some();
@@ -145,7 +145,7 @@ impl Picker {
             self.looking = None;
         }
         if let Some((_, shown)) = self.looking.as_ref().filter(|l| l.0 == asker && l.1 != id)
-            && let Some(picker) = registry.pickers().find(|p| p.id() == shown)
+            && let Some(picker) = registry.pickers().into_iter().find(|p| p.id() == shown)
         {
             (id, version, params) = (shown.clone(), picker.version(), vec![]);
         }

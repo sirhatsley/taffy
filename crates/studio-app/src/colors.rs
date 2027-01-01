@@ -563,7 +563,7 @@ impl Picker {
 
     /// The wheel for a named color. Everything that uses the color follows.
     fn edit(&mut self, ui: &mut Ui, id: &Id, color: &NamedColor, asker: egui::Id, swatches: &Swatches, room: Vec2) {
-        let Some(wheel) = swatches.registry().picker(WHEEL, 1) else { return };
+        let Some(wheel) = swatches.pickers().picker(WHEEL, 1) else { return };
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(34.0, 18.0), Sense::hover());
             paint_color(ui, rect, color.rgba, 3.0);

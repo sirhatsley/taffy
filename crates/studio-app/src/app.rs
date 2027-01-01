@@ -112,7 +112,7 @@ struct Before {
 }
 
 /// The nodes that share the settings of their tools: those of a type that say the same
-/// about what the tools start with. See `NodeType::tool_defaults`.
+/// about what the tools start with. See `NodeKind::tool_defaults`.
 #[derive(Clone)]
 struct Home {
     /// Where their settings are in `Open::tool_values`.
@@ -673,7 +673,7 @@ impl Open {
         if !self.tool_values.contains_key(&home.key)
             && let Some(kind) = self.compiler.registry().get(&home.kind, home.version)
         {
-            let values = kind.tool_starting(&self.compiler.swatches(&self.project.color_models), &home.params);
+            let values = kind.interact().tool_starting(&self.compiler.swatches(&self.project.color_models), &home.params);
             self.tool_values.insert(home.key.clone(), values);
         }
     }
@@ -806,7 +806,7 @@ impl Open {
     pub fn tool_key(&mut self, letter: char) -> bool {
         let find = |open: &Open, kind: &str, version: u32, params: &Object| -> Option<Tool> {
             let kind = open.compiler.registry().get(kind, version)?;
-            kind.tools().iter().find(|t| kind.tool_key(params, t) == Some(letter)).copied()
+            kind.tools().iter().find(|t| kind.interact().tool_key(params, t) == Some(letter)).copied()
         };
         let pick = |open: &mut Open, kind: &str, version: u32, tool: &Tool| {
             let id = open.target().map(|t| t.id);
@@ -1850,7 +1850,7 @@ impl Open {
                     self.wants_brushes |= ui.button(text).on_hover_text("The brush. Click for all brushes and their settings").clicked();
                 }
                 self.tool_values.insert(key.clone(), values);
-                if self.compiler.registry().get(id, *version).is_some_and(|k| k.imports()) {
+                if self.compiler.registry().get(id, *version).is_some_and(|k| k.asks_files()) {
                     theme::divider(ui);
                     imports::refer(ui, &mut self.imports.refer);
                 }
@@ -1873,7 +1873,7 @@ impl Open {
         if let Some(tool) = out.tool {
             // Picking a brush means drawing with it, unless something with
             // another purpose is in use that brushes matter for as well.
-            let key = kind.tools().iter().find(|t| t.name == tool).and_then(|t| kind.tool_key(&home.params, t));
+            let key = kind.tools().iter().find(|t| t.name == tool).and_then(|t| kind.interact().tool_key(&home.params, t));
             let uses = self.controls.tool().is_some_and(|t| own.is_some() && !t.returns && t.name != tool && t.settings.iter().any(|s| s.name == "color"));
             if let Some(key) = key.filter(|_| !uses) {
                 self.tool_key(key);
@@ -2076,6 +2076,7 @@ impl Open {
         let scene = self.editor.scene().clone();
         let look = graph::Look {
             scene: &scene,
+            registry: self.compiler.registry(),
             swatches: self.compiler.swatches(&self.project.color_models),
             frame: self.frame(),
             layer: self.selected.as_ref(),
@@ -2518,7 +2519,7 @@ mod tests {
         open.pick(Pick::Part(layer, kind.into()));
         let node = open.compiler.registry().get(studio_model::split_part(kind).0, 1).unwrap();
         let picked = node.tools().iter().find(|t| t.name == tool).unwrap();
-        let letter = node.tool_key(&open.home().unwrap().params, picked).unwrap();
+        let letter = node.interact().tool_key(&open.home().unwrap().params, picked).unwrap();
         assert!(open.tool_key(letter));
         open.choose_tool();
         assert_eq!(open.controls.tool().unwrap().name, tool);

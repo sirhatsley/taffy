@@ -207,20 +207,14 @@ fn geometry_is_kept_between_frames_and_images() {
 
 struct Plugin(&'static str);
 impl NodeType for Plugin {
-    fn id(&self) -> &str {
-        "acme.test"
-    }
-    fn role(&self) -> Role {
-        Role::Source
-    }
-    fn params(&self) -> &[(&str, GpuType)] {
-        &[]
+    fn describe(&self) -> Description {
+        Description {
+            kernel: self.0.into(),
+            ..Description::new("acme.test", Role::Source)
+        }
     }
     fn evaluate(&self, _: &Eval) -> Vec<GpuValue> {
         vec![]
-    }
-    fn kernel(&self) -> &str {
-        self.0
     }
 }
 fn with_plugin(kernel: &'static str) -> (Compiler, Frame) {
@@ -515,7 +509,7 @@ fn patterns_and_shapes_are_where_their_settings_say() {
     let mut r = Renderer::new().unwrap();
     let registry = Registry::builtin();
     let middle = [("x", vec![200.0]), ("y", vec![200.0])];
-    let kinds: Vec<String> = registry.types().filter(|t| t.role() == Role::Source && !t.in_drawing() && !t.imports()).map(|t| t.id().to_string()).collect();
+    let kinds: Vec<String> = registry.types().filter(|t| t.role() == Role::Source && !t.in_drawing() && !t.asks_files()).map(|t| t.id().to_string()).collect();
     assert_eq!(kinds.len(), 12);
     for kind in &kinds {
         let image = made(&mut r, kind, &middle);

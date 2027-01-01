@@ -1,7 +1,8 @@
 //! Generates WGSL for the chains of nodes a scene uses.
 
 use crate::graph::Expr;
-use crate::node::{GpuType, Registry, Role};
+use crate::registry::Registry;
+use studio_api::node::{GpuType, Role};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::sync::Arc;
@@ -98,7 +99,7 @@ impl Programs {
         let mut fields = String::new();
         let mut reads = vec![];
         let mut offset = 0;
-        for (name, ty) in registered.node.params() {
+        for (name, ty) in registered.params() {
             let float = |i: usize| format!("bitcast<f32>(studio_params[at + {}u])", offset + i);
             let word = |i: usize| format!("studio_params[at + {}u]", offset + i);
             let (wgsl, read) = match ty {
@@ -111,13 +112,13 @@ impl Programs {
             };
             writeln!(fields, "{name}: {wgsl},").unwrap();
             reads.push(read);
-            offset += ty.words();
+            offset += words(*ty);
         }
         if reads.is_empty() {
             // WGSL has no empty structs.
             (fields, reads) = ("studio_unused: u32,\n".into(), vec!["0u".into()]);
         }
-        writeln!(self.code, "// ---- {}@{} ----", clean(registered.node.id()), registered.node.version()).unwrap();
+        writeln!(self.code, "// ---- {}@{} ----", clean(registered.id()), registered.version()).unwrap();
         writeln!(self.code, "struct {prefix}Params {{\n{fields}}}").unwrap();
         writeln!(self.code, "fn {prefix}load(at: u32) -> {prefix}Params {{\nreturn {prefix}Params({});\n}}", reads.join(", ")).unwrap();
         self.code.push_str(&registered.kernel.helpers(&prefix));
@@ -148,7 +149,7 @@ impl Programs {
 pub(crate) fn alone(registry: &Registry, kind: usize) -> Option<Arc<str>> {
     let registered = &registry.types[kind];
     let empty = |has: bool| has.then(|| Box::new(Expr::Flat(vec![])));
-    let input = match registered.node.role() {
+    let input = match registered.role() {
         Role::Value | Role::Composite => return None,
         Role::Source => false,
         Role::PerLayer | Role::Flatten | Role::Retime => true,
@@ -178,15 +179,13 @@ fn flat(name: &str, parts: &[(usize, usize)]) -> String {
     out + "return color;\n}\n"
 }
 
-impl GpuType {
-    /// Size in 32-bit words.
-    pub(crate) fn words(self) -> usize {
-        match self {
-            GpuType::Float => 1,
-            GpuType::Vec2 | GpuType::Shapes | GpuType::Numbers => 2,
-            GpuType::Picture => 3,
-            GpuType::Vec4 => 4,
-        }
+/// The size of a value in 32-bit words.
+fn words(of: GpuType) -> usize {
+    match of {
+        GpuType::Float => 1,
+        GpuType::Vec2 | GpuType::Shapes | GpuType::Numbers => 2,
+        GpuType::Picture => 3,
+        GpuType::Vec4 => 4,
     }
 }
 

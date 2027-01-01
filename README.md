@@ -58,6 +58,7 @@ cargo run --release -p studio-app -- my-demo
 | [NODES.md](NODES.md) | The nodes, and ideas for more |
 | [PLUGINS.md](PLUGINS.md) | Installing plugins, and making them |
 | [COMPILER.md](COMPILER.md) | How nodes become shaders, and how to write a node |
+| [TUTORIAL.md](TUTORIAL.md) | How to change the tutorial |
 | [TIMELINE.md](TIMELINE.md) | How the timeline works |
 | [DATA_MODEL.md](DATA_MODEL.md) | The project files |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Branches, checks and releases |

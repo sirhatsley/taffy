@@ -34,7 +34,7 @@ fn job(format: Format, to: PathBuf) -> Job {
         e.apply(cmd::add_keys(e.scene(), &node, &[("x", x)], frame).unwrap()).unwrap();
     }
     e.apply(cmd::set_ease(e.scene(), &[(node, 0)], None, Ease::Sharp).unwrap()).unwrap();
-    e.apply(cmd::set_rate(e.scene(), 0, 2).unwrap()).unwrap();
+    e.apply(cmd::hold_all(e.scene(), &[(0, 2)]).unwrap().0).unwrap();
     e.apply(cmd::add_sound(e.scene(), &layer, Sound::new("beep", "beep.wav", 12, 24)).unwrap()).unwrap();
     let beep = (0..48_000).map(|i| [((i as f32 * 0.05).sin() * 9000.0) as i16; 2]).collect();
     Job {

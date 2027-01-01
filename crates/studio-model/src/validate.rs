@@ -46,7 +46,7 @@ fn validate_art(id: &Id, art: &Art) -> Option<Problem> {
     if (1..pegs.len()).any(|i| pegs[..i].iter().any(|p| p.name == pegs[i].name)) {
         return Some(Problem::new(id, "two pegs have the same name"));
     }
-    let ok = art.strokes.iter().chain(&art.lines).chain(&art.sketches).all(stroke_ok) && art.fills.iter().all(fill_ok);
+    let ok = art.strokes.iter().chain(&art.lines).all(stroke_ok) && art.fills.iter().all(fill_ok);
     (!ok).then(|| Problem::new(id, "a shape contains an invalid number"))
 }
 
@@ -59,10 +59,6 @@ pub(crate) fn validate(s: &Scene) -> BTreeSet<Problem> {
 
     if s.info.length < 1 {
         bad(&s.info.id, "a scene must be at least one frame long".into());
-    }
-    let rates = &s.info.rates;
-    if rates.iter().any(|r| r.0 < 0 || r.1 < 1) || rates.windows(2).any(|w| w[0].0 >= w[1].0) {
-        bad(&s.info.id, "frame rates must be in order, and at least one frame long".into());
     }
     if !s.groups.contains_key(&Id::root()) {
         bad(&s.info.id, "the root group is missing".into());

@@ -778,20 +778,21 @@ fn chains_that_are_no_longer_used_leave_the_shader() {
 fn with_sketch(e: &mut Editor, red: f32, sketch: f32) -> Id {
     let layer = drawing(e, &Id::root(), red);
     let group = e.scene().placed_on(&layer)[0].clone();
-    run(e, |s| cmd::add_part(s, &group, Node::new("core.sketch")));
+    let node = run(e, |s| cmd::add_part(s, &group, Node { params: vec![(cmd::SKETCH.into(), json::Value::Bool(true))], ..Node::new(cmd::STROKE) }));
+    let own = e.scene().nodes[&node].own.clone();
     let cel = e.scene().cel_at(&layer, 0).unwrap().clone();
-    act(e, |s| cmd::edit_art(s, &cel, "", |a| a.sketches.push(Stroke { pencil: Some(8.0), ..stroke(sketch) })));
-    layer
+    act(e, |s| cmd::draw(s, &cel, own.as_deref(), "Draw", Art { strokes: vec![Stroke { pencil: Some(8.0), ..stroke(sketch) }], ..Art::default() }));
+    node
 }
 
 #[test]
 fn sketches_only_show_in_the_editor_and_can_be_hidden() {
     let (mut e, mut c) = (editor(), compiler());
-    with_sketch(&mut e, 0.25, 0.5);
+    let node = with_sketch(&mut e, 0.25, 0.5);
     assert_eq!(reds(&compile(&mut c, &e, 0)), [0.25]);
     c.set_editing(BTreeMap::new());
     let frame = compile(&mut c, &e, 0);
-    // Under the strokes, with a width of its own.
+    // Behind the lines, with a width of its own.
     assert_eq!(reds(&frame), [0.25, 0.5]);
     let pencil = frame.shapes[1];
     assert_eq!(pencil.kind, Kind::Brush);
@@ -801,6 +802,21 @@ fn sketches_only_show_in_the_editor_and_can_be_hidden() {
     c.set_editing([(sketches.name.to_string(), false)].into());
     assert_eq!(reds(&compile(&mut c, &e, 0)), [0.25]);
     assert_eq!(compile(&mut c, &e, 0).problems, []);
+
+    // Another node that shows its strokes leaves them out of finished pictures, too.
+    let group = cmd::parent(e.scene(), &node).unwrap();
+    let on = run(&mut e, |s| cmd::add_graph_node(s, &group, Node::new("core.drawOn"), None));
+    let mix = cmd::composite(e.scene(), &group).unwrap();
+    act(&mut e, |s| cmd::connect_value(s, &node, cmd::STROKES, &on, cmd::STROKES));
+    act(&mut e, |s| Ok(cmd::connect(s, &on, &mix, IMAGE)));
+    c.set_editing(BTreeMap::new());
+    assert_eq!(reds(&compile(&mut c, &e, 0)).len(), 2);
+    assert_eq!(reds(&compile(&mut compiler(), &e, 0)), [0.25]);
+
+    // Without the switch, it is a Brush like any other.
+    act(&mut e, |s| cmd::remove_items(s, std::slice::from_ref(&on), false));
+    act(&mut e, |s| cmd::set_param(s, &node, cmd::SKETCH, json::Value::Bool(false)));
+    assert_eq!(reds(&compile(&mut compiler(), &e, 0)), [0.25, 0.5]);
 }
 
 /// The red and the opacity of each layer's stroke, front to back. A layer of this
@@ -841,38 +857,206 @@ fn other_frames_show_behind_their_own_layer() {
     assert!(compile(&mut c, &e, 4).layers.iter().all(|l| l.tint == 0));
 }
 
-#[test]
-fn pictures_hold_where_the_rate_is_lower() {
-    let (mut e, mut c) = (editor(), compiler());
-    let layer = drawing(&mut e, &Id::root(), 0.0);
-    for frame in 1..10 {
-        act(&mut e, |s| cmd::draw_stroke(s, &layer, frame, stroke(frame as f32), true));
+/// Puts a Hold right after something, with markers. Returns the node.
+fn hold(e: &mut Editor, from: &Id, markers: &[(i32, f32)]) -> Id {
+    let id = run(e, |s| cmd::add_graph_node(s, &Id::root(), Node::new(cmd::HOLD), None));
+    for (frame, stay) in markers {
+        act(e, |s| cmd::add_keys(s, &id, &[(cmd::HOLD_FOR, *stay)], *frame));
     }
-    act(&mut e, |s| cmd::set_rate(s, 2, 3));
-    act(&mut e, |s| cmd::set_rate(s, 7, 1));
+    act(e, |s| cmd::apply(s, &id, from));
+    id
+}
+/// A layer with another drawing on each of its ten frames, whose red is the frame.
+fn numbered(e: &mut Editor) -> Id {
+    let layer = drawing(e, &Id::root(), 0.0);
+    for frame in 1..10 {
+        act(e, |s| cmd::draw_stroke(s, &layer, frame, stroke(frame as f32), true));
+    }
+    layer
+}
+/// A transform that moves by a number for each frame, right after something.
+fn moving(e: &mut Editor, from: &Id, by: f32) -> Id {
+    let id = run(e, |s| cmd::add_graph_node(s, &Id::root(), Node::new("core.transform"), None));
+    for frame in [0, 40] {
+        act(e, |s| cmd::add_keys(s, &id, &[("x", frame as f32 * by)], frame));
+    }
+    act(e, |s| cmd::set_ease(s, &[(id.clone(), 0)], None, Ease::Sharp));
+    act(e, |s| cmd::apply(s, &id, from));
+    id
+}
+/// The red of the drawing that a tool would change on a frame.
+fn edited(c: &Compiler, e: &Editor, layer: &Id, frame: i32) -> Option<f32> {
+    let cel = e.scene().cel_at(layer, c.shown_frame(e.scene(), layer, frame))?;
+    let Color::Fixed { rgba, .. } = &e.scene().cels[cel].art.as_ref()?.strokes.last()?.color else { return None };
+    Some(rgba[0])
+}
+
+#[test]
+fn a_hold_keeps_pictures_from_its_markers_on() {
+    let (mut e, mut c) = (editor(), compiler());
+    let layer = numbered(&mut e);
+    let node = run(&mut e, |s| cmd::hold_all(s, &[(2, 3), (7, 1)]));
+    let shown = |c: &mut Compiler, e: &Editor| -> Vec<f32> {
+        (0..10).map(|f| { let frame = compile(c, e, f); assert_eq!(frame.problems, []); reds(&frame)[0] }).collect()
+    };
+    assert_eq!(shown(&mut c, &e), [0.0, 1.0, 2.0, 2.0, 2.0, 5.0, 5.0, 7.0, 8.0, 9.0]);
+    assert_eq!((0..10).map(|f| edited(&c, &e, &layer, f).unwrap()).collect::<Vec<_>>(), shown(&mut c, &e));
+    // Which pictures there are, for the onion skin.
+    for of in [None, Some(&layer)] {
+        let all = c.pictures(e.scene(), of);
+        assert_eq!((0..10).map(|f| all.first(f)).collect::<Vec<_>>(), [0, 1, 2, 2, 2, 5, 5, 7, 8, 9]);
+        assert_eq!([-3, -1, 0, 1, 2].map(|n| all.after(6, n)), [0, 2, 5, 7, 8]);
+    }
+    // The Hold itself, and what comes after it, are on the frame of the scene.
+    assert_eq!([&node, &Id::root()].map(|id| c.shown_frame(e.scene(), id, 4)), [4, 4]);
+    // Held pictures are the same, and need to be drawn once.
+    let [a, b, other] = [2, 4, 5].map(|f| compile(&mut c, &e, f));
+    assert!(a.is_same_picture(&b) && !b.is_same_picture(&other));
+    // Without markers, it goes by its setting, and a marker leaves what is before it.
+    act(&mut e, |s| cmd::remove_keys(s, &[(node.clone(), 2), (node.clone(), 7)], None));
+    act(&mut e, |s| cmd::set_values(s, &node, &[(cmd::HOLD_FOR, 4.0)], None));
+    assert_eq!(shown(&mut c, &e), [0.0, 0.0, 0.0, 0.0, 4.0, 4.0, 4.0, 4.0, 8.0, 8.0]);
+    c.set_bypassed([node.clone()].into());
+    assert_eq!((shown(&mut c, &e)[3], c.shown_frame(e.scene(), &layer, 3)), (3.0, 3));
+}
+
+#[test]
+fn markers_never_slide_and_have_no_types() {
+    let (mut e, mut c) = (editor(), compiler());
+    e.set_catalog(Arc::new(c.registry().catalog()));
+    numbered(&mut e);
+    let node = run(&mut e, |s| cmd::hold_all(s, &[(0, 2)]));
+    act(&mut e, |s| cmd::set_values(s, &node, &[(cmd::HOLD_FOR, 5.0)], Some(5)));
+    act(&mut e, |s| cmd::set_ease(s, &[(node.clone(), 0)], None, Ease::Smooth));
+    assert!(e.scene().nodes[&node].keys[cmd::HOLD_FOR].iter().all(|k| k.ease == Ease::Hold));
+    assert_eq!((0..10).map(|f| reds(&compile(&mut c, &e, f))[0]).collect::<Vec<_>>(), [0.0, 0.0, 2.0, 2.0, 4.0, 5.0, 5.0, 5.0, 5.0, 5.0]);
+}
+
+#[test]
+fn only_what_is_before_a_hold_is_held() {
+    let (mut e, mut c) = (editor(), compiler());
+    let (free, held) = (numbered(&mut e), numbered(&mut e));
+    let twos = hold(&mut e, &held, &[(0, 2.0)]);
+    for frame in 0..10 {
+        assert_eq!(reds(&compile(&mut c, &e, frame)), [(frame / 2 * 2) as f32, frame as f32]);
+        assert_eq!([&held, &free].map(|l| edited(&c, &e, l, frame).unwrap()), [(frame / 2 * 2) as f32, frame as f32]);
+    }
+    // Something can change on every frame, unless it is about the one that is held.
+    assert_eq!([None, Some(&free), Some(&held)].map(|of| c.pictures(e.scene(), of).first(5)), [5, 5, 4]);
+    // Another one after it asks it for the frame that it holds.
+    let threes = hold(&mut e, &twos, &[(0, 3.0)]);
     let shown: Vec<f32> = (0..10).map(|f| reds(&compile(&mut c, &e, f))[0]).collect();
-    assert_eq!(shown, [0.0, 1.0, 2.0, 2.0, 2.0, 5.0, 5.0, 7.0, 8.0, 9.0]);
+    assert_eq!(shown, [0.0, 0.0, 0.0, 2.0, 2.0, 2.0, 6.0, 6.0, 6.0, 8.0]);
+    assert_eq!((0..10).map(|f| edited(&c, &e, &held, f).unwrap()).collect::<Vec<_>>(), shown);
+    assert_eq!([&twos, &threes].map(|id| c.shown_frame(e.scene(), id, 5)), [3, 5]);
+}
+
+#[test]
+fn tools_go_by_the_frame_of_each_node_on_the_way() {
+    // The drawing, a move of 1, a Hold, and a move of 100.
+    let (mut e, mut c) = (editor(), compiler());
+    let layer = numbered(&mut e);
+    let before = moving(&mut e, &layer, 1.0);
+    let held = hold(&mut e, &before, &[(1, 3.0)]);
+    let after = moving(&mut e, &held, 100.0);
+    for frame in 0..10 {
+        let still = if frame == 0 { 0 } else { 1 + (frame - 1) / 3 * 3 };
+        let at = |c: &Compiler, id: &Id| c.to_picture(&c.route(e.scene(), id, frame).unwrap(), [0.0; 2]).unwrap()[0];
+        assert_eq!(at(&c, &layer), (still + frame * 100) as f32, "frame {frame}");
+        assert_eq!(at(&c, &before), (frame * 100) as f32);
+        assert_eq!([&layer, &before, &held, &after].map(|id| c.shown_frame(e.scene(), id, frame)), [still, still, frame, frame]);
+        // The picture agrees: each transform has where it moves to as its last point.
+        let params: Vec<f32> = compile(&mut c, &e, frame).params.iter().map(|n| f32::from_bits(*n)).collect();
+        assert!(params.contains(&(still as f32)) && params.contains(&(frame as f32 * 100.0)));
+    }
+}
+
+#[test]
+fn a_held_frame_can_be_in_another_block() {
+    let (mut e, mut c) = (editor(), compiler());
+    let layer = run(&mut e, |s| cmd::add_layer(s, &Id::root(), "layer"));
+    for (start, red) in [(2, 1.0), (5, 2.0)] {
+        let block = run(&mut e, |s| cmd::add_drawing(s, &layer, start));
+        act(&mut e, |s| cmd::resize_block(s, &block, 3));
+        act(&mut e, |s| cmd::draw_stroke(s, &layer, start, stroke(red), false));
+    }
+    // A layer stands for everything on it.
+    hold(&mut e, &layer, &[(0, 3.0)]);
+    // On threes, frames 3 to 5 show frame 3, and the first drawing isn't on frame 0.
+    let shown: Vec<Option<f32>> = (0..9).map(|f| reds(&compile(&mut c, &e, f)).first().copied()).collect();
+    assert_eq!((0..9).map(|f| edited(&c, &e, &layer, f)).collect::<Vec<_>>(), shown);
+    assert_eq!(shown[..6], [None, None, None, Some(1.0), Some(1.0), Some(1.0)]);
+}
+
+#[test]
+fn a_hold_with_a_block_only_works_there() {
+    let (mut e, mut c) = (editor(), compiler());
+    let layer = numbered(&mut e);
+    let effects = run(&mut e, |s| cmd::add_layer(s, &Id::root(), "hold"));
+    let mut node = Node::new(cmd::HOLD);
+    node.keys.insert(cmd::HOLD_FOR.into(), vec![Key::number(3, 3.0, Ease::Hold)]);
+    // Its keyframes come with the frames of the scene.
+    let block = run(&mut e, |s| cmd::add_effect(s, &effects, node, 3));
+    let held = e.scene().blocks[&block].places.clone();
+    act(&mut e, |s| cmd::move_blocks(s, &[(block.clone(), 3, effects.clone())]));
+    act(&mut e, |s| cmd::resize_block(s, &block, 5));
+    let local = e.scene().nodes[&held].keys[cmd::HOLD_FOR][0].frame;
+    act(&mut e, |s| cmd::move_keys(s, &[(held.clone(), local)], -local, false));
+    act(&mut e, |s| cmd::apply(s, &held, &layer));
+    let shown: Vec<f32> = (0..10).map(|f| reds(&compile(&mut c, &e, f))[0]).collect();
+    assert_eq!(shown, [0.0, 1.0, 2.0, 3.0, 3.0, 3.0, 6.0, 6.0, 8.0, 9.0]);
+    assert_eq!((0..10).map(|f| edited(&c, &e, &layer, f).unwrap()).collect::<Vec<_>>(), shown);
+}
+
+#[test]
+fn what_moves_by_itself_stands_still_before_a_hold() {
+    let (mut e, mut c) = (editor(), compiler());
+    drawing(&mut e, &Id::root(), 1.0);
+    let noise = run(&mut e, |s| cmd::add_graph_node(s, &Id::root(), Node::new("core.clouds"), None));
+    let composite = cmd::composite(e.scene(), &Id::root()).unwrap();
+    connect(&mut e, &noise, &composite);
+    assert!(!compile(&mut c, &e, 4).is_same_picture(&compile(&mut c, &e, 5)));
+    hold(&mut e, &noise, &[(0, 2.0)]);
+    assert!(compile(&mut c, &e, 4).is_same_picture(&compile(&mut c, &e, 5)));
+    assert!(!compile(&mut c, &e, 5).is_same_picture(&compile(&mut c, &e, 6)));
+}
+
+#[test]
+fn prepare_knows_when_held_pictures_change() {
+    let (mut e, mut c) = (editor(), compiler());
+    let layer = drawing(&mut e, &Id::root(), 1.0);
+    drawing(&mut e, &Id::root(), 2.0);
+    let fade = modifier(&mut e, "core.opacity", 4, 3);
+    let (effect, drawn) = (on(&e, &fade), on(&e, &layer));
+    act(&mut e, |s| cmd::apply(s, &effect, &drawn));
+    run(&mut e, |s| cmd::hold_all(s, &[(0, 3)]));
+    c.prepare(e.scene());
+    let shader = c.shader();
+    for frame in 0..12 {
+        compile(&mut c, &e, frame);
+    }
+    assert!(c.shader() == shader);
 }
 
 #[test]
 fn a_stroke_that_is_being_drawn_shows_in_the_node_that_it_is_for() {
     let (mut e, mut c) = (editor(), compiler());
     c.set_editing(BTreeMap::new());
-    let layer = drawing(&mut e, &Id::root(), 1.0);
-    let cel = e.scene().cel_at(&layer, 0).unwrap().clone();
-    let node = |kind: &str| e.scene().nodes.iter().find(|(_, n)| n.kind == kind).unwrap().0.clone();
+    let sketch = with_sketch(&mut e, 1.0, 3.0);
+    let plain = e.scene().nodes.iter().find(|(id, n)| n.kind == cmd::STROKE && **id != sketch).unwrap().0.clone();
+    let cel = e.scene().cels.keys().next().unwrap().clone();
     let airbrush = Stroke { pencil: Some(9.0), brush: vec![("softness".into(), json::Value::float(80.0))], ..stroke(2.0) };
-    let mut shows = |kind: &str, stroke: &Stroke| {
-        c.set_tool(Some((node(kind), "brush".into())));
+    let mut shows = |node: &Id, stroke: &Stroke| {
+        c.set_tool(Some((node.clone(), "brush".into())));
         let live = c.compile_live(e.scene(), &BTreeMap::new(), 0, &cel, stroke);
         assert!(live.shapes.iter().any(|s| s.kind == Kind::Brush) && live.problems.is_empty(), "{:?}", live.problems);
         // Which list it is in shows in the picture: the sketch is behind the strokes.
         live.params
     };
-    assert_ne!(shows("core.stroke", &airbrush), shows("core.sketch", &airbrush));
+    assert_ne!(shows(&plain, &airbrush), shows(&sketch, &airbrush));
     // Sketches from before they had brushes look like a brush without settings.
     let pencil = Stroke { pencil: Some(9.0), ..stroke(2.0) };
-    shows("core.sketch", &pencil);
+    shows(&sketch, &pencil);
 }
 
 /// A drawing with one stroke in some node's own art.

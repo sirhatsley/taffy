@@ -151,7 +151,7 @@ pub(crate) fn alone(registry: &Registry, kind: usize) -> Option<Arc<str>> {
     let input = match registered.node.role() {
         Role::Value | Role::Composite => return None,
         Role::Source => false,
-        Role::PerLayer | Role::Flatten => true,
+        Role::PerLayer | Role::Flatten | Role::Retime => true,
     };
     let expr = Expr::Node { kind, values: vec![], live: None, input: empty(input), matte: empty(registered.takes_matte()) };
     let mut programs = Programs::default();

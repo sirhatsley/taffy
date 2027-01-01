@@ -1,68 +1,59 @@
-//! The strokes of a drawing, and everything that draws and changes them. The
-//! sketch uses the same tools, on a list of strokes of its own.
+//! The strokes of a drawing, and everything that draws and changes them.
 
 use super::brush::{Brush, shape};
 use super::brushes::PRESETS;
+use super::reshape::HOW;
+use super::restyle::WHAT;
 use super::erase::{Amount, Eraser};
 use super::reshape::Reshaping;
 use super::restyle::{self, Restyling};
-use super::select::{self, Lasso, SELECT};
+use super::select::{self, Lasso, REACH, SELECT};
 use super::{NO_ART, SOFT_BLACK, copied, shapes_area, tolerance};
 use crate::area::Area;
 use crate::color::Swatches;
-use crate::ink;
+use crate::{icons, ink};
 use crate::node::{
-    Changes, Data, Eval, Field, FieldInput, Gesture, GpuType, GpuValue, Line, NodeType, Overlay, Pointer, ToolPreset, Preview, Role, Section, Setting, Socket, Style,
-    Tool, ValueType,
+    Action, Changes, Data, Eval, Field, FieldInput, Gesture, GpuType, GpuValue, Line, NodeType, Overlay, Pointer, ToolPreset, Preview, Role, Section, Setting, Socket, Style,
+    Tool, ValueType, ViewOption, read_preset,
 };
 use crate::shape::Shape;
 use crate::tips::TIPS;
 use std::sync::Arc;
 use studio_model::json::{Object, Value};
 use studio_model::{Art, Id, PathPoint, Record, Stroke as Line2d, StrokePoint, TIMING};
-use studio_model::commands::STROKES;
+use studio_model::commands::{SKETCH, STROKES};
 
 /// The Brush node, with the strokes of a drawing. Its ID is from when it was
 /// called Stroke.
 pub struct BrushNode;
 
-/// The strokes of a drawing that tools work on.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum On {
-    Strokes,
-    Sketch,
+/// The strokes of the drawing that a node shows.
+pub fn here<'a>(eval: &Eval<'a>) -> &'a [Line2d] {
+    eval.art().map_or(&[], |a| &a.strokes)
+}
+/// The drawing with other strokes.
+pub fn with(eval: &Eval, strokes: Vec<Line2d>) -> Option<Art> {
+    Some(Art { strokes, ..eval.art()?.clone() })
 }
 
-impl On {
-    pub fn of(self, art: &Art) -> &[Line2d] {
-        match self {
-            On::Strokes => &art.strokes,
-            On::Sketch => &art.sketches,
-        }
-    }
-    /// The ones of the drawing that a node shows.
-    pub fn here<'a>(self, eval: &Eval<'a>) -> &'a [Line2d] {
-        eval.art().map_or(&[], |a| self.of(a))
-    }
-    fn list(self, art: &mut Art) -> &mut Vec<Line2d> {
-        match self {
-            On::Strokes => &mut art.strokes,
-            On::Sketch => &mut art.sketches,
-        }
-    }
-    /// The drawing with other strokes.
-    pub fn with(self, eval: &Eval, strokes: Vec<Line2d>) -> Option<Art> {
-        let mut art = eval.art()?.clone();
-        *self.list(&mut art) = strokes;
-        Some(art)
-    }
-    /// The color to draw with, which is this one until the user picks another.
-    pub fn color(self) -> [f32; 4] {
-        match self {
-            On::Strokes => SOFT_BLACK,
-            On::Sketch => super::sketch::BLUE,
-        }
-    }
+/// The settings of the node that say what its tools start with.
+const COLOR: &str = "color";
+const PRESET: &str = "brush";
+
+const SKETCHES: ViewOption = ViewOption {
+    name: "core.sketches",
+    label: "Sketches",
+    hint: "Show every Brush that is marked as a sketch. Finished pictures never have them",
+    default: true,
+};
+
+fn is_sketch(params: &Object) -> bool {
+    params.iter().any(|(key, v)| key == SKETCH && v.as_bool() == Ok(true))
+}
+/// Whether this is a sketch while the user hides those. Then it can't be drawn on,
+/// since lines would seem to disappear.
+fn is_hidden(eval: &Eval) -> bool {
+    is_sketch(eval.params) && !eval.shows(&SKETCHES)
 }
 
 pub const BRUSH: &str = "brush";
@@ -155,107 +146,102 @@ fn drawn(points: &[([f32; 2], Option<f32>)], hand: &Brush, values: &Object, id: 
     line(points, Some(full))
 }
 
-/// The tools of a node that draws with brushes. The first letter, label, hint and
-/// icon are those of its brush.
-macro_rules! tools {
-    ($key:literal, $label:literal, $hint:literal, $icon:expr, $color:expr) => {
-        const {
-            use $crate::drawing::{reshape::HOW, restyle::WHAT, select::{REACH, SELECT}, stroke::*};
-            use $crate::{icons, ink};
-            const COLOR: Setting = Setting::color("color", "Color", $color);
-            &[
-                Tool {
-                    key: Some($key),
-                    settings: &[
-                        SIZE,
-                        ink::OPACITY,
-                        Setting::slider("smoothing", "Stabilizer", 0.0, 0.0, 100.0).hint("Takes out the shaking of the hand. The line stays with the pen"),
-                        COLOR,
-                    ],
-                    more: SECTIONS,
-                    keeps: &["smoothing", "string", "behind"],
-                    size: Some("size"),
-                    draws: true,
-                    stays: true,
-                    ..Tool::new(BRUSH, $label, $hint, $icon)
-                },
-                Tool {
-                    key: Some('E'),
-                    settings: &[Setting::size("eraser", "Size", 30.0, 0.5, 200.0), Setting::choice("amount", "Erase", &AMOUNTS)],
-                    size: Some("eraser"),
-                    stays: true,
-                    returns: true,
-                    ..Tool::new(ERASER, "Eraser", "Erase parts of the strokes on this drawing, what sticks out behind a crossing, or whole strokes", icons::ERASER)
-                },
-                Tool {
-                    key: Some('U'),
-                    settings: &[Setting::choice("form", "Shape", &FORMS), SIZE, ink::OPACITY, COLOR],
-                    draws: true,
-                    stays: true,
-                    ..Tool::new(SHAPES, "Shapes", "Draw a shape with the brush. Shift makes it even, and Ctrl draws it from the middle", icons::SHAPES)
-                },
-                Tool {
-                    key: Some('R'),
-                    settings: &[
-                        Setting::choice("how", "Effect", &HOW),
-                        Setting::size("reach", "Size", 60.0, 2.0, 500.0),
-                        Setting::slider("strength", "Strength", 50.0, 1.0, 100.0),
-                    ],
-                    size: Some("reach"),
-                    stays: true,
-                    ..Tool::new(RESHAPE, "Reshape", "Push strokes around, smooth them, or make them thicker or thinner", icons::RESHAPE)
-                },
-                Tool {
-                    key: Some('K'),
-                    settings: &[Setting::choice("what", "Change", &WHAT), COLOR],
-                    stays: true,
-                    ..Tool::new(RESTYLE, "Restyle", "Click strokes, or draw across them, to give them the brush that is chosen now", icons::RESTYLE)
-                },
-                Tool {
-                    key: Some('V'),
-                    settings: &[Setting::choice("within", "Select", &REACH).hint("How much of a stroke has to be inside of the line")],
-                    stays: true,
-                    ..Tool::new(SELECT, "Select", "Draw around strokes to select them, or click one. Shift adds more, and Ctrl takes some away", icons::LASSO)
-                },
-                Tool {
-                    key: Some('Y'),
-                    stays: true,
-                    ..Tool::new(PICK, "Pick brush", "Click a stroke to go on with its brush, size and color", icons::PICK)
-                },
-            ]
-        }
-    };
-}
-pub(super) use tools;
+const INK: Setting = Setting::color(COLOR, "Color", SOFT_BLACK);
+const SETTINGS: &[Setting] = &[
+    Setting::switch(SKETCH, "Sketch", false).hint("Rough lines to work from. They show here, but never in a finished picture"),
+    Setting::swatch(COLOR, "Default color", SOFT_BLACK).hint("What this Brush starts to draw with. Until you choose one, that is the named color \"Line\", or else black"),
+    Setting::preset(PRESET, "Default brush", BRUSH, PRESETS).hint("The brush that this Brush node starts with"),
+    Setting::slider("opacity", "Opacity", 100.0, 0.0, 100.0).hint("How strongly everything drawn here shows, as a percentage"),
+];
+const TOOLS: &[Tool] = &[
+    Tool {
+        key: Some('B'),
+        settings: &[
+            SIZE,
+            ink::OPACITY,
+            Setting::slider("smoothing", "Stabilizer", 0.0, 0.0, 100.0).hint("Takes out the shaking of the hand. The line stays with the pen"),
+            INK,
+        ],
+        more: SECTIONS,
+        keeps: &["smoothing", "string", "behind"],
+        size: Some("size"),
+        draws: true,
+        stays: true,
+        ..Tool::new(BRUSH, "Brush", "Draw strokes. Hold Shift for a straight one, and Ctrl as well for steps of 15 degrees", icons::BRUSH)
+    },
+    Tool {
+        key: Some('E'),
+        settings: &[Setting::size("eraser", "Size", 30.0, 0.5, 200.0), Setting::choice("amount", "Erase", &AMOUNTS)],
+        size: Some("eraser"),
+        stays: true,
+        returns: true,
+        ..Tool::new(ERASER, "Eraser", "Erase parts of the strokes on this drawing, what sticks out behind a crossing, or whole strokes", icons::ERASER)
+    },
+    Tool {
+        key: Some('U'),
+        settings: &[Setting::choice("form", "Shape", &FORMS), SIZE, ink::OPACITY, INK],
+        draws: true,
+        stays: true,
+        ..Tool::new(SHAPES, "Shapes", "Draw a shape with the brush. Shift makes it even, and Ctrl draws it from the middle", icons::SHAPES)
+    },
+    Tool {
+        key: Some('R'),
+        settings: &[
+            Setting::choice("how", "Effect", &HOW),
+            Setting::size("reach", "Size", 60.0, 2.0, 500.0),
+            Setting::slider("strength", "Strength", 50.0, 1.0, 100.0),
+        ],
+        size: Some("reach"),
+        stays: true,
+        ..Tool::new(RESHAPE, "Reshape", "Push strokes around, smooth them, or make them thicker or thinner", icons::RESHAPE)
+    },
+    Tool {
+        key: Some('K'),
+        settings: &[Setting::choice("what", "Change", &WHAT), INK],
+        stays: true,
+        ..Tool::new(RESTYLE, "Restyle", "Click strokes, or draw across them, to give them the brush that is chosen now", icons::RESTYLE)
+    },
+    Tool {
+        key: Some('V'),
+        settings: &[Setting::choice("within", "Select", &REACH).hint("How much of a stroke has to be inside of the line")],
+        stays: true,
+        ..Tool::new(SELECT, "Select", "Draw around strokes to select them, or click one. Shift adds more, and Ctrl takes some away", icons::LASSO)
+    },
+    Tool {
+        key: Some('Y'),
+        stays: true,
+        ..Tool::new(PICK, "Pick brush", "Click a stroke to go on with its brush, size and color", icons::PICK)
+    },
+];
 
 /// Starts to use one of these tools.
-pub fn gesture(on: On, eval: &Eval) -> Option<Box<dyn Gesture>> {
+pub fn gesture(eval: &Eval) -> Option<Box<dyn Gesture>> {
     match eval.tool? {
-        BRUSH => Some(Box::new(Drawing { on, points: vec![], id: Id::new("s"), straight: false, steps: false })),
+        BRUSH => Some(Box::new(Drawing { points: vec![], id: Id::new("s"), straight: false, steps: false })),
         ERASER => {
             let radius = eval.tool_number("eraser", 30.0) / 2.0 * eval.scale;
             let amount = [Amount::Touched, Amount::ToCrossings, Amount::Whole][eval.tool_choice("amount", &AMOUNTS)];
-            Some(Box::new(Erasing { on, eraser: Eraser::new(on.here(eval), radius).with(amount) }))
+            Some(Box::new(Erasing { eraser: Eraser::new(here(eval), radius).with(amount) }))
         }
-        SHAPES => Some(Box::new(Forming { on, form: eval.tool_choice("form", &FORMS), from: None, to: [0.0; 2], even: false, middle: false, id: Id::new("s") })),
-        RESHAPE => Some(Box::new(Reshaping::new(on, eval))),
-        RESTYLE => Some(Box::new(Restyling::new(on, eval))),
-        SELECT => Some(Box::new(Lasso::new(on, eval))),
+        SHAPES => Some(Box::new(Forming { form: eval.tool_choice("form", &FORMS), from: None, to: [0.0; 2], even: false, middle: false, id: Id::new("s") })),
+        RESHAPE => Some(Box::new(Reshaping::new(eval))),
+        RESTYLE => Some(Box::new(Restyling::new(eval))),
+        SELECT => Some(Box::new(Lasso::new(eval))),
         _ => None,
     }
 }
 
 /// What a click does with the tools that aren't used by dragging.
-pub fn pointer(on: On, eval: &Eval, pointer: &Pointer) -> Changes {
-    if eval.tool == Some(PICK) { restyle::pick(on, eval, pointer, BRUSH) } else { Changes::none() }
+pub fn pointer(eval: &Eval, pointer: &Pointer) -> Changes {
+    if eval.tool == Some(PICK) { restyle::pick(eval, pointer, BRUSH) } else { Changes::none() }
 }
 
 /// Shows which stroke would be picked, and which are selected.
-pub fn overlay(on: On, eval: &Eval) -> Overlay {
+pub fn overlay(eval: &Eval) -> Overlay {
     if eval.tool == Some(SELECT) {
-        return Overlay { lines: select::lines(on, eval), handles: vec![] };
+        return Overlay { lines: select::lines(eval), handles: vec![] };
     }
-    let strokes = on.here(eval);
+    let strokes = here(eval);
     let near = eval.pointer.filter(|_| eval.tool == Some(PICK)).and_then(|p| restyle::nearest(strokes, p, 12.0 * eval.unit));
     let lines = near.map(|i| Line { points: restyle::path(&strokes[i]), style: Style::Main }).into_iter().collect();
     Overlay { lines, handles: vec![] }
@@ -291,18 +277,47 @@ impl NodeType for BrushNode {
             // the timeline or from another node.
             return eval.shown().map(Data::Timing);
         }
+        // Another node that shows a sketch must leave it out of finished pictures too.
+        if is_sketch(eval.params) && (is_hidden(eval) || !eval.is_editing()) {
+            return Some(Data::Shapes(Arc::default()));
+        }
         Some(Data::Shapes(Arc::new(eval.art()?.strokes.clone())))
     }
 
+    fn settings(&self) -> &[Setting] {
+        SETTINGS
+    }
+    fn title(&self, params: &Object) -> &str {
+        if is_sketch(params) { "Sketch" } else { self.label() }
+    }
+    fn editor_only(&self, params: &Object) -> bool {
+        is_sketch(params)
+    }
+    fn view_options(&self) -> &[ViewOption] {
+        &[SKETCHES]
+    }
+
     fn tools(&self) -> &[Tool] {
-        tools!('B', "Brush", "Draw strokes. Hold Shift for a straight one, and Ctrl as well for steps of 15 degrees", icons::BRUSH, SOFT_BLACK)
+        TOOLS
+    }
+    fn tool_key(&self, params: &Object, tool: &Tool) -> Option<char> {
+        // So B and S go back and forth between the lines and the sketch.
+        if tool.name == BRUSH && is_sketch(params) { Some('S') } else { tool.key }
     }
     fn first_tool(&self, _eval: &Eval) -> Option<&'static str> {
         Some(BRUSH)
     }
-    fn tool_starting(&self, colors: &Swatches) -> Object {
-        let line = colors.find(|name| name.eq_ignore_ascii_case("line"));
-        line.map_or(vec![], |c| vec![("color".into(), c.write())])
+    fn tool_defaults(&self) -> &[&str] {
+        &[SKETCH, COLOR, PRESET]
+    }
+    fn tool_starting(&self, colors: &Swatches, params: &Object) -> Object {
+        let own = |name: &str| params.iter().find(|(key, _)| key == name).map(|(_, v)| v);
+        let line = || colors.find(|name| name.eq_ignore_ascii_case("line")).map(|c| c.write());
+        let mut values: Object = own(COLOR).cloned().or_else(line).map(|c| (COLOR.to_string(), c)).into_iter().collect();
+        if let Some((_, brush)) = own(PRESET).and_then(|v| read_preset(PRESETS, v)) {
+            TOOLS[0].apply(&brush, &mut values);
+        }
+        values
     }
     fn presets(&self) -> &[ToolPreset] {
         PRESETS
@@ -311,24 +326,30 @@ impl NodeType for BrushNode {
         (tool == BRUSH).then(|| sample(values, ink, size))
     }
     fn gesture(&self, eval: &Eval) -> Option<Box<dyn Gesture>> {
-        gesture(On::Strokes, eval)
+        if is_hidden(eval) { None } else { gesture(eval) }
     }
     fn pointer(&self, eval: &Eval, at: &Pointer) -> Changes {
-        pointer(On::Strokes, eval, at)
+        if !is_hidden(eval) {
+            return pointer(eval, at);
+        }
+        if eval.tool.is_some() && matches!(at.action, Action::Press | Action::DoublePress) {
+            return Changes::say("Sketches are hidden. Turn on \"Sketches\" in the View menu to work on them");
+        }
+        Changes::none()
     }
     fn overlay(&self, eval: &Eval) -> Overlay {
-        overlay(On::Strokes, eval)
+        if is_hidden(eval) { Overlay::default() } else { overlay(eval) }
     }
     fn fields(&self, eval: &Eval) -> Vec<Field> {
-        select::fields(On::Strokes, eval)
+        if is_hidden(eval) { vec![] } else { select::fields(eval) }
     }
     fn field(&self, eval: &Eval, id: &str, _input: &FieldInput) -> Changes {
-        select::field(On::Strokes, eval, id)
+        select::field(eval, id)
     }
 
     fn copy(&self, eval: &Eval) -> Option<Value> {
         eval.art().filter(|a| !a.strokes.is_empty())?;
-        Some(On::Strokes.only(select::parted(On::Strokes, eval).0).write())
+        Some(select::only(select::parted(eval).0).write())
     }
     fn paste(&self, eval: &Eval, value: &Value) -> Changes {
         let Some(mut art) = eval.art().cloned() else { return Changes::say(NO_ART) };
@@ -341,46 +362,47 @@ impl NodeType for BrushNode {
     }
     fn clear(&self, eval: &Eval) -> Changes {
         let Some(mut art) = eval.art().cloned() else { return Changes::say(NO_ART) };
-        art.strokes = select::parted(On::Strokes, eval).1;
+        art.strokes = select::parted(eval).1;
         Changes::draw("Clear strokes", art)
     }
 
     fn params(&self) -> &[(&str, GpuType)] {
-        &[("shapes", GpuType::Shapes)]
+        &[("shapes", GpuType::Shapes), ("opacity", GpuType::Float)]
     }
     fn evaluate(&self, eval: &Eval) -> Vec<GpuValue> {
-        vec![GpuValue::Shapes(eval.strokes())]
+        let shapes = if is_hidden(eval) { Arc::default() } else { eval.strokes() };
+        vec![GpuValue::Shapes(shapes), GpuValue::Float((eval.number("opacity", 100.0) / 100.0).clamp(0.0, 1.0))]
     }
     fn area(&self, values: &[GpuValue], _input: Area) -> Area {
-        shapes_area(values)
+        shapes_area(&values[..1])
     }
     fn kernel(&self) -> &str {
         "
 fn sample(p: vec2f, ctx: Ctx) -> vec4f {
-    return strokes_color(params.shapes, p, ctx);
+    return params.opacity * strokes_color(params.shapes, p, ctx);
 }"
     }
 }
 
 /// Adds a stroke to the drawing, in front of the others or behind them.
-fn with_stroke(on: On, eval: &Eval, stroke: Line2d) -> Option<Art> {
+fn with_stroke(eval: &Eval, stroke: Line2d) -> Option<Art> {
     let mut art = eval.art()?.clone();
-    let list = on.list(&mut art);
+    let list = &mut art.strokes;
     let at = if eval.tool_switch("behind", false) { 0 } else { list.len() };
     list.insert(at, stroke);
     Some(art)
 }
-fn preview(on: On, eval: &Eval, stroke: Line2d) -> Preview {
+fn preview(eval: &Eval, stroke: Line2d) -> Preview {
     if eval.tool_switch("behind", false) && !stroke.points.is_empty() {
-        return Preview { art: with_stroke(on, eval, stroke), ..Preview::default() };
+        return Preview { art: with_stroke(eval, stroke), ..Preview::default() };
     }
     Preview { stroke: Some(stroke), ..Preview::default() }
 }
-fn finish(on: On, eval: &Eval, stroke: Line2d, label: &'static str) -> Changes {
+fn finish(eval: &Eval, stroke: Line2d, label: &'static str) -> Changes {
     if stroke.points.is_empty() {
         return Changes::none();
     }
-    with_stroke(on, eval, stroke).map_or(Changes::none(), |art| Changes::draw(label, art))
+    with_stroke(eval, stroke).map_or(Changes::none(), |art| Changes::draw(label, art))
 }
 
 /// Turns a line so that its angle is a multiple of 15 degrees.
@@ -394,7 +416,6 @@ fn in_steps(from: [f32; 2], to: [f32; 2]) -> [f32; 2] {
 
 /// A stroke that is being drawn.
 struct Drawing {
-    on: On,
     points: Vec<([f32; 2], Option<f32>)>,
     id: Id,
     straight: bool,
@@ -411,7 +432,7 @@ impl Drawing {
             last.0 = in_steps(first.0, last.0);
         }
         let stroke = drawn(&points, &hand(eval, self.straight), eval.tool_values(), &self.id, eval.scale, tolerance(eval));
-        Line2d { color: eval.tool_color("color", self.on.color()), ..stroke }
+        Line2d { color: eval.tool_color("color", SOFT_BLACK), ..stroke }
     }
 }
 
@@ -425,16 +446,15 @@ impl Gesture for Drawing {
         false
     }
     fn preview(&mut self, eval: &Eval) -> Preview {
-        preview(self.on, eval, self.stroke(eval))
+        preview(eval, self.stroke(eval))
     }
     fn finish(self: Box<Self>, eval: &Eval) -> Changes {
-        finish(self.on, eval, self.stroke(eval), "Draw stroke")
+        finish(eval, self.stroke(eval), "Draw stroke")
     }
 }
 
 /// A line, a rectangle or an ellipse that is being drawn.
 struct Forming {
-    on: On,
     form: usize,
     from: Option<[f32; 2]>,
     to: [f32; 2],
@@ -477,7 +497,7 @@ impl Forming {
                 around.map(|[x, y]: [f32; 2]| point([start[0] + radius[0] * (1.0 + x), start[1] + radius[1] * (1.0 + y)], [-y * handle * radius[0], x * handle * radius[1]])).to_vec()
             }
         };
-        Line2d { color: eval.tool_color("color", self.on.color()), points, ..stroke }
+        Line2d { color: eval.tool_color("color", SOFT_BLACK), points, ..stroke }
     }
 }
 
@@ -487,21 +507,20 @@ impl Gesture for Forming {
         (self.to, self.even, self.middle) = (pointer.at, pointer.shift, pointer.ctrl);
     }
     fn preview(&mut self, eval: &Eval) -> Preview {
-        preview(self.on, eval, self.stroke(eval))
+        preview(eval, self.stroke(eval))
     }
     fn finish(self: Box<Self>, eval: &Eval) -> Changes {
-        finish(self.on, eval, self.stroke(eval), "Draw shape")
+        finish(eval, self.stroke(eval), "Draw shape")
     }
 }
 
 struct Erasing {
-    on: On,
     eraser: Eraser,
 }
 
 impl Erasing {
     fn art(&self, eval: &Eval) -> Option<Art> {
-        self.on.with(eval, self.eraser.strokes())
+        with(eval, self.eraser.strokes())
     }
 }
 

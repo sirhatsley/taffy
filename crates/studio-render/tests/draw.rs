@@ -360,7 +360,7 @@ fn a_pencil_stroke_has_one_width_and_its_opacity_changes_along_the_way() {
     let mut e = editor();
     let layer = square(&mut e, [200.0, 0.0], 1.0, [0.0, 0.0, 0.0, 1.0]);
     let group = e.scene().placed_on(&layer)[0].clone();
-    add(&mut e, |s| cmd::add_part(s, &group, Node::new("core.sketch")));
+    add(&mut e, |s| cmd::add_part(s, &group, Node { params: vec![(cmd::SKETCH.into(), Value::Bool(true))], ..Node::new(cmd::STROKE) }));
     let cel = e.scene().cel_at(&layer, 0).unwrap().clone();
     // With handles at a third of the way, the opacity changes evenly.
     let point = |x: f32, before: f32, after: f32, opacity| {
@@ -369,7 +369,7 @@ fn a_pencil_stroke_has_one_width_and_its_opacity_changes_along_the_way() {
     // It goes right, and then back over itself.
     let points = vec![point(10.0, 0.0, 100.0, 0.0), point(110.0, -100.0, -50.0, 1.0), point(60.0, 50.0, 0.0, 0.2)];
     let stroke = Stroke { id: Id::new("s"), color: color([1.0, 0.0, 0.0, 1.0]), points, pencil: Some(10.0), brush: vec![], extra: vec![] };
-    act(&mut e, |s| cmd::edit_art(s, &cel, "", |a| a.sketches.push(stroke)));
+    act(&mut e, |s| cmd::draw(s, &cel, Some("stroke2"), "Draw", Art { strokes: vec![stroke], ..Art::default() }));
     let mut compiler = Compiler::new(Registry::builtin());
     compiler.set_editing(BTreeMap::new());
     let frame = compiler.compile(e.scene(), &BTreeMap::new(), 0);
@@ -473,7 +473,7 @@ fn color_nodes_do_nothing_at_first_and_then_what_they_say() {
 fn every_node_can_be_drawn() {
     let mut r = Renderer::new().unwrap();
     let registry = Registry::builtin();
-    let kinds: Vec<String> = registry.types().filter(|t| matches!(t.role(), Role::PerLayer | Role::Flatten)).map(|t| t.id().to_string()).collect();
+    let kinds: Vec<String> = registry.types().filter(|t| matches!(t.role(), Role::PerLayer | Role::Retime | Role::Flatten)).map(|t| t.id().to_string()).collect();
     assert!(kinds.len() > 50);
     for kind in kinds {
         let got = through(&mut r, &kind, &[], [0.6, 0.2, 0.1, 1.0]);
@@ -490,6 +490,24 @@ fn made(r: &mut Renderer, kind: &str, params: &[(&str, Vec<f32>)]) -> Image {
     let image = r.render(&compiler, &frame, &View { origin: [0.0; 2], pixel_size: 4.0, size: [100, 100] }, 8).unwrap();
     assert!(image.pixels.iter().flatten().all(|n| n.is_finite()), "{kind}");
     image
+}
+
+/// Noise is another one on every frame, which only its shader knows.
+#[test]
+fn a_shader_that_moves_by_itself_can_be_held() {
+    let mut r = Renderer::new().unwrap();
+    let mut e = editor();
+    modifier_with(&mut e, None, "core.noise", &[]);
+    let mut shown = |e: &Editor, frame: i32| {
+        let mut compiler = Compiler::new(Registry::builtin());
+        let frame = compiler.compile(e.scene(), &BTreeMap::new(), frame);
+        r.render(&compiler, &frame, &View { origin: [0.0; 2], pixel_size: 4.0, size: [40, 40] }, 2).unwrap().pixels
+    };
+    assert!(shown(&e, 0) != shown(&e, 1));
+    let hold = cmd::hold_all(e.scene(), &[(0, 2)]).unwrap().0;
+    e.apply(hold).unwrap();
+    let held = shown(&e, 1);
+    assert!(held == shown(&e, 0) && held != shown(&e, 2));
 }
 
 #[test]

@@ -107,6 +107,10 @@ pub fn key_clicks(response: &egui::Response, scene: &Scene, effect: &Effect, set
     if response.clicked() {
         return Some(toggle_key(scene, effect, setting, &now));
     }
+    // Markers have no types.
+    if scene.is_marked(effect.node, setting) {
+        return None;
+    }
     let on = if let State::Key(ease) = state { Some(ease) } else { None };
     let mut picked = None;
     response.context_menu(|ui| {
@@ -203,7 +207,12 @@ pub struct Context<'a> {
     pub compiler: &'a Compiler,
     pub scene: &'a Scene,
     pub models: &'a BTreeMap<Id, ColorModel>,
+    /// The frame that the target is on, which is an earlier one than that of the scene
+    /// where its picture is held. Tools change what is there.
     pub frame: i32,
+    /// The frame that the scene shows. The way from the picture to the target starts
+    /// with it.
+    pub now: i32,
     pub target: Option<&'a Target>,
     /// The layer and the part, if the node is part of a drawing. There can be one on
     /// frames where the layer is empty. See `Node::part`.
@@ -284,7 +293,9 @@ struct Held {
     /// Makes a new drawing, until the first change includes it.
     new: Option<Transaction>,
     target: Target,
+    /// See `Context::frame` and `Context::now`.
     frame: i32,
+    now: i32,
     route: Route,
     /// How much larger things are in the node's output than in the picture.
     scale: f32,
@@ -430,9 +441,11 @@ impl Controls {
     pub fn toolbar(&mut self, ui: &mut Ui, picker: &mut Picker, cx: &Context, kind: &dyn NodeType, moving: bool, new_values: &mut Object, out: &mut Out) -> bool {
         let mut picked = false;
         let effect = cx.target.and_then(|t| t.effect(cx.scene, cx.frame));
+        let none = vec![];
+        let params = effect.as_ref().map_or(&none, |e| &e.node.params);
         for tool in kind.tools() {
             let on = !moving && self.tool().is_some_and(|t| t.name == tool.name);
-            let keys = tool.key.map_or(String::new(), |k| format!(" ({k})"));
+            let keys = kind.tool_key(params, tool).map_or(String::new(), |k| format!(" ({k})"));
             if tool_button(ui, &tool.icon, tool.label, on).on_hover_text(format!("{}{keys}\n{}", tool.label, tool.hint)).clicked() {
                 if on && !tool.stays {
                     self.picked = None;
@@ -464,7 +477,11 @@ impl Controls {
             } else {
                 let key = egui::Id::unique(("tool", kind.id(), setting.name));
                 let value = stored.map(|i| new_values[i].1.clone());
-                fields::show(ui, picker, cx.scene, None, &swatches, setting, value.as_ref(), key, vec2(34.0, 18.0)).1
+                let (response, new) = fields::show(ui, picker, cx.scene, None, &swatches, setting, value.as_ref(), key, vec2(34.0, 18.0));
+                if let Input::Color { .. } = setting.input {
+                    crate::tutorial::mark(ui, "tool color", response.rect.expand(4.0));
+                }
+                new
             };
             if !setting.hint.is_empty() {
                 label.on_hover_text(setting.hint);
@@ -540,7 +557,7 @@ impl Controls {
             if let Some(input) = input {
                 let changes = cx.compiler.field(&with, effect, &field.id, &input);
                 let (mut scene, mut new) = (cx.scene.clone(), None);
-                self.take(cx.compiler, target, cx.frame, &mut scene, &mut new, changes, &step, out);
+                self.take(cx.compiler, target, [cx.frame, cx.now], &mut scene, &mut new, changes, &step, out);
             }
         }
     }
@@ -557,10 +574,13 @@ impl Controls {
         let area = egui::Area::new(ui.scope_id().with("controls")).order(egui::Order::Middle).fixed_pos(view.min + vec2(10.0, 10.0));
         area.constrain_to(view).show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
-                let title = if title.is_empty() || title.eq_ignore_ascii_case(kind.label()) { kind.label().to_string() } else { format!("{title} ({})", kind.label()) };
+                // What is only set up once shouldn't be in the way of drawing.
+                let closed = !kind.tool_defaults().is_empty();
+                let label = kind.title(&effect.node.params);
+                let title = if title.is_empty() || title.eq_ignore_ascii_case(label) { label.to_string() } else { format!("{title} ({label})") };
                 ui.spacing_mut().indent = 0.0;
                 ui.visuals_mut().indent_has_left_vline = false;
-                egui::CollapsingHeader::new(title).id_salt("values").default_open(true).show(ui, |ui| self.settings(ui, picker, cx, effect, out));
+                egui::CollapsingHeader::new(title).id_salt(("values", closed)).default_open(!closed).show(ui, |ui| self.settings(ui, picker, cx, effect, out));
             });
         });
     }
@@ -687,7 +707,7 @@ impl Controls {
             ui.add(slider.clamping(egui::SliderClamping::Edits).max_decimals(3))
         } else {
             let drag = egui::DragValue::new(&mut value).speed(speed).range(min..=max).clamp_existing_to_range(false);
-            ui.add(drag.max_decimals(if setting.animates { 3 } else { 0 }).update_while_editing(false))
+            ui.add(drag.max_decimals(if setting.animates && setting.marked.is_none() { 3 } else { 0 }).update_while_editing(false))
         };
         if value != before {
             let down = ui.input(|i| i.pointer.any_down()) && (response.dragged() || response.is_pointer_button_down_on());
@@ -709,7 +729,7 @@ impl Controls {
             Some(held) => (&held.scene, Some(&held.target)),
             None => (cx.scene, cx.target),
         };
-        let found = target.and_then(|t| Some((t.effect(scene, cx.frame)?, t.route(cx.compiler, scene, cx.frame).ok()?)));
+        let found = target.and_then(|t| Some((t.effect(scene, cx.frame)?, t.route(cx.compiler, scene, cx.now).ok()?)));
         self.connected = found.is_some();
         let Some((effect, route)) = found else { return };
         let scale = growth(cx.compiler, &route, pointer.map_or([0.0; 2], |p| p.1)).unwrap_or(1.0);
@@ -786,16 +806,16 @@ impl Controls {
             Err(e) => return out.say = Some(e),
         };
         let Some(changes) = target.effect(&scene, cx.frame).map(|e| change(&cx.usage(&scene, 1.0), &e)) else { return };
-        self.take(cx.compiler, &target, cx.frame, &mut scene, &mut new, changes, &Id::new("step"), out);
+        self.take(cx.compiler, &target, [cx.frame, cx.now], &mut scene, &mut new, changes, &Id::new("step"), out);
     }
 
     /// Starts something at a point in the picture, or explains why it can't.
     fn start(cx: &Context, p: [f32; 2], draws: bool) -> Result<Held, String> {
         let (scene, new, target) = Self::begin(cx, draws)?;
-        let route = target.route(cx.compiler, &scene, cx.frame).map_err(|e| format!("This doesn't work here: {e}"))?;
+        let route = target.route(cx.compiler, &scene, cx.now).map_err(|e| format!("This doesn't work here: {e}"))?;
         let scale = growth(cx.compiler, &route, p)?;
         let (what, step) = (What::Pointer, Id::new("step"));
-        Ok(Held { what, scene, new, target, frame: cx.frame, route, scale, step, last: p, stroke: None, lines: vec![] })
+        Ok(Held { what, scene, new, target, frame: cx.frame, now: cx.now, route, scale, step, last: p, stroke: None, lines: vec![] })
     }
 
     /// Handles what the pen did. With `moving`, only handles count.
@@ -867,7 +887,7 @@ impl Controls {
         let Some(effect) = target.effect(cx.scene, cx.frame) else { return };
         let pointer = Pointer { action, at: [0.0; 2], pressure: None, shift: keys.shift, ctrl: keys.ctrl };
         let changes = cx.compiler.pointer(&cx.usage(cx.scene, 1.0), &effect, &pointer);
-        self.take(cx.compiler, target, cx.frame, &mut scene, &mut None, changes, &Id::new("step"), out);
+        self.take(cx.compiler, target, [cx.frame, cx.now], &mut scene, &mut None, changes, &Id::new("step"), out);
     }
 
     fn press(&mut self, cx: &Context, p: [f32; 2], pressure: Option<f32>, keys: Keys, moving: bool, out: &mut Out) {
@@ -978,19 +998,20 @@ impl Controls {
             let mut scene = held.new.as_ref().map_or_else(|| cx.scene.clone(), |new| cx.scene.with(new));
             let Some(effect) = held.target.effect(&scene, held.frame) else { return };
             let changes = cx.compiler.gesture_finish(&cx.usage(&scene, held.scale), &effect, gesture);
-            self.take(cx.compiler, &held.target.clone(), held.frame, &mut scene, &mut held.new, changes, &held.step, out);
+            self.take(cx.compiler, &held.target.clone(), [held.frame, held.now], &mut scene, &mut held.new, changes, &held.step, out);
         }
     }
 
     fn held_take(&mut self, compiler: &Compiler, changes: Option<NodeChanges>, out: &mut Out) {
         let (Some(changes), Some(mut held)) = (changes, self.held.take()) else { return };
-        self.take(compiler, &held.target, held.frame, &mut held.scene, &mut held.new, changes, &held.step, out);
+        self.take(compiler, &held.target, [held.frame, held.now], &mut held.scene, &mut held.new, changes, &held.step, out);
         self.held = Some(held);
     }
 
     /// Turns what a node wants into changes to the scene.
     #[expect(clippy::too_many_arguments)]
-    fn take(&mut self, compiler: &Compiler, target: &Target, frame: i32, scene: &mut Scene, new: &mut Option<Transaction>, changes: NodeChanges, step: &Id, out: &mut Out) {
+    fn take(&mut self, compiler: &Compiler, target: &Target, frames: [i32; 2], scene: &mut Scene, new: &mut Option<Transaction>, changes: NodeChanges, step: &Id, out: &mut Out) {
+        let [frame, _] = frames;
         if changes.say.is_some() {
             out.say = changes.say;
         }
@@ -1005,11 +1026,11 @@ impl Controls {
             let mut change = effect.cel.ok_or(cmd::Refused::NotADrawing).and_then(|cel| cmd::draw(&base, cel, effect.node.own.as_deref(), label, art));
             // Together with the rest, so that nothing is ever cut without being kept.
             if let Some(more) = changes.new_layer {
-                change = change.and_then(|t| t.then(&base, |s| on_new_layer(compiler, s, target, frame, more, out))).map(|t| Transaction { label: label.into(), ..t });
+                change = change.and_then(|t| t.then(&base, |s| on_new_layer(compiler, s, target, frames, more, out))).map(|t| Transaction { label: label.into(), ..t });
             }
             todo.push(change);
         } else if let Some(more) = changes.new_layer {
-            todo.push(on_new_layer(compiler, &base, target, frame, more, out));
+            todo.push(on_new_layer(compiler, &base, target, frames, more, out));
         }
         if let Some((from, to)) = changes.rename_peg {
             let layer = effect.layer.ok_or(cmd::Refused::NotADrawing);
@@ -1139,7 +1160,7 @@ impl Controls {
 
 /// Puts art from a node on a new drawing on a layer of its own, where it shows in
 /// the same place in the picture.
-fn on_new_layer(compiler: &Compiler, scene: &Scene, target: &Target, frame: i32, art: studio_model::Art, out: &mut Out) -> Result<Transaction, cmd::Refused> {
+fn on_new_layer(compiler: &Compiler, scene: &Scene, target: &Target, [frame, now]: [i32; 2], art: studio_model::Art, out: &mut Out) -> Result<Transaction, cmd::Refused> {
     let effect = target.effect(scene, frame).ok_or(cmd::Refused::NoBlock)?;
     let (layer, cel) = effect.layer.zip(effect.cel).ok_or(cmd::Refused::NotADrawing)?;
     let name = crate::graph::layer_name(scene);
@@ -1147,7 +1168,7 @@ fn on_new_layer(compiler: &Compiler, scene: &Scene, target: &Target, frame: i32,
     let after = scene.with(&change);
     // What comes after the old drawing doesn't change the new one.
     let to = Target { id: node.clone(), layer: Some(added.clone()) };
-    if let (Ok(from), Ok(route)) = (target.route(compiler, scene, frame), to.route(compiler, &after, frame)) {
+    if let (Ok(from), Ok(route)) = (target.route(compiler, scene, now), to.route(compiler, &after, now)) {
         match compiler.carry(&from, &route, &art) {
             Some(moved) if moved != art => {
                 let (cel, own) = (after.cel_at(&added, frame).ok_or(cmd::Refused::NoBlock)?, after.nodes[&node].own.as_deref());
@@ -1202,7 +1223,7 @@ fn rest_of(scene: &Scene, target: &Target, frame: i32, changes: &NodeChanges) ->
 pub fn changes_of(compiler: &Compiler, scene: &Scene, target: &Target, frame: i32, changes: NodeChanges) -> Result<Transaction, String> {
     let (mut out, mut now, label) = (Out::default(), scene.clone(), changes.label);
     let say = changes.say.clone();
-    Controls::default().take(compiler, target, frame, &mut now, &mut None, changes, &Id::new("step"), &mut out);
+    Controls::default().take(compiler, target, [frame, frame], &mut now, &mut None, changes, &Id::new("step"), &mut out);
     let all = out.changes.into_iter().collect::<Result<Vec<_>, _>>()?;
     let first = all.first().map(|t| t.label.clone());
     let edits: Vec<_> = all.into_iter().flat_map(|t| t.edits).collect();

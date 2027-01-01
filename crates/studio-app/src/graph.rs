@@ -1670,7 +1670,8 @@ impl Graph {
             style.spacing.button_padding = vec2(4.0, 0.0) * zoom;
             let (response, value) = match setting.input {
                 Input::Number { default, min, max, speed } => {
-                    let animated = now.as_ref().and_then(|e| node.animated(setting.name, When { time: e.frame as f32, now: e.now as f32, looped: e.looped }));
+                    let marker = now.as_ref().filter(|_| setting.marked.is_some()).and_then(|e| look.swatches.registry().numbers(e).into_iter().find(|n| n.0 == setting.name)).map(|n| n.2);
+                    let animated = marker.or_else(|| now.as_ref().and_then(|e| node.animated(setting.name, When { time: e.frame as f32, now: e.now as f32, looped: e.looped })));
                     let before = animated.or(stored.and_then(|v| v.as_float().ok())).unwrap_or(default);
                     if let Some(effect) = now.as_ref().filter(|_| setting.animates) {
                         // A diamond at the edge shows and changes keyframes.
@@ -1693,7 +1694,7 @@ impl Graph {
                         .speed(speed)
                         .range(min..=max)
                         .clamp_existing_to_range(false)
-                        .max_decimals(if setting.animates { 3 } else { 0 })
+                        .max_decimals(if setting.animates && setting.marked.is_none() { 3 } else { 0 })
                         .update_while_editing(false);
                     (inner.add_sized(place.size(), drag), (value != before).then(|| cmd::set_values(scene, id, &[(setting.name, value)], now.map(|e| e.frame))))
                 }
@@ -2124,6 +2125,11 @@ fn cross(a: [Pos2; 2], b: [Pos2; 2]) -> bool {
     side(a, b[0]) * side(a, b[1]) <= 0.0 && side(b, a[0]) * side(b, a[1]) <= 0.0 && a[0] != a[1] && b[0] != b[1]
 }
 
+/// Whether anything holds pictures, so that not everything is on the same frame.
+pub fn holds(registry: &Registry, scene: &Scene) -> bool {
+    scene.nodes.values().any(|n| registry.get(&n.kind, n.kind_version).is_some_and(|k| k.role() == Role::Retime))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2375,7 +2381,7 @@ mod tests {
         t.click(a, NONE);
         assert_eq!(t.layer.as_ref().map(|id| t.editor.scene().layers[id].name.clone()), Some("a".into()));
         t.key(NONE, Key::Tab);
-        assert_eq!(t.wires(), "Output=Brush+Sketch+Fill");
+        assert_eq!(t.wires(), "Output=Brush+Fill");
         t.key(NONE, Key::A);
         t.key(NONE, Key::X);
         assert_eq!((t.wires(), t.said.take()), (String::new(), None));
@@ -2385,7 +2391,7 @@ mod tests {
         t.click(fill, NONE);
         t.key(Modifiers::COMMAND, Key::G);
         t.key(NONE, Key::Enter);
-        assert_eq!((t.wires(), t.said.take()), ("Output=Brush+Sketch+group 1".into(), None));
+        assert_eq!((t.wires(), t.said.take()), ("Output=Brush+group 1".into(), None));
         t.editor.undo();
         t.frame(vec![], NONE);
         t.key(Modifiers::COMMAND, Key::Tab);
@@ -2649,7 +2655,7 @@ mod tests {
         let inside = t.at("a", 't');
         t.click(inside, NONE);
         t.key(NONE, Key::Tab);
-        for (text, title) in [("sketch", "Sketch 2"), ("fill", "Fill 2"), ("brush", "Brush 2"), ("brush", "Brush 3")] {
+        for (text, title) in [("fill", "Fill 2"), ("brush", "Brush 2"), ("brush", "Brush 3")] {
             t.add(pos2(120.0, 520.0), text);
             assert_eq!((t.selected(), t.said.take()), (title.into(), None));
         }
@@ -2674,7 +2680,7 @@ mod tests {
         assert_eq!(tagged(&mut t), "Brush");
         t.key(NONE, Key::A);
         t.key(NONE, Key::T);
-        assert_eq!(tagged(&mut t).matches(',').count(), 4);
+        assert_eq!(tagged(&mut t).matches(',').count(), 2);
         t.key(NONE, Key::T);
         assert_eq!(tagged(&mut t), "");
         // It gives the color that was picked last, and leaves other tags alone.
@@ -2724,6 +2730,8 @@ mod tests {
     fn a_drawing_gives_its_pegs_to_other_nodes() {
         let mut t = Test::new();
         let layer = t.editor.scene().groups[&Id::root()].rows[0].clone();
+        let drawing = t.editor.scene().placed_on(&layer)[0].clone();
+        t.editor.apply(cmd::add_part(t.editor.scene(), &drawing, studio_model::Node::new(cmd::DRAWING_PEG)).unwrap().0).unwrap();
         let cel = t.editor.scene().cel_at(&layer, 0).unwrap().clone();
         let pegs = ["elbow", "hand"].map(|n| studio_model::Peg { name: n.into(), at: [0.0; 2], extra: vec![] }).to_vec();
         t.editor.apply(cmd::edit_art(t.editor.scene(), &cel, "", |a| a.pegs = pegs).unwrap()).unwrap();

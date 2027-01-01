@@ -1,4 +1,4 @@
-//! Nodes that show part of a drawing, the onion skin, and frame rates.
+//! Nodes that show part of a drawing, and the onion skin.
 
 use super::{BITMAP, Builder, Refused, Result, get, parent};
 use crate::edit::{Edit, Transaction};
@@ -17,8 +17,8 @@ pub const FILL: &str = "core.fill";
 pub const STROKES: &str = "strokes";
 /// The type of the node with a drawing's pegs. It makes no picture.
 pub const DRAWING_PEG: &str = "core.drawingPeg";
-/// The type of the node with a drawing's rough lines.
-pub const SKETCH: &str = "core.sketch";
+/// The setting of a Brush node that says that its strokes are only a sketch.
+pub const SKETCH: &str = "sketch";
 
 /// The name of the output with a drawing's pegs, and of a composite's input for
 /// them. Anything else that they go to saves which peg it uses, and of which layer.
@@ -35,7 +35,7 @@ fn needs(scene: &Scene, kind: &str) -> Option<&'static str> {
 
 /// The types that got the timing of a drawing when that became an output of the
 /// Brush node. This is for old scenes, so nothing new belongs here.
-const FOLLOWERS: [&str; 5] = [STROKE, FILL, SKETCH, DRAWING_PEG, BITMAP];
+const FOLLOWERS: [&str; 4] = [STROKE, FILL, DRAWING_PEG, BITMAP];
 
 /// Before the Brush node had an output for its timing, the other parts of a
 /// drawing were connected to its strokes. This says whether a wire is one of
@@ -121,7 +121,25 @@ impl Builder {
                 self.wire_output(&id, PEGS, &composite, PEGS, false);
             }
         }
+        if self.scene.nodes[&id].is_sketch() {
+            self.sketch_behind(&id)?;
+        }
         Ok(Some(id))
+    }
+
+    /// Puts a sketch right behind the last lines of its drawing, if it was in front.
+    pub(super) fn sketch_behind(&mut self, id: &Id) -> Result<()> {
+        let Some(group) = parent(&self.scene, id) else { return Ok(()) };
+        let nodes = &get(&self.scene.groups, &group)?.nodes;
+        let lines = |n: &Id| self.scene.nodes.get(n).is_some_and(|n| n.kind == STROKE && n.drawing.is_some() && !n.is_sketch());
+        let (now, last) = (nodes.iter().position(|n| n == id), nodes.iter().rposition(lines));
+        if let Some((now, last)) = now.zip(last).filter(|(now, last)| now < last) {
+            self.edit_group(&group, |g| {
+                let id = g.nodes.remove(now);
+                g.nodes.insert(last, id);
+            })?;
+        }
+        Ok(())
     }
 }
 
@@ -139,16 +157,21 @@ fn next_own(scene: &Scene, drawings: &BTreeSet<&Id>, kind: &str) -> String {
 
 /// The nodes with a drawing that new drawings on a layer have. See [`Node::part`].
 pub fn new_parts(scene: &Scene, layer: &Id) -> Vec<String> {
-    let Some(layer) = scene.layers.get(layer) else { return vec![] };
+    next_nodes(scene, layer).iter().map(Node::part).collect()
+}
+
+/// The same with their settings. Only their IDs aren't known yet.
+pub fn next_nodes(scene: &Scene, id: &Id) -> Vec<Node> {
+    let Some(layer) = scene.layers.get(id) else { return vec![] };
     if let Some(kind) = &layer.node {
-        return vec![kind.clone()];
+        // They are set up like the last one that is there.
+        let like = scene.placed_on(id).into_iter().rev().filter_map(|n| scene.nodes.get(n)).find(|n| n.kind == *kind);
+        return vec![like.map_or_else(|| Node::new(kind), |n| Node::clone(n))];
     }
     let preset = super::drawing_preset(scene, layer.preset.as_ref());
     let own = preset.groups[&preset.root].nodes.iter().filter_map(|n| preset.nodes.get(n)).filter(|n| n.drawing.is_some());
-    let mut all: Vec<String> = own.map(Node::part).collect();
     let mut seen = BTreeSet::new();
-    all.retain(|k| seen.insert(k.clone()));
-    all
+    own.filter(|n| seen.insert(n.part())).cloned().collect()
 }
 
 /// Adds a node to one drawing, given by its group or one in it. If it has a node of
@@ -335,47 +358,16 @@ pub fn set_onion_markers(scene: &Scene, mut markers: Vec<Marker>) -> Transaction
 }
 
 /// Makes the onion skin always show the picture on a frame, or stops that. A
-/// picture that stays for more frames has one marker, on its first frame.
-pub fn toggle_onion_marker(scene: &Scene, frame: i32) -> Transaction {
-    let picture = scene.shown_frame(frame);
+/// picture that stays for more frames has one marker, on its first frame, which
+/// `first` finds.
+pub fn toggle_onion_marker(scene: &Scene, frame: i32, first: impl Fn(i32) -> i32) -> Transaction {
+    let picture = first(frame);
     let mut markers = scene.info.onion_markers();
     let count = markers.len();
-    // There can be more than one, if the frame rate changed since.
-    markers.retain(|m| scene.shown_frame(m.at) != picture);
+    // There can be more than one, if something else is held since.
+    markers.retain(|m| first(m.at) != picture);
     if markers.len() == count {
         markers.push(Marker::new(picture));
     }
     set_onion_markers(scene, markers)
-}
-
-fn with_rates(scene: &Scene, label: &str, change: impl FnOnce(&mut Vec<(i32, i32)>)) -> Transaction {
-    let mut info = SceneInfo::clone(&scene.info);
-    change(&mut info.rates);
-    info.rates.sort_unstable();
-    Transaction::new(label, vec![Edit::Info(Arc::new(info))])
-}
-
-/// Changes for how many frames each picture stays, from a frame up to the next
-/// change.
-pub fn set_rate(scene: &Scene, frame: i32, step: i32) -> Result<Transaction> {
-    if step < 1 || frame < 0 {
-        return Err(Refused::TooShort);
-    }
-    Ok(with_rates(scene, "Change frame rate", |rates| {
-        rates.retain(|r| r.0 != frame);
-        rates.push((frame, step));
-    }))
-}
-
-pub fn remove_rate(scene: &Scene, frame: i32) -> Result<Transaction> {
-    Ok(with_rates(scene, "Remove frame rate", |rates| rates.retain(|r| r.0 != frame)))
-}
-
-/// Moves a change of rate to another frame. It replaces one that is there.
-pub fn move_rate(scene: &Scene, from: i32, to: i32) -> Result<Transaction> {
-    let step = scene.info.rates.iter().find(|r| r.0 == from).ok_or(Refused::NotHere)?.1;
-    Ok(with_rates(scene, "Move frame rate", |rates| {
-        rates.retain(|r| r.0 != from && r.0 != to.max(0));
-        rates.push((to.max(0), step));
-    }))
 }

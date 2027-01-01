@@ -33,6 +33,8 @@ pub struct Prefs {
     pub favorites: BTreeSet<String>,
     /// The user's own brushes, and the ones that come first.
     pub brushes: Kept,
+    /// Whether the tutorial was finished once.
+    pub learned: bool,
     /// Show named colors without their names.
     pub color_squares: bool,
     /// What the user shows and hides, by the names of nodes' view options.
@@ -41,7 +43,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Prefs {
-        Prefs { workspaces: Workspaces::default(), organize: false, hide_inactive: false, scrub: true, info: true, recent: vec![], rhubarb: None, timeline: Shows::default(), onion: onion::Settings::default(), favorites: BTreeSet::new(), brushes: Kept::default(), color_squares: false, options: BTreeMap::new() }
+        Prefs { workspaces: Workspaces::default(), organize: false, hide_inactive: false, scrub: true, info: true, recent: vec![], rhubarb: None, timeline: Shows::default(), onion: onion::Settings::default(), favorites: BTreeSet::new(), brushes: Kept::default(), learned: false, color_squares: false, options: BTreeMap::new() }
     }
 }
 
@@ -101,19 +103,20 @@ impl Prefs {
                 own: f.read_or("brushes", vec![], |v| Ok(json::list(&v, |b| Ok(Own::read(b.clone()).ok()))?.into_iter().flatten().collect()))?,
                 favorites: f.read_or("favoriteBrushes", BTreeSet::new(), |v| Ok(json::list(&v, |p| p.as_str().map(String::from))?.into_iter().collect()))?,
             },
+            learned: f.read_or("learned", old.learned, |v| v.as_bool())?,
             color_squares: f.read_or("colorSquares", old.color_squares, |v| v.as_bool())?,
             options: f.read_or("show", old.options, |v| Fields::new(v)?.rest().into_iter().map(|(name, on)| Ok((name, on.as_bool()?))).collect())?,
         })
     }
 
     fn write(&self) -> String {
-        let all = [("organizeGraph", self.organize), ("hideInactive", self.hide_inactive), ("scrubSound", self.scrub), ("drawingName", self.info), ("colorSquares", self.color_squares)];
+        let all = [("organizeGraph", self.organize), ("hideInactive", self.hide_inactive), ("scrubSound", self.scrub), ("drawingName", self.info), ("colorSquares", self.color_squares), ("learned", self.learned)];
         let mut all = switches(&all);
         all.push(("workspaces".into(), self.workspaces.write()));
         all.push(("recent".into(), Value::Array(self.recent.iter().filter_map(|p| p.to_str()).map(Value::text).collect())));
         all.extend(self.rhubarb.as_ref().and_then(|p| Some(("rhubarb".into(), Value::text(p.to_str()?)))));
-        let Shows { rates, markers, layer_onion, keys, reserve } = self.timeline;
-        let shows = switches(&[("frameRates", rates), ("onionMarkers", markers), ("onionOnLayers", layer_onion), ("keyframeRows", keys), ("keepRoom", reserve)]);
+        let Shows { markers, layer_onion, keys, reserve } = self.timeline;
+        let shows = switches(&[("onionMarkers", markers), ("onionOnLayers", layer_onion), ("keyframeRows", keys), ("keepRoom", reserve)]);
         all.push(("timeline".into(), Value::Object(shows)));
         let o = &self.onion;
         let mut onion = switches(&[("on", o.on), ("onlyLayer", o.only_layer)]);
@@ -141,7 +144,6 @@ fn switches(all: &[(&str, bool)]) -> Object {
 fn read_shows(v: Value) -> json::Result<Shows> {
     let (mut f, old) = (Fields::new(v)?, Shows::default());
     Ok(Shows {
-        rates: f.read_or("frameRates", old.rates, |v| v.as_bool())?,
         markers: f.read_or("onionMarkers", old.markers, |v| v.as_bool())?,
         layer_onion: f.read_or("onionOnLayers", old.layer_onion, |v| v.as_bool())?,
         keys: f.read_or("keyframeRows", old.keys, |v| v.as_bool())?,
@@ -183,7 +185,7 @@ mod tests {
     #[test]
     fn settings_survive_and_missing_ones_are_the_default() {
         let onion = onion::Settings { on: true, only_layer: true, relative: vec![Marker { at: -5, opacity: Some(0.25) }, Marker::new(2)], opacity: 30.0, before: [1, 2, 3], after: [4, 5, 255] };
-        let timeline = Shows { rates: true, markers: false, layer_onion: false, keys: false, reserve: true };
+        let timeline = Shows { markers: false, layer_onion: false, keys: false, reserve: true };
         let own = Own { kind: "core.stroke".into(), tool: "brush".into(), name: "Mine".into(), values: vec![("size".into(), Value::float(3.0))] };
         let brushes = Kept { own: vec![own], favorites: ["Charcoal".to_string()].into() };
         let options = [("acme.guides".to_string(), false)].into();
@@ -192,7 +194,7 @@ mod tests {
         assert_eq!(Prefs::read("{ \"showGraph\": false }").unwrap().workspaces, workspaces);
         assert_eq!(Prefs::read("{ \"workspaces\": 3 }"), Ok(Prefs::default()));
         workspaces.add("Mine");
-        let prefs = Prefs { workspaces, organize: true, hide_inactive: true, scrub: false, info: false, recent: vec!["/a/b".into()], rhubarb: Some("/r/rhubarb".into()), timeline, onion, favorites: ["core.blur".to_string()].into(), brushes, color_squares: true, options };
+        let prefs = Prefs { workspaces, organize: true, hide_inactive: true, scrub: false, info: false, recent: vec!["/a/b".into()], rhubarb: Some("/r/rhubarb".into()), timeline, onion, favorites: ["core.blur".to_string()].into(), brushes, learned: true, color_squares: true, options };
         assert_eq!(Prefs::read(&prefs.write()), Ok(prefs));
         assert_eq!(Prefs::read("{ \"organizeGraph\": true }"), Ok(Prefs { organize: true, ..Prefs::default() }));
         assert!(Prefs::read("nonsense").is_err());

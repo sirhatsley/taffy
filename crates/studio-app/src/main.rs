@@ -37,6 +37,7 @@ mod tags;
 mod theme;
 mod thumbs;
 mod timeline;
+mod tutorial;
 mod viewport;
 mod window;
 mod workspace;

@@ -185,6 +185,9 @@ pub fn new_node(kind: &dyn NodeType, page: [u32; 2], frame: i32) -> Node {
     node.kind_version = kind.version();
     let values = kind.starting(page.map(|n| n as f32), frame).into_iter();
     node.params = values.map(|(name, v)| (name.to_string(), Value::float(v))).collect();
+    for (name, value) in kind.starting_markers() {
+        node.keys.insert(name.to_string(), vec![studio_model::Key::number(frame, *value, studio_model::Ease::Hold)]);
+    }
     node
 }
 

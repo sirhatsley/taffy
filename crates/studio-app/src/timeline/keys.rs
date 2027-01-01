@@ -119,8 +119,9 @@ impl Timeline {
         if self.shows.reserve {
             layer.reserve = groups.iter().map(|b| list(b, 0).len()).max().unwrap_or(0);
         }
-        if let Some(active) = scene.active_block(layer.id, self.shown).filter(|a| scene.groups.contains_key(&a.block.places)) {
-            out.extend(list(active.block, self.shown.saturating_sub(active.local)));
+        let shown = look.at(layer.id, self.shown);
+        if let Some(active) = scene.active_block(layer.id, shown).filter(|a| scene.groups.contains_key(&a.block.places)) {
+            out.extend(list(active.block, shown.saturating_sub(active.local)));
         }
     }
 
@@ -161,8 +162,9 @@ impl Timeline {
                 let across = self.x(block.start + row.shift, area) + 0.5..=self.x(block.end().saturating_add(row.shift), area) - 0.5;
                 painter.rect_filled(Rect::from_x_y_ranges(across, rect.top() + 4.0..=rect.bottom() - 4.0), 4.0, NODE.gamma_multiply(0.16));
             }
+            let marked = self.paint_stretches(painter, area, rect, look, id, *block, row.shift);
             let keys: Vec<_> = node_keys(node, *block, false).into_iter().map(|(frame, local, repeat)| (frame.saturating_add(row.shift), local, repeat)).collect();
-            if let (Some(first), Some(last)) = (keys.first(), keys.last()) {
+            if let (Some(first), Some(last), false) = (keys.first(), keys.last(), marked) {
                 let middle = |frame: i32| self.x(frame, area) + self.width / 2.0;
                 painter.hline(middle(first.0)..=middle(last.0), rect.center().y, Stroke::new(1.5, NODE.gamma_multiply(0.8)));
             }

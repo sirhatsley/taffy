@@ -1,5 +1,5 @@
 //! The desktop program: a viewport, a timeline and playback.
-//! `taffy [project folder]`
+//! `taffy [project folder, or plugin to import]`
 
 // Without this, Windows also opens a console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -24,6 +24,7 @@ mod panels;
 mod pen;
 mod picker;
 mod player;
+mod plugins;
 mod prefs;
 mod presets;
 mod render;

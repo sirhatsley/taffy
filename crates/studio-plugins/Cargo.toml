@@ -1,0 +1,14 @@
+[package]
+name = "studio-plugins"
+description = "Reads, checks and installs plugins."
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+naga = { version = "30", features = ["wgsl-in"] }
+studio-compiler = { path = "../studio-compiler" }
+studio-model = { path = "../studio-model" }
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }

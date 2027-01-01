@@ -31,6 +31,8 @@ pub enum Format {
 
 /// What to write.
 pub struct Job {
+    /// The node types, with those of plugins.
+    pub registry: Registry,
     /// One after the other.
     pub scenes: Vec<Scene>,
     /// Which frames, if there is one scene. Otherwise all of them.
@@ -171,7 +173,7 @@ pub fn export(job: &Job, renderer: &mut Renderer, mut progress: impl FnMut(usize
     };
 
     let mut run = || -> Result<Done, String> {
-        let mut compiler = Compiler::new(Registry::builtin());
+        let mut compiler = Compiler::new(job.registry.clone());
         compiler.set_images(job.images.clone());
         compiler.set_page(job.resolution, job.frame_rate);
         if let Some(media) = &job.media {

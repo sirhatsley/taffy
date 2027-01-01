@@ -56,4 +56,4 @@ jobs:
         run: cargo build --workspace --all-targets --locked
       # The other crates have tests that need a GPU.
       - name: Test what needs no GPU
-        run: cargo test --locked --no-fail-fast -p studio-model -p studio-compiler -p studio-sound -p studio-media
+        run: cargo test --locked --no-fail-fast -p studio-model -p studio-compiler -p studio-sound -p studio-media -p studio-plugins

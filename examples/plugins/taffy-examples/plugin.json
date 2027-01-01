@@ -1,0 +1,56 @@
+{
+  "format": "taffy.plugin",
+  "api": 1,
+  "id": "taffy-examples",
+  "name": "Taffy Examples",
+  "version": "1.0.0",
+  "about": "Three small nodes to learn from: one that changes colors, one that moves the picture, and one that makes its own",
+  "author": "The Taffy project",
+  "license": "GPL-3.0",
+  "nodes": [
+    {
+      "id": "scanlines",
+      "label": "Scanlines",
+      "group": "Filter",
+      "about": "Dark lines across the picture, like an old television",
+      "role": "perLayer",
+      "inPlace": true,
+      "reach": 0,
+      "shader": "shaders/scanlines.wgsl",
+      "settings": [
+        { "name": "strength", "label": "Strength", "type": "slider", "default": 0.4, "min": 0, "max": 1 },
+        { "name": "height", "label": "Line height", "type": "size", "default": 6, "min": 1, "max": 60 },
+        { "name": "roll", "label": "Roll", "type": "number", "default": 0, "speed": 0.1, "hint": "How far the lines move on each frame" }
+      ]
+    },
+    {
+      "id": "magnifier",
+      "label": "Magnifier",
+      "group": "Distort",
+      "about": "Enlarges what is under a round glass",
+      "role": "perLayer",
+      "shader": "shaders/magnifier.wgsl",
+      "settings": [
+        { "name": "middle", "label": "Middle", "type": "place", "default": [0.5, 0.5] },
+        { "name": "radius", "label": "Radius", "type": "size", "default": 200, "min": 1, "max": 1000 },
+        { "name": "zoom", "label": "Zoom", "type": "slider", "default": 2, "min": 1, "max": 8 }
+      ]
+    },
+    {
+      "id": "sunburst",
+      "label": "Sunburst",
+      "group": "Generate",
+      "about": "Rays from a point that can turn by themselves, for dramatic moments",
+      "role": "source",
+      "shader": "shaders/sunburst.wgsl",
+      "settings": [
+        { "name": "middle", "label": "Middle", "type": "place", "default": [0.5, 0.5] },
+        { "name": "rays", "label": "Rays", "type": "count", "default": 12, "min": 1, "max": 60 },
+        { "name": "turn", "label": "Turn", "type": "number", "default": 1, "speed": 0.1, "hint": "Degrees on each frame" },
+        { "name": "light", "label": "Light", "type": "color", "default": [1, 0.62, 0.12, 1] },
+        { "name": "dark", "label": "Dark", "type": "color", "default": [0.9, 0.16, 0.05, 1] },
+        { "name": "edge", "label": "Edge", "type": "choice", "options": ["Hard", "Soft"] }
+      ]
+    }
+  ]
+}

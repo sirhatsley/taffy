@@ -1832,7 +1832,7 @@ impl Graph {
             choices.push((Entry::new("Media", "Bitmap"), New::Preset(Preset::bitmap_id())));
         }
         // A bitmap is in the list already.
-        for kind in registry.types().filter(|t| t.id() != cmd::BITMAP) {
+        for kind in registry.newest_types().filter(|t| t.id() != cmd::BITMAP) {
             if wanted.is_none_or(|(back, end)| matching(kind, !back, end.kind).is_some()) {
                 choices.push((Entry::of(kind), New::Node(new_node(kind, self.page, frame))));
             }
@@ -1858,7 +1858,7 @@ impl Graph {
             // Outside a drawing, it gets one of its own.
             Item::Kind(kind) if kind == cmd::BITMAP && level.has_rows => New::Preset(Preset::bitmap_id()),
             Item::Kind(kind) => {
-                let kind = registry.types().find(|t| t.id() == kind).ok_or("This node isn't installed")?;
+                let kind = registry.newest(kind).ok_or("This node isn't installed")?;
                 New::Node(new_node(kind, self.page, frame))
             }
         };

@@ -1,6 +1,7 @@
 mod demo;
 mod ink;
 mod movie;
+mod plugin;
 mod preview;
 mod render;
 mod runner;
@@ -26,7 +27,14 @@ Usage:
   taffy-cli preview <folder> <file.html>
                              Write the first scene as a web page that plays it.
                              Needs a browser with WebGPU, such as Chrome or Edge.
-                             Refuses to replace an existing file.";
+                             Refuses to replace an existing file.
+  taffy-cli plugin list      Print the plugins that are installed
+  taffy-cli plugin check <folder or file>
+                             Report what is wrong with a plugin
+  taffy-cli plugin pack <folder> <file.taffyplugin>
+                             Make a file to share. Refuses to replace one.
+  taffy-cli plugin install <folder or file>
+                             Install a plugin, or replace it with this version";
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -40,6 +48,10 @@ fn main() -> ExitCode {
         ["preview", dir, file] => preview::write(Path::new(dir), Path::new(file)).map(|()| true),
         ["render", dir, frame, file] => render::write(Path::new(dir), frame, Path::new(file)).map(|()| true),
         ["movie", dir, to] => movie::write(Path::new(dir), Path::new(to)).map(|()| true),
+        ["plugin", "list"] => plugin::list(),
+        ["plugin", "check", from] => plugin::check(Path::new(from)),
+        ["plugin", "pack", from, to] => plugin::pack(Path::new(from), Path::new(to)).map(|()| true),
+        ["plugin", "install", from] => plugin::install(Path::new(from)).map(|()| true),
         ["show", dir] => show(Path::new(dir)).map(|()| true),
         _ => {
             eprintln!("{USAGE}");

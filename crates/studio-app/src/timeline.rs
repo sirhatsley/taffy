@@ -278,7 +278,7 @@ impl New {
             Item::Preset(id) if *id == Preset::drawing_id() => New::Drawing,
             Item::Preset(id) => New::Preset(id.clone()),
             Item::Kind(kind) if kind == cmd::BITMAP => New::Bitmap,
-            Item::Kind(kind) => New::Node(new_node(look.registry.types().find(|t| t.id() == kind)?, look.page, frame)),
+            Item::Kind(kind) => New::Node(new_node(look.registry.newest(kind)?, look.page, frame)),
         })
     }
 }
@@ -500,7 +500,7 @@ pub struct Part<'a> {
 /// again, with drawings of its own. Returns the one that was picked.
 pub fn part_buttons(ui: &mut Ui, registry: &Registry) -> Option<String> {
     let mut picked = None;
-    for kind in registry.types().filter(|t| t.in_drawing()) {
+    for kind in registry.newest_types().filter(|t| t.in_drawing()) {
         if ui.button(kind.label()).on_hover_text(format!("{}. It only goes into the drawing on this frame", kind.about())).clicked() {
             picked = Some(kind.id().to_string());
         }
@@ -515,7 +515,7 @@ pub fn parts<'a>(registry: &'a Registry, scene: &Scene, layer: &Id, frame: i32) 
     let Some(group) = drawing else { return vec![] };
     let has: Vec<(&Id, &Node)> = scene.nodes_in(group).into_iter().filter_map(|n| Some((n, &**scene.nodes.get(n)?))).filter(|(_, n)| n.drawing.is_some()).collect();
     let mut out = vec![];
-    for kind in registry.types().filter(|t| t.in_drawing()) {
+    for kind in registry.newest_types().filter(|t| t.in_drawing()) {
         let node = |part: &str| has.iter().find(|(_, n)| n.part() == part).map(|n| n.0.clone());
         out.push(Part { kind, part: kind.id().into(), name: kind.label().into(), node: node(kind.id()) });
         let more = has.iter().filter(|(_, n)| n.kind == kind.id() && n.own.is_some());
@@ -1390,7 +1390,7 @@ impl Timeline {
         }
         let search = &mut adding.search;
         // Everything that the graph can add, too. A bitmap is among the media.
-        let nodes = look.registry.types().filter(|t| t.id() != cmd::BITMAP);
+        let nodes = look.registry.newest_types().filter(|t| t.id() != cmd::BITMAP);
         let mut choices: Vec<(Entry, New)> = vec![(Entry::new("Presets", "Drawing"), New::Drawing)];
         let presets = look.scene.presets.iter().filter(|(id, _)| **id != Preset::drawing_id());
         choices.extend(presets.map(|(id, p)| (Entry::new("Presets", &p.name), New::Preset(id.clone()))));

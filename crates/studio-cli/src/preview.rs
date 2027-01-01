@@ -5,7 +5,7 @@ use crate::Result;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::Path;
-use studio_compiler::{Compiler, Frame, Images, Registry};
+use studio_compiler::{Compiler, Frame, Images};
 use studio_model::{json, store};
 
 pub fn write(dir: &Path, file: &Path) -> Result<()> {
@@ -13,7 +13,7 @@ pub fn write(dir: &Path, file: &Path) -> Result<()> {
     let id = project.scenes.first().ok_or("the project has no scenes")?;
     let scene = store::load_scene(dir, id)?.value;
 
-    let mut compiler = Compiler::new(Registry::builtin());
+    let mut compiler = Compiler::new(crate::plugin::registry());
     compiler.set_images(Images::load(dir).all().clone());
     compiler.set_page(project.resolution, project.frame_rate);
     compiler.prepare(&scene);

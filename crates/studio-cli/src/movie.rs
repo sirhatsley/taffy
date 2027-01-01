@@ -31,6 +31,7 @@ pub fn write(dir: &Path, to: &Path) -> Result<()> {
     }
     let name = project.name.replace(|c: char| !c.is_alphanumeric() && !" -_".contains(c), "_");
     let job = Job {
+        registry: crate::plugin::registry(),
         scenes,
         frames: None,
         resolution: project.resolution,
